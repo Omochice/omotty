@@ -122,17 +122,27 @@ impl App {
 
     fn shut_down(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(running) = self.running.take() {
-            let tasks = running.strip.shut_down();
-            let _ =
-                self.runtime
-                    .block_on(tokio::time::timeout(Duration::from_secs(1), async move {
-                        for task in tasks {
-                            let _ = task.await;
-                        }
-                    }));
+            join_within(
+                &self.runtime,
+                running.strip.shut_down(),
+                Duration::from_secs(1),
+            );
         }
         event_loop.exit();
     }
+}
+
+/// Waits on `runtime` for `tasks` to finish, giving up once `limit` has passed.
+fn join_within(
+    runtime: &tokio::runtime::Runtime,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    limit: Duration,
+) {
+    let _ = runtime.block_on(tokio::time::timeout(limit, async move {
+        for task in tasks {
+            let _ = task.await;
+        }
+    }));
 }
 
 impl ApplicationHandler<Wake> for App {
