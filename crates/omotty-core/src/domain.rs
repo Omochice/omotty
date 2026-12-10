@@ -1,0 +1,10 @@
+//! The rules of the strip, its panes and what sessions report, free of any engine or UI toolkit.
+//!
+//! Nothing here may use egui, winit, felis or tokio, so every rule can be tested with plain values.
+
+pub mod display_text;
+pub mod program_status;
+pub mod row_selection;
+pub mod strip;
+pub mod strip_keys;
+pub mod working_dir;
