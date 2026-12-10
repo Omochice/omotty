@@ -1,0 +1,10 @@
+[dependencies]
+gethostname = "1"
+percent-encoding = "2"
+url = "2"
+
+[package]
+name = "omotty-core"
+version = "0.1.0"
+edition = "2024"
+publish = false

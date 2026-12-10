@@ -1,0 +1,251 @@
+use std::collections::HashMap;
+
+use crate::domain::program_status::{Record, Summary, summarize};
+use crate::domain::strip::Strip;
+use crate::domain::working_dir::{self, CwdChange, Locality};
+
+/// The window title while the focused pane has nothing better to offer.
+pub const APP_TITLE: &str = "omotty";
+
+/// What a workspace needs to know about one of its panes at the moment it asks.
+///
+/// Asked for on demand rather than stored, because a terminal learns its session only after the pane opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Facts {
+    /// A terminal, with its session once the daemon has assigned one.
+    Terminal { session: Option<u128> },
+    /// The dashboard listing the other panes.
+    Dashboard,
+}
+
+/// What one dashboard row describes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowContent {
+    /// A terminal, with the status its program reported and the directory its shell is in, as far as they are known.
+    Terminal {
+        status: Option<Summary>,
+        directory: Option<String>,
+    },
+}
+
+/// What closing the focused pane comes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseRequest {
+    /// The focused pane goes.
+    Close,
+    /// Nothing goes, because the focused pane is the dashboard and other panes remain.
+    Keep,
+    /// The app ends, because the focused pane is the dashboard and nothing else is left.
+    Quit,
+}
+
+/// The panes of one workspace in their strip, with what their sessions reported.
+///
+/// Generic over the pane so the rules here hold without a window to draw in.
+pub struct Workspace<P> {
+    strip: Strip<P>,
+    statuses: HashMap<u128, Vec<Record>>,
+    directories: HashMap<u128, String>,
+}
+
+impl<P> Workspace<P> {
+    /// Starts a workspace holding only `dashboard`.
+    pub fn new(dashboard: P) -> Self {
+        Self {
+            strip: Strip::new(dashboard),
+            statuses: HashMap::new(),
+            directories: HashMap::new(),
+        }
+    }
+
+    /// The panes in their columns.
+    pub fn strip(&self) -> &Strip<P> {
+        &self.strip
+    }
+
+    /// The panes in their columns, for rearranging them.
+    pub fn strip_mut(&mut self) -> &mut Strip<P> {
+        &mut self.strip
+    }
+
+    /// Keeps `records` as everything `session` reports now.
+    pub fn record_status(&mut self, session: u128, records: Vec<Record>) {
+        self.statuses.insert(session, records);
+    }
+
+    /// Keeps the directory `change` reports, shortened against `here`, or forgets it when there is none to show.
+    pub fn record_cwd(&mut self, change: CwdChange, here: &Locality) {
+        match change.cwd.and_then(|cwd| working_dir::label(&cwd, here)) {
+            Some(directory) => self.directories.insert(change.session, directory),
+            None => self.directories.remove(&change.session),
+        };
+    }
+
+    /// Focuses the first pane matching `wanted`, telling whether there was one.
+    pub fn focus_where(&mut self, wanted: impl Fn(&P) -> bool) -> bool {
+        let Some(index) = self.strip.items().position(wanted) else {
+            return false;
+        };
+        self.strip.focus(index);
+        true
+    }
+
+    /// The window title for the focused pane.
+    pub fn title(&self, facts: impl Fn(&P) -> Facts) -> String {
+        let title = match self.strip.focused().map(facts) {
+            Some(Facts::Terminal { session }) => self.directory(session).cloned(),
+            Some(Facts::Dashboard) | None => None,
+        };
+        title.unwrap_or_else(|| APP_TITLE.to_owned())
+    }
+
+    /// How the dashboard lists every pane but itself, in strip order.
+    pub fn rows(&self, facts: impl Fn(&P) -> Facts) -> Vec<(&P, RowContent)> {
+        self.strip
+            .items()
+            .filter_map(|pane| {
+                let content = match facts(pane) {
+                    Facts::Terminal { session } => RowContent::Terminal {
+                        status: session
+                            .and_then(|id| self.statuses.get(&id))
+                            .and_then(|records| summarize(records)),
+                        directory: self.directory(session).cloned(),
+                    },
+                    Facts::Dashboard => return None,
+                };
+                Some((pane, content))
+            })
+            .collect()
+    }
+
+    /// What closing the focused pane comes to.
+    pub fn close_request(&self, facts: impl Fn(&P) -> Facts) -> CloseRequest {
+        // The dashboard belongs to the workspace, so it goes only with the workspace, once it is all that is left.
+        match self.strip.focused().map(facts) {
+            Some(Facts::Dashboard) if self.strip.len() == 1 => CloseRequest::Quit,
+            Some(Facts::Dashboard) => CloseRequest::Keep,
+            _ => CloseRequest::Close,
+        }
+    }
+
+    fn directory(&self, session: Option<u128>) -> Option<&String> {
+        session.and_then(|id| self.directories.get(&id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::domain::program_status::State;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum TestPane {
+        Dashboard,
+        Terminal(Option<u128>),
+    }
+
+    fn facts(pane: &TestPane) -> Facts {
+        match pane {
+            TestPane::Dashboard => Facts::Dashboard,
+            TestPane::Terminal(session) => Facts::Terminal { session: *session },
+        }
+    }
+
+    fn here() -> Locality {
+        Locality {
+            home: Some(PathBuf::from("/home/me")),
+            host: "box".to_owned(),
+        }
+    }
+
+    fn cwd(session: u128, cwd: &str) -> CwdChange {
+        CwdChange {
+            session,
+            cwd: Some(cwd.to_owned()),
+        }
+    }
+
+    fn workspace(panes: &[TestPane]) -> Workspace<TestPane> {
+        let mut workspace = Workspace::new(TestPane::Dashboard);
+        for pane in panes {
+            workspace.strip_mut().open(pane.clone());
+        }
+        workspace
+    }
+
+    #[test]
+    fn a_terminal_is_titled_by_the_directory_its_shell_reported() {
+        let mut workspace = workspace(&[TestPane::Terminal(Some(1))]);
+        workspace.record_cwd(cwd(1, "file://box/home/me/src"), &here());
+        assert_eq!(workspace.title(facts), "~/src");
+    }
+
+    #[test]
+    fn a_pane_with_nothing_to_show_takes_the_app_title() {
+        assert_eq!(
+            workspace(&[TestPane::Terminal(None)]).title(facts),
+            APP_TITLE
+        );
+        assert_eq!(workspace(&[]).title(facts), APP_TITLE);
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_shown_is_forgotten() {
+        let mut workspace = workspace(&[TestPane::Terminal(Some(1))]);
+        workspace.record_cwd(cwd(1, "file://box/home/me/src"), &here());
+        workspace.record_cwd(cwd(1, "not a url"), &here());
+        assert_eq!(workspace.title(facts), APP_TITLE);
+    }
+
+    #[test]
+    fn the_dashboard_lists_every_other_pane_in_order() {
+        let mut workspace = workspace(&[TestPane::Terminal(Some(1)), TestPane::Terminal(None)]);
+        workspace.record_cwd(cwd(1, "file://box/tmp"), &here());
+        workspace.record_status(
+            1,
+            vec![Record {
+                id: String::new(),
+                state: "blocked".to_owned(),
+                app: Some("claude".to_owned()),
+                title: None,
+                msg: None,
+            }],
+        );
+        let rows = workspace.rows(facts);
+        let contents: Vec<_> = rows.iter().map(|(_, content)| content.clone()).collect();
+        assert_eq!(
+            contents,
+            vec![
+                RowContent::Terminal {
+                    status: Some(Summary {
+                        state: State::Blocked,
+                        app: Some("claude".to_owned()),
+                        title: None,
+                        msg: None,
+                    }),
+                    directory: Some("/tmp".to_owned()),
+                },
+                RowContent::Terminal {
+                    status: None,
+                    directory: None,
+                },
+            ]
+        );
+        assert_eq!(*rows[1].0, TestPane::Terminal(None));
+    }
+
+    #[test]
+    fn the_dashboard_stays_while_other_panes_remain() {
+        let mut workspace = workspace(&[TestPane::Terminal(None)]);
+        assert_eq!(workspace.close_request(facts), CloseRequest::Close);
+        workspace.focus_where(|pane| *pane == TestPane::Dashboard);
+        assert_eq!(workspace.close_request(facts), CloseRequest::Keep);
+    }
+
+    #[test]
+    fn closing_the_last_dashboard_ends_the_app() {
+        assert_eq!(workspace(&[]).close_request(facts), CloseRequest::Quit);
+    }
+}
