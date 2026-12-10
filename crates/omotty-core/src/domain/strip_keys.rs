@@ -18,7 +18,7 @@ pub struct Modifiers {
 pub struct Chord<'a> {
     /// The modifier keys held down.
     pub modifiers: Modifiers,
-    /// The key's name with modifiers left out, such as `"h"` for Ctrl-Alt-H.
+    /// The key's name with modifiers left out, such as `"h"` for Alt-Shift-H.
     pub key: &'a str,
 }
 
@@ -44,30 +44,27 @@ pub enum StripAction {
 /// The strip action bound to `chord`, or `None` when the chord belongs to the focused pane.
 pub fn strip_action(chord: Chord<'_>) -> Option<StripAction> {
     let action = match (chord.modifiers, chord.key) {
-        (CTRL_ALT, "h") => StripAction::FocusLeft,
-        (CTRL_ALT, "l") => StripAction::FocusRight,
-        (CTRL_ALT_SHIFT, "h") => StripAction::MoveLeft,
-        (CTRL_ALT_SHIFT, "l") => StripAction::MoveRight,
-        (CTRL_ALT, "/") => StripAction::CycleWidth,
-        (CMD, "t") => StripAction::Open,
+        (ALT, "h") => StripAction::FocusLeft,
+        (ALT, "l") => StripAction::FocusRight,
+        (ALT_SHIFT, "h") => StripAction::MoveLeft,
+        (ALT_SHIFT, "l") => StripAction::MoveRight,
+        (ALT, "f") => StripAction::CycleWidth,
+        (ALT, "c") => StripAction::Open,
         (CMD, "w") => StripAction::Close,
         _ => return None,
     };
     Some(action)
 }
 
-const CTRL_ALT: Modifiers = Modifiers {
-    control: true,
+const ALT: Modifiers = Modifiers {
+    control: false,
     alt: true,
     shift: false,
     platform: false,
     function: false,
 };
 
-const CTRL_ALT_SHIFT: Modifiers = Modifiers {
-    shift: true,
-    ..CTRL_ALT
-};
+const ALT_SHIFT: Modifiers = Modifiers { shift: true, ..ALT };
 
 const CMD: Modifiers = Modifiers {
     control: false,
@@ -81,13 +78,15 @@ const CMD: Modifiers = Modifiers {
 mod tests {
     use super::*;
 
-    const CTRL_ALT: Modifiers = Modifiers {
-        control: true,
+    const ALT: Modifiers = Modifiers {
+        control: false,
         alt: true,
         shift: false,
         platform: false,
         function: false,
     };
+
+    const ALT_SHIFT: Modifiers = Modifiers { shift: true, ..ALT };
 
     const CMD: Modifiers = Modifiers {
         control: false,
@@ -102,79 +101,63 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_alt_h_and_l_move_focus() {
+    fn alt_h_and_l_move_focus() {
         assert_eq!(
-            strip_action(keystroke("h", CTRL_ALT)),
+            strip_action(keystroke("h", ALT)),
             Some(StripAction::FocusLeft)
         );
         assert_eq!(
-            strip_action(keystroke("l", CTRL_ALT)),
+            strip_action(keystroke("l", ALT)),
             Some(StripAction::FocusRight)
         );
     }
 
     #[test]
     fn adding_shift_moves_the_column_instead_of_focus() {
-        let ctrl_alt_shift = Modifiers {
-            shift: true,
-            ..CTRL_ALT
-        };
         assert_eq!(
-            strip_action(keystroke("h", ctrl_alt_shift)),
+            strip_action(keystroke("h", ALT_SHIFT)),
             Some(StripAction::MoveLeft)
         );
         assert_eq!(
-            strip_action(keystroke("l", ctrl_alt_shift)),
+            strip_action(keystroke("l", ALT_SHIFT)),
             Some(StripAction::MoveRight)
         );
     }
 
     #[test]
-    fn cmd_t_opens_and_cmd_w_closes_a_column() {
-        assert_eq!(strip_action(keystroke("t", CMD)), Some(StripAction::Open));
+    fn alt_c_opens_and_cmd_w_closes_a_column() {
+        assert_eq!(strip_action(keystroke("c", ALT)), Some(StripAction::Open));
         assert_eq!(strip_action(keystroke("w", CMD)), Some(StripAction::Close));
     }
 
     #[test]
-    fn ctrl_alt_slash_cycles_the_column_width() {
+    fn alt_f_cycles_the_column_width() {
         assert_eq!(
-            strip_action(keystroke("/", CTRL_ALT)),
+            strip_action(keystroke("f", ALT)),
             Some(StripAction::CycleWidth)
         );
     }
 
     #[test]
     fn keys_without_the_exact_modifiers_go_to_the_pane() {
-        let ctrl = Modifiers {
+        let ctrl_alt = Modifiers {
             control: true,
-            ..Modifiers::default()
+            ..ALT
         };
         let cases = [
             keystroke("h", Modifiers::default()),
-            keystroke("h", ctrl),
+            keystroke("c", Modifiers::default()),
+            keystroke("h", ctrl_alt),
             keystroke("l", CMD),
             keystroke(
-                "h",
+                "c",
                 Modifiers {
                     platform: true,
-                    ..CTRL_ALT
+                    ..ALT
                 },
             ),
-            keystroke(
-                "t",
-                Modifiers {
-                    control: true,
-                    ..CMD
-                },
-            ),
+            keystroke("f", ALT_SHIFT),
             keystroke("w", Modifiers { alt: true, ..CMD }),
-            keystroke(
-                "/",
-                Modifiers {
-                    shift: true,
-                    ..CTRL_ALT
-                },
-            ),
         ];
         for case in cases {
             assert_eq!(strip_action(case), None, "{case:?}");
