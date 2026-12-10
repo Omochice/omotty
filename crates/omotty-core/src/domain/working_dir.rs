@@ -1,0 +1,145 @@
+use std::path::{Path, PathBuf};
+
+use percent_encoding::percent_decode_str;
+use url::Url;
+
+/// The OSC 7 cwd one session reported most recently.
+#[derive(Debug)]
+pub struct CwdChange {
+    /// The session that reported it.
+    pub session: u128,
+    /// The reported URL, usually `file://host/path`.
+    pub cwd: Option<String>,
+}
+
+/// The machine the app runs on, against which a reported directory is shortened.
+#[derive(Debug, Clone)]
+pub struct Locality {
+    /// The user's home directory, shown as `~`.
+    pub home: Option<PathBuf>,
+    /// The hostname a directory on this machine is reported with.
+    pub host: String,
+}
+
+impl Locality {
+    /// The machine the app runs on now.
+    pub fn current() -> Self {
+        Self {
+            home: std::env::home_dir(),
+            host: gethostname::gethostname().to_string_lossy().into_owned(),
+        }
+    }
+}
+
+/// Turns the cwd a shell reported with OSC 7 into the text shown for it.
+///
+/// Returns `None` when `cwd` is not a `file://` URL.
+pub fn label(cwd: &str, here: &Locality) -> Option<String> {
+    let url = Url::parse(cwd).ok().filter(|url| url.scheme() == "file")?;
+    // Decoded by hand rather than with `Url::to_file_path`, which refuses a URL naming another host.
+    let path = percent_decode_str(url.path()).decode_utf8_lossy();
+    match url.host_str() {
+        Some(host)
+            if !host.is_empty()
+                && host != "localhost"
+                && !host.eq_ignore_ascii_case(&here.host) =>
+        {
+            Some(format!("{host}:{path}"))
+        }
+        _ => Some(under_home(Path::new(path.as_ref()), here.home.as_deref())),
+    }
+}
+
+fn under_home(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn here() -> Locality {
+        Locality {
+            home: Some(PathBuf::from("/Users/chii")),
+            host: "chii-mac".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_file_url_gives_its_path() {
+        assert_eq!(
+            label("file://chii-mac/opt/src", &here()).as_deref(),
+            Some("/opt/src")
+        );
+    }
+
+    #[test]
+    fn a_path_under_home_starts_with_a_tilde() {
+        assert_eq!(
+            label("file://chii-mac/Users/chii/ghq/felis", &here()).as_deref(),
+            Some("~/ghq/felis")
+        );
+        assert_eq!(
+            label("file://chii-mac/Users/chiikawa", &here()).as_deref(),
+            Some("/Users/chiikawa")
+        );
+    }
+
+    #[test]
+    fn home_itself_is_a_tilde() {
+        assert_eq!(
+            label("file://chii-mac/Users/chii", &here()).as_deref(),
+            Some("~")
+        );
+        assert_eq!(
+            label("file://chii-mac/Users/chii/", &here()).as_deref(),
+            Some("~")
+        );
+    }
+
+    #[test]
+    fn percent_encoded_bytes_are_decoded() {
+        assert_eq!(
+            label("file://chii-mac/opt/my%20notes/%E3%81%A1%E3%81%83", &here()).as_deref(),
+            Some("/opt/my notes/ちぃ")
+        );
+    }
+
+    #[test]
+    fn another_host_is_shown_before_the_path() {
+        assert_eq!(
+            label("file://build-box/home/chii/src", &here()).as_deref(),
+            Some("build-box:/home/chii/src")
+        );
+        assert_eq!(
+            label("file://build-box/Users/chii/src", &here()).as_deref(),
+            Some("build-box:/Users/chii/src")
+        );
+    }
+
+    #[test]
+    fn an_empty_host_or_localhost_is_this_machine() {
+        assert_eq!(
+            label("file:///Users/chii/src", &here()).as_deref(),
+            Some("~/src")
+        );
+        assert_eq!(
+            label("file://localhost/Users/chii/src", &here()).as_deref(),
+            Some("~/src")
+        );
+        assert_eq!(
+            label("file://CHII-MAC/Users/chii/src", &here()).as_deref(),
+            Some("~/src")
+        );
+    }
+
+    #[test]
+    fn a_cwd_that_is_not_a_file_url_gives_nothing() {
+        assert_eq!(label("/Users/chii/src", &here()), None);
+        assert_eq!(label("https://chii-mac/Users/chii", &here()), None);
+    }
+}
