@@ -138,11 +138,15 @@ fn join_within(
     tasks: Vec<tokio::task::JoinHandle<()>>,
     limit: Duration,
 ) {
-    let _ = runtime.block_on(tokio::time::timeout(limit, async move {
-        for task in tasks {
-            let _ = task.await;
-        }
-    }));
+    // The timeout is built inside the future, because building it needs the runtime's timer and the caller is outside the runtime.
+    runtime.block_on(async move {
+        let _ = tokio::time::timeout(limit, async move {
+            for task in tasks {
+                let _ = task.await;
+            }
+        })
+        .await;
+    });
 }
 
 impl ApplicationHandler<Wake> for App {
@@ -255,5 +259,25 @@ impl Running {
             self.window.set_title(&title);
             self.title = title;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_from_outside_the_runtime_lets_the_tasks_finish() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let task = runtime.spawn(async move {
+            done_tx.send(()).unwrap();
+        });
+        join_within(&runtime, vec![task], Duration::from_secs(1));
+        assert!(done_rx.try_recv().is_ok());
     }
 }
