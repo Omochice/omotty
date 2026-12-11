@@ -9,18 +9,16 @@ use felis_render_core::glyphs::{
     AtlasView as _, GLYPH_ATLAS_SIDE, GlyphIndex, GridWalker, ShapeFrame, color_atlas_side,
 };
 use felis_render_core::painter::CellPainter;
-use felis_render_core::palette::{ResolvedTheme, Theme};
-use felis_shaping::{FontStack, GlyphPixels, Shaper, StyleFaces};
+use felis_render_core::palette::ResolvedTheme;
+use felis_shaping::{GlyphPixels, Shaper};
 use winit::event::KeyEvent;
 use winit::event_loop::EventLoopProxy;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::Wake;
+use crate::look::Look;
 use crate::pane_id::PaneId;
 use crate::session::{Session, Start};
-
-/// Logical font size, multiplied by the window's scale factor.
-const FONT_SIZE_LOGICAL_PX: f32 = 13.0;
 
 /// One felis session drawn through felis-render-core's cell painter into egui meshes.
 pub struct TerminalPane {
@@ -48,19 +46,25 @@ pub struct TerminalSpawner {
     pub scale_factor: f32,
     /// The largest texture side the GPU accepts, in pixels.
     pub max_texture_side: usize,
+    /// The font and colors from the felis config.
+    pub look: Look,
 }
 
 impl TerminalSpawner {
-    /// Discovers a monospace font and starts or attaches a felis session, as `start` says, whose events name `pane`.
+    /// Discovers the configured font and starts or attaches a felis session, as `start` says, whose events name `pane`.
     ///
     /// # Errors
     /// Fails when no font can be discovered.
     pub fn spawn(&self, pane: PaneId, start: Start) -> anyhow::Result<TerminalPane> {
-        let stack = FontStack::auto_discover(None, &[], &[], &StyleFaces::default())
-            .context("discover a monospace font")?;
+        let stack = self.look.font_stack().context("discover the font")?;
         let side = GLYPH_ATLAS_SIDE.min(u32::try_from(self.max_texture_side).unwrap_or(u32::MAX));
         let side = NonZeroU32::new(side).context("the GPU reports no texture size")?;
-        let index = GlyphIndex::new(stack, FONT_SIZE_LOGICAL_PX * self.scale_factor, side);
+        let index = GlyphIndex::new(
+            stack,
+            self.look.font_size_logical_px() * self.scale_factor,
+            side,
+        )
+        .with_cell_scale(self.look.cell_scale());
         let color_side = color_atlas_side(side).get() as usize;
         let blank = |side: usize| ColorImage::filled([side, side], Color32::TRANSPARENT);
         let mono = self.egui.load_texture(
@@ -79,7 +83,7 @@ impl TerminalSpawner {
             walker: GridWalker::default(),
             shaper: Shaper::new(),
             shape_frame: ShapeFrame::empty(),
-            theme: ResolvedTheme::new(&Theme::default()),
+            theme: ResolvedTheme::new(&self.look.theme()),
             paint: RowPaint::default(),
             mono,
             color,
