@@ -95,13 +95,16 @@ impl App {
             None,
             Some(gpu.max_texture_side()),
         );
-        let strip = StripView::with_terminal(TerminalSpawner {
-            egui: egui.clone(),
-            runtime: self.runtime.handle().clone(),
-            events: self.proxy.clone(),
-            scale_factor: window.scale_factor() as f32,
-            max_texture_side: gpu.max_texture_side(),
-        })?;
+        let strip = StripView::with_terminals(
+            TerminalSpawner {
+                egui: egui.clone(),
+                runtime: self.runtime.handle().clone(),
+                events: self.proxy.clone(),
+                scale_factor: window.scale_factor() as f32,
+                max_texture_side: gpu.max_texture_side(),
+            },
+            &self.parked_sessions(),
+        )?;
         status_feed::watch(self.runtime.handle(), self.proxy.clone());
         cwd_feed::watch(self.runtime.handle(), self.proxy.clone());
         window.request_redraw();
@@ -114,6 +117,24 @@ impl App {
             modifiers: ModifiersState::default(),
             title: APP_TITLE.to_owned(),
         })
+    }
+
+    // A daemon that cannot be listed costs only the old sessions, so the app still starts with a new terminal.
+    fn parked_sessions(&self) -> Vec<u128> {
+        let listing = self.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), session::parked_sessions()).await
+        });
+        match listing {
+            Ok(Ok(parked)) => parked,
+            Ok(Err(err)) => {
+                eprintln!("omotty: reattach the old sessions: {err:#}");
+                Vec::new()
+            }
+            Err(_) => {
+                eprintln!("omotty: reattach the old sessions: the daemon did not answer in time");
+                Vec::new()
+            }
+        }
     }
 
     fn shut_down(&mut self, event_loop: &ActiveEventLoop) {

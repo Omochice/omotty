@@ -13,6 +13,7 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use crate::chord::chord;
 use crate::dashboard::{DashboardPane, Row};
 use crate::pane_id::{PaneId, PaneIds};
+use crate::session::Start;
 use crate::terminal::{TerminalPane, TerminalSpawner};
 
 const BORDER: f32 = 2.0;
@@ -91,11 +92,11 @@ impl Destroying {
 }
 
 impl StripView {
-    /// Opens a strip holding the dashboard and one focused terminal right of it.
+    /// Opens a strip holding the dashboard and, right of it, a column for each of the `parked` sessions, or one new terminal when there are none.
     ///
     /// # Errors
-    /// Fails when the terminal cannot be started.
-    pub fn with_terminal(spawner: TerminalSpawner) -> anyhow::Result<Self> {
+    /// Fails when a terminal cannot be started.
+    pub fn with_terminals(spawner: TerminalSpawner, parked: &[u128]) -> anyhow::Result<Self> {
         let mut view = Self {
             workspace: Workspace::new(Pane::Dashboard),
             dashboard: DashboardPane::default(),
@@ -105,7 +106,12 @@ impl StripView {
             offset: 0.0,
             destroying: Destroying::default(),
         };
-        view.open_terminal()?;
+        if parked.is_empty() {
+            view.open_terminal(Start::Create)?;
+        }
+        for &session in parked {
+            view.open_terminal(Start::Attach(session))?;
+        }
         Ok(view)
     }
 
@@ -241,7 +247,7 @@ impl StripView {
             StripAction::MoveRight => self.workspace.strip_mut().move_right(),
             StripAction::CycleWidth => self.workspace.strip_mut().cycle_width(),
             StripAction::Open => {
-                if let Err(err) = self.open_terminal() {
+                if let Err(err) = self.open_terminal(Start::Create) {
                     eprintln!("omotty: open a terminal: {err:#}");
                 }
             }
@@ -250,9 +256,9 @@ impl StripView {
         Flow::Continue
     }
 
-    fn open_terminal(&mut self) -> anyhow::Result<()> {
+    fn open_terminal(&mut self, start: Start) -> anyhow::Result<()> {
         let id = self.ids.allocate();
-        let view = Box::new(self.spawner.spawn(id)?);
+        let view = Box::new(self.spawner.spawn(id, start)?);
         self.workspace.strip_mut().open(Pane::Terminal { id, view });
         Ok(())
     }
