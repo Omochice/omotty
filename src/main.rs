@@ -4,6 +4,7 @@ mod chord;
 mod cwd_feed;
 mod dashboard;
 mod gpu;
+mod look;
 mod pane_id;
 mod session;
 mod status_feed;
@@ -102,6 +103,7 @@ impl App {
                 events: self.proxy.clone(),
                 scale_factor: window.scale_factor() as f32,
                 max_texture_side: gpu.max_texture_side(),
+                look: look::Look::load(),
             },
             &self.parked_sessions(),
         )?;
