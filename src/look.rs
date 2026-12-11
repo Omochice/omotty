@@ -63,6 +63,11 @@ impl Look {
         )
     }
 
+    /// The configured font family, or `None` for the system monospace font.
+    pub fn family(&self) -> Option<&str> {
+        self.font.family.as_deref()
+    }
+
     /// The font size, in logical pixels.
     pub fn font_size_logical_px(&self) -> f32 {
         self.font
