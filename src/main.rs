@@ -5,6 +5,7 @@ mod cwd_feed;
 mod dashboard;
 mod egui_fonts;
 mod gpu;
+mod image_textures;
 mod look;
 mod pane_id;
 mod session;
