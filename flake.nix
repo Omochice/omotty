@@ -175,6 +175,23 @@
           ))
         ];
         formatter = treefmt.config.build.wrapper;
+        packages.default = pkgs.rustPlatform.buildRustPackage {
+          pname = "omotty";
+          version = (pkgs.lib.importTOML ./Cargo.toml).package.version;
+          # Only the Rust sources, so that editing the flake or docs does not rebuild the app.
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./Cargo.lock
+              ./Cargo.toml
+              ./crates
+              ./src
+            ];
+          };
+          cargoLock.lockFile = ./Cargo.lock;
+          cargoTestFlags = [ "--workspace" ];
+          meta.mainProgram = "omotty";
+        };
         # keep-sorted end
       }
     );
