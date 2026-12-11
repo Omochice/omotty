@@ -1,5 +1,8 @@
 /target
 
+# Output link of nix build
+/result
+
 # Ignore automatically generated direnv output
 .direnv
 
