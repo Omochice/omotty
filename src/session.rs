@@ -2,10 +2,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::Context as _;
 use felis_client_core::local_socket::resolve_local_socket;
-use felis_client_core::{Offer, ShadowScreen, connect_or_spawn_daemon};
+use felis_client_core::{AttachIntent, Offer, ShadowScreen, connect_or_spawn_daemon};
 use felis_protocol::MessageKind;
 use felis_protocol::messages::{GridMsg, InputMsg, RequestedDims, SpawnArgs};
 use felis_transport::{Delivery, Incoming};
+use omotty_core::domain::parked_sessions::{ListedSession, SESSION_TAG, sessions_to_reattach};
 use tokio::sync::mpsc;
 use winit::event_loop::EventLoopProxy;
 
@@ -21,6 +22,15 @@ pub enum SessionEvent {
     Closed(String),
 }
 
+/// Where a [`Session`] gets its daemon session from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// A new session, tagged as omotty's.
+    Create,
+    /// The existing session with this id.
+    Attach(u128),
+}
+
 /// One felis session attached over its own daemon connection.
 ///
 /// The connection runs on a tokio runtime because the felis transport is tokio IO,
@@ -33,13 +43,14 @@ pub struct Session {
 }
 
 impl Session {
-    /// Creates a session on the local daemon, spawning the daemon when none is listening.
+    /// Creates or attaches a session on the local daemon as `start` says, spawning the daemon when none is listening.
     ///
     /// `events` is woken whenever the screen changes or the connection closes, with each event naming `pane`.
     pub fn spawn(
         runtime: &tokio::runtime::Handle,
         events: EventLoopProxy<Wake>,
         pane: PaneId,
+        start: Start,
         rows: u16,
         cols: u16,
     ) -> Self {
@@ -49,7 +60,21 @@ impl Session {
         let id = Arc::new(OnceLock::new());
         let task_id = Arc::clone(&id);
         runtime.spawn(async move {
-            let reason = match run(task_shadow, &task_id, input_rx, &events, pane, rows, cols).await
+            let reason = match run(
+                task_shadow,
+                &task_id,
+                input_rx,
+                &events,
+                pane,
+                start,
+                RequestedDims {
+                    rows: u32::from(rows),
+                    cols: u32::from(cols),
+                    pixel_w: 0,
+                    pixel_h: 0,
+                },
+            )
+            .await
             {
                 Ok(()) => "daemon closed the connection".to_owned(),
                 Err(err) => format!("{err:#}"),
@@ -121,6 +146,31 @@ impl Session {
     }
 }
 
+/// The ids of the sessions omotty left running in the local daemon when it last quit, oldest first.
+///
+/// # Errors
+/// Fails when the daemon cannot be reached or does not answer.
+pub async fn parked_sessions() -> anyhow::Result<Vec<u128>> {
+    let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
+    let mut conn = connect_or_spawn_daemon(&socket, Offer::ops())
+        .await
+        .with_context(|| format!("connect to {}", socket.display()))?;
+    let listed = conn
+        .list_sessions()
+        .await
+        .context("list the sessions")?
+        .into_iter()
+        .map(|info| ListedSession {
+            id: info.id,
+            sequence: info.sequence.get(),
+            tags: info.tags,
+            attached: !info.attachments.is_empty(),
+            exited: info.exited,
+        })
+        .collect();
+    Ok(sessions_to_reattach(listed))
+}
+
 fn lock(shadow: &Mutex<ShadowScreen>) -> MutexGuard<'_, ShadowScreen> {
     shadow.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -131,8 +181,8 @@ async fn run(
     mut input: mpsc::UnboundedReceiver<InputMsg>,
     events: &EventLoopProxy<Wake>,
     pane: PaneId,
-    rows: u16,
-    cols: u16,
+    start: Start,
+    dims: RequestedDims,
 ) -> anyhow::Result<()> {
     let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
     // Eager push rather than pull pacing: a paced window must send `NextGridFrame` every vsync,
@@ -140,19 +190,27 @@ async fn run(
     let mut conn = connect_or_spawn_daemon(&socket, Offer::window(false))
         .await
         .with_context(|| format!("connect to {}", socket.display()))?;
-    let info = conn
-        .create_with(SpawnArgs {
-            dims: Some(RequestedDims {
-                rows: u32::from(rows),
-                cols: u32::from(cols),
-                pixel_w: 0,
-                pixel_h: 0,
-            }),
-            ..SpawnArgs::default()
-        })
-        .await
-        .context("create a session")?;
-    let _ = id.set(info.id);
+    match start {
+        Start::Create => {
+            let info = conn
+                .create_with(SpawnArgs {
+                    dims: Some(dims),
+                    tags: vec![SESSION_TAG.to_owned()],
+                    ..SpawnArgs::default()
+                })
+                .await
+                .context("create a session")?;
+            let _ = id.set(info.id);
+        }
+        // The session keeps its old size until the pane's first paint sends its own.
+        Start::Attach(session) => {
+            conn.attach(session, AttachIntent::Deliberate)
+                .await
+                .with_context(|| format!("attach to the session {session:032x}"))?;
+            // Set only once attached, so that a failed attach never makes the closed column destroy a session another client took.
+            let _ = id.set(session);
+        }
+    }
 
     let mut reader = conn.reader;
     let mut writer = conn.writer;
