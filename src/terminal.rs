@@ -4,6 +4,7 @@ use anyhow::Context as _;
 use egui::{
     Color32, ColorImage, Mesh, Rect, Rgba, Shape, TextureHandle, TextureOptions, pos2, vec2,
 };
+use felis_client_core::{ImageDraw, ImageLayout};
 use felis_render_core::display_list::{AtlasKind, RowPaint};
 use felis_render_core::glyphs::{
     AtlasView as _, GLYPH_ATLAS_SIDE, GlyphIndex, GridWalker, ShapeFrame, color_atlas_side,
@@ -16,6 +17,7 @@ use winit::event_loop::EventLoopProxy;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::Wake;
+use crate::image_textures::{ImageTextures, source_uv};
 use crate::look::Look;
 use crate::pane_id::PaneId;
 use crate::session::{Session, Start};
@@ -31,6 +33,8 @@ pub struct TerminalPane {
     paint: RowPaint,
     mono: TextureHandle,
     color: TextureHandle,
+    image_layout: ImageLayout,
+    image_textures: ImageTextures,
     grid: Option<(u16, u16)>,
 }
 
@@ -87,6 +91,11 @@ impl TerminalSpawner {
             paint: RowPaint::default(),
             mono,
             color,
+            image_layout: ImageLayout::new(),
+            image_textures: ImageTextures::new(
+                self.egui.clone(),
+                u32::try_from(self.max_texture_side).unwrap_or(u32::MAX),
+            ),
             grid: None,
         })
     }
@@ -173,6 +182,17 @@ impl TerminalPane {
         .with_viewport(shadow.viewport(), shadow.viewport_max())
         .with_reverse_video(shadow.reverse_video())
         .extend_screen(&mut self.paint);
+        let metrics = self.index.cell_metrics();
+        let images = self.session.images();
+        images.layout_into(
+            &mut self.image_layout,
+            shadow.screen(),
+            (metrics.width as f32, metrics.height as f32),
+            shadow.viewport(),
+        );
+        self.image_textures
+            .sync(&images, self.image_layout.live_images());
+        drop(images);
         shadow.clear_damage();
         drop(shadow);
 
@@ -213,11 +233,33 @@ impl TerminalPane {
         for d in &self.paint.decos {
             decorations.add_colored_rect(to_points(d.origin_px, d.size_px), linear(d.color));
         }
-        for mesh in [backgrounds, mono, color, decorations] {
+        // kitty's layers: images below the cell backgrounds, between the backgrounds and the text, and above everything.
+        let layout = &self.image_layout;
+        let images = |draws| self.image_meshes(draws, &to_points);
+        let meshes = images(layout.under_bg())
+            .chain([backgrounds])
+            .chain(images(layout.under_text()))
+            .chain([mono, color, decorations])
+            .chain(images(layout.above_text()));
+        for mesh in meshes {
             if !mesh.is_empty() {
                 painter.add(Shape::mesh(mesh));
             }
         }
+    }
+
+    fn image_meshes<'a>(
+        &'a self,
+        draws: &'a [ImageDraw],
+        to_points: &'a impl Fn([f32; 2], [f32; 2]) -> Rect,
+    ) -> impl Iterator<Item = Mesh> + 'a {
+        draws.iter().filter_map(move |draw| {
+            let texture = self.image_textures.texture(draw)?;
+            let [x, y, w, h] = draw.dst;
+            let mut mesh = Mesh::with_texture(texture);
+            mesh.add_rect_with_uv(to_points([x, y], [w, h]), source_uv(draw), Color32::WHITE);
+            Some(mesh)
+        })
     }
 
     fn follow_pane_size(&mut self, size_px: egui::Vec2) {

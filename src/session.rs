@@ -2,9 +2,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::Context as _;
 use felis_client_core::local_socket::resolve_local_socket;
-use felis_client_core::{AttachIntent, Offer, ShadowScreen, connect_or_spawn_daemon};
+use felis_client_core::{AttachIntent, ImageShadow, Offer, ShadowScreen, connect_or_spawn_daemon};
 use felis_protocol::MessageKind;
-use felis_protocol::messages::{GridMsg, InputMsg, RequestedDims, SpawnArgs};
+use felis_protocol::messages::{GridMsg, ImageMsg, InputMsg, RequestedDims, SpawnArgs};
 use felis_transport::{Delivery, Incoming};
 use omotty_core::domain::parked_sessions::{ListedSession, SESSION_TAG, sessions_to_reattach};
 use tokio::sync::mpsc;
@@ -56,6 +56,7 @@ impl Session {
     ) -> Self {
         let mirror = Mirror {
             screen: Arc::new(Mutex::new(ShadowScreen::new(rows, cols))),
+            images: Arc::new(Mutex::new(ImageShadow::new())),
         };
         let (input_tx, input_rx) = mpsc::unbounded_channel();
         let task_mirror = mirror.clone();
@@ -102,6 +103,11 @@ impl Session {
     /// Locks the shadow screen for reading.
     pub fn shadow(&self) -> MutexGuard<'_, ShadowScreen> {
         lock(&self.mirror.screen)
+    }
+
+    /// Locks the Kitty images and their placements for reading.
+    pub fn images(&self) -> MutexGuard<'_, ImageShadow> {
+        lock(&self.mirror.images)
     }
 
     /// Writes already-encoded bytes into the session's PTY.
@@ -177,10 +183,11 @@ pub async fn parked_sessions() -> anyhow::Result<Vec<u128>> {
 #[derive(Clone)]
 struct Mirror {
     screen: Arc<Mutex<ShadowScreen>>,
+    images: Arc<Mutex<ImageShadow>>,
 }
 
-fn lock(shadow: &Mutex<ShadowScreen>) -> MutexGuard<'_, ShadowScreen> {
-    shadow.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 async fn run(
@@ -238,13 +245,21 @@ async fn run(
             let Incoming::Payload(payload) = driver.classify(&frame)? else {
                 continue;
             };
-            if payload.kind != MessageKind::Grid {
-                continue;
+            match payload.kind {
+                MessageKind::Grid => {
+                    let Delivery::Deliver(delivered) = driver.decode::<GridMsg>(&payload)? else {
+                        continue;
+                    };
+                    lock(&mirror.screen).apply(&delivered.msg)?;
+                }
+                MessageKind::Image => {
+                    let Delivery::Deliver(delivered) = driver.decode::<ImageMsg>(&payload)? else {
+                        continue;
+                    };
+                    lock(&mirror.images).apply(&delivered.msg)?;
+                }
+                _ => continue,
             }
-            let Delivery::Deliver(delivered) = driver.decode::<GridMsg>(&payload)? else {
-                continue;
-            };
-            lock(&mirror.screen).apply(&delivered.msg)?;
             if events
                 .send_event(Wake::Terminal {
                     pane,
