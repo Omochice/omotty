@@ -74,8 +74,20 @@ pub struct StripView {
     ids: PaneIds,
     here: Locality,
     offset: f32,
-    // Destroy requests of closed columns, kept so that quitting waits for them rather than dropping them with the runtime.
-    destroying: Vec<tokio::task::JoinHandle<()>>,
+    destroying: Destroying,
+}
+
+/// Destroy requests of closed columns, kept so that quitting waits for them rather than dropping them with the runtime.
+#[derive(Default)]
+struct Destroying(Vec<tokio::task::JoinHandle<()>>);
+
+impl Destroying {
+    fn start(&mut self, pane: &Pane) {
+        if let Pane::Terminal { view, .. } = pane {
+            self.0.retain(|task| !task.is_finished());
+            self.0.extend(view.destroy());
+        }
+    }
 }
 
 impl StripView {
@@ -91,7 +103,7 @@ impl StripView {
             ids: PaneIds::default(),
             here: Locality::current(),
             offset: 0.0,
-            destroying: Vec::new(),
+            destroying: Destroying::default(),
         };
         view.open_terminal()?;
         Ok(view)
@@ -200,13 +212,11 @@ impl StripView {
 
     /// Ends every terminal's session, returning the tasks to wait on before the runtime goes away.
     pub fn shut_down(self) -> Vec<tokio::task::JoinHandle<()>> {
-        let mut tasks = self.destroying;
+        let mut destroying = self.destroying;
         for pane in self.workspace.strip().items() {
-            if let Pane::Terminal { view, .. } = pane {
-                tasks.extend(view.destroy());
-            }
+            destroying.start(pane);
         }
-        tasks
+        destroying.0
     }
 
     fn list_columns_on_the_dashboard(&mut self) {
@@ -253,9 +263,8 @@ impl StripView {
             CloseRequest::Quit => Flow::Quit,
             CloseRequest::Keep => Flow::Continue,
             CloseRequest::Close => {
-                if let Some(Pane::Terminal { view, .. }) = self.workspace.strip().focused() {
-                    self.destroying.retain(|task| !task.is_finished());
-                    self.destroying.extend(view.destroy());
+                if let Some(pane) = self.workspace.strip().focused() {
+                    self.destroying.start(pane);
                 }
                 self.workspace.strip_mut().close_focused().into()
             }
