@@ -138,16 +138,18 @@ impl StripView {
     ///
     /// A pane no longer in the strip, such as one already closed by the user, is ignored.
     pub fn session_closed(&mut self, pane: PaneId) -> Flow {
-        let index = self
+        let Some((index, item)) = self
             .workspace
             .strip()
             .items()
-            .position(|item| item.terminal_id() == Some(pane));
-        // Not destroyed, following gpui-term, which treats the end of the connection as the end of the session.
-        match index {
-            Some(index) => self.workspace.strip_mut().close(index).into(),
-            None => Flow::Continue,
-        }
+            .enumerate()
+            .find(|(_, item)| item.terminal_id() == Some(pane))
+        else {
+            return Flow::Continue;
+        };
+        // The daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
+        self.destroying.start(item);
+        self.workspace.strip_mut().close(index).into()
     }
 
     /// Keeps what the status feed reported.
