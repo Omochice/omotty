@@ -17,7 +17,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::Wake;
 use crate::pane_id::PaneId;
-use crate::session::Session;
+use crate::session::{Session, Start};
 
 /// Logical font size, multiplied by the window's scale factor.
 const FONT_SIZE_LOGICAL_PX: f32 = 13.0;
@@ -51,11 +51,11 @@ pub struct TerminalSpawner {
 }
 
 impl TerminalSpawner {
-    /// Discovers a monospace font and starts a session on the felis daemon whose events name `pane`.
+    /// Discovers a monospace font and starts or attaches a felis session, as `start` says, whose events name `pane`.
     ///
     /// # Errors
     /// Fails when no font can be discovered.
-    pub fn spawn(&self, pane: PaneId) -> anyhow::Result<TerminalPane> {
+    pub fn spawn(&self, pane: PaneId, start: Start) -> anyhow::Result<TerminalPane> {
         let stack = FontStack::auto_discover(None, &[], &[], &StyleFaces::default())
             .context("discover a monospace font")?;
         let side = GLYPH_ATLAS_SIDE.min(u32::try_from(self.max_texture_side).unwrap_or(u32::MAX));
@@ -74,7 +74,7 @@ impl TerminalSpawner {
             TextureOptions::NEAREST,
         );
         Ok(TerminalPane {
-            session: Session::spawn(&self.runtime, self.events.clone(), pane, 24, 80),
+            session: Session::spawn(&self.runtime, self.events.clone(), pane, start, 24, 80),
             index,
             walker: GridWalker::default(),
             shaper: Shaper::new(),
