@@ -22,7 +22,7 @@ use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::gpu::Gpu;
 use crate::pane_id::PaneId;
@@ -82,11 +82,7 @@ impl App {
     fn start(&self, event_loop: &ActiveEventLoop) -> anyhow::Result<Running> {
         let window = Arc::new(
             event_loop
-                .create_window(
-                    Window::default_attributes()
-                        .with_title(APP_TITLE)
-                        .with_inner_size(LogicalSize::new(1400.0, 900.0)),
-                )
+                .create_window(window_attributes())
                 .context("create the window")?,
         );
         let gpu = Gpu::new(window.clone())?;
@@ -130,6 +126,23 @@ impl App {
         }
         event_loop.exit();
     }
+}
+
+fn window_attributes() -> WindowAttributes {
+    let attributes = Window::default_attributes()
+        .with_title(APP_TITLE)
+        .with_inner_size(LogicalSize::new(1400.0, 900.0));
+    // The title bar stays as a transparent strip rather than going away with `with_decorations(false)`, because the strip is what lets the window be dragged without `with_movable_by_window_background`, which would also move the window on a drag inside a terminal.
+    #[cfg(target_os = "macos")]
+    let attributes = {
+        use winit::platform::macos::WindowAttributesExtMacOS as _;
+        attributes
+            .with_titlebar_buttons_hidden(true)
+            .with_titlebar_transparent(true)
+            .with_title_hidden(true)
+            .with_fullsize_content_view(true)
+    };
+    attributes
 }
 
 /// Waits on `runtime` for `tasks` to finish, giving up once `limit` has passed.
