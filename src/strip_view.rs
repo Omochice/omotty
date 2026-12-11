@@ -212,13 +212,10 @@ impl StripView {
         }
     }
 
-    /// Ends every terminal's session, returning the tasks to wait on before the runtime goes away.
+    /// Leaves the sessions of open columns in the daemon, returning the destroy requests of closed columns to wait on before the runtime goes away.
     pub fn shut_down(self) -> Vec<tokio::task::JoinHandle<()>> {
-        let mut destroying = self.destroying;
-        for pane in self.workspace.strip().items() {
-            destroying.start(pane);
-        }
-        destroying.0
+        // Open sessions are not destroyed, so that quitting the app keeps them for a later attach, as closing a felis window does.
+        self.destroying.0
     }
 
     fn list_columns_on_the_dashboard(&mut self) {
