@@ -61,8 +61,9 @@ impl TerminalSpawner {
     /// Fails when no font can be discovered.
     pub fn spawn(&self, pane: PaneId, start: Start) -> anyhow::Result<TerminalPane> {
         let stack = self.look.font_stack().context("discover the font")?;
-        let side = GLYPH_ATLAS_SIDE.min(u32::try_from(self.max_texture_side).unwrap_or(u32::MAX));
-        let side = NonZeroU32::new(side).context("the GPU reports no texture size")?;
+        let max_side = u32::try_from(self.max_texture_side).unwrap_or(u32::MAX);
+        let side = NonZeroU32::new(GLYPH_ATLAS_SIDE.min(max_side))
+            .context("the GPU reports no texture size")?;
         let index = GlyphIndex::new(
             stack,
             self.look.font_size_logical_px() * self.scale_factor,
@@ -92,10 +93,7 @@ impl TerminalSpawner {
             mono,
             color,
             image_layout: ImageLayout::new(),
-            image_textures: ImageTextures::new(
-                self.egui.clone(),
-                u32::try_from(self.max_texture_side).unwrap_or(u32::MAX),
-            ),
+            image_textures: ImageTextures::new(self.egui.clone(), max_side),
             grid: None,
         })
     }
