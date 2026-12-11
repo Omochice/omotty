@@ -3,6 +3,7 @@
 mod chord;
 mod cwd_feed;
 mod dashboard;
+mod egui_fonts;
 mod gpu;
 mod look;
 mod pane_id;
@@ -88,6 +89,8 @@ impl App {
         );
         let gpu = Gpu::new(window.clone())?;
         let egui = egui::Context::default();
+        let look = look::Look::load();
+        egui.set_fonts(egui_fonts::definitions(look.family()));
         let egui_input = egui_winit::State::new(
             egui.clone(),
             egui::ViewportId::ROOT,
@@ -103,7 +106,7 @@ impl App {
                 events: self.proxy.clone(),
                 scale_factor: window.scale_factor() as f32,
                 max_texture_side: gpu.max_texture_side(),
-                look: look::Look::load(),
+                look,
             },
             &self.parked_sessions(),
         )?;
