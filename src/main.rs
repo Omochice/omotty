@@ -176,7 +176,7 @@ impl ApplicationHandler<Wake> for App {
         }
     }
 
-    // Quitting from the macOS app menu closes the window without `CloseRequested`, so the sessions are ended here as well.
+    // Quitting from the macOS app menu closes the window without `CloseRequested`, so the pending destroy requests are waited on here as well.
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
         self.shut_down(event_loop);
     }
