@@ -36,7 +36,7 @@ pub enum Start {
 /// The connection runs on a tokio runtime because the felis transport is tokio IO,
 /// which the winit event loop cannot drive.
 pub struct Session {
-    shadow: Arc<Mutex<ShadowScreen>>,
+    mirror: Mirror,
     input: mpsc::UnboundedSender<InputMsg>,
     runtime: tokio::runtime::Handle,
     id: Arc<OnceLock<u128>>,
@@ -54,14 +54,16 @@ impl Session {
         rows: u16,
         cols: u16,
     ) -> Self {
-        let shadow = Arc::new(Mutex::new(ShadowScreen::new(rows, cols)));
+        let mirror = Mirror {
+            screen: Arc::new(Mutex::new(ShadowScreen::new(rows, cols))),
+        };
         let (input_tx, input_rx) = mpsc::unbounded_channel();
-        let task_shadow = Arc::clone(&shadow);
+        let task_mirror = mirror.clone();
         let id = Arc::new(OnceLock::new());
         let task_id = Arc::clone(&id);
         runtime.spawn(async move {
             let reason = match run(
-                task_shadow,
+                task_mirror,
                 &task_id,
                 input_rx,
                 &events,
@@ -85,7 +87,7 @@ impl Session {
             });
         });
         Self {
-            shadow,
+            mirror,
             input: input_tx,
             runtime: runtime.clone(),
             id,
@@ -99,7 +101,7 @@ impl Session {
 
     /// Locks the shadow screen for reading.
     pub fn shadow(&self) -> MutexGuard<'_, ShadowScreen> {
-        lock(&self.shadow)
+        lock(&self.mirror.screen)
     }
 
     /// Writes already-encoded bytes into the session's PTY.
@@ -109,7 +111,7 @@ impl Session {
 
     /// Asks the daemon to resize the session to the given cell grid.
     pub fn resize(&self, rows: u16, cols: u16, pixel_w: u32, pixel_h: u32) {
-        lock(&self.shadow).local_resize(rows, cols);
+        lock(&self.mirror.screen).local_resize(rows, cols);
         let _ = self.input.send(InputMsg::Resize {
             dims: RequestedDims {
                 rows: u32::from(rows),
@@ -171,12 +173,18 @@ pub async fn parked_sessions() -> anyhow::Result<Vec<u128>> {
     Ok(sessions_to_reattach(listed))
 }
 
+/// What a [`Session`] knows of its daemon session, shared between the connection task that writes it and the pane that reads it.
+#[derive(Clone)]
+struct Mirror {
+    screen: Arc<Mutex<ShadowScreen>>,
+}
+
 fn lock(shadow: &Mutex<ShadowScreen>) -> MutexGuard<'_, ShadowScreen> {
     shadow.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 async fn run(
-    shadow: Arc<Mutex<ShadowScreen>>,
+    mirror: Mirror,
     id: &OnceLock<u128>,
     mut input: mpsc::UnboundedReceiver<InputMsg>,
     events: &EventLoopProxy<Wake>,
@@ -236,7 +244,7 @@ async fn run(
             let Delivery::Deliver(delivered) = driver.decode::<GridMsg>(&payload)? else {
                 continue;
             };
-            lock(&shadow).apply(&delivered.msg)?;
+            lock(&mirror.screen).apply(&delivered.msg)?;
             if events
                 .send_event(Wake::Terminal {
                     pane,
