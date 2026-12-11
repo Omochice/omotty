@@ -188,11 +188,11 @@ impl TerminalPane {
             (metrics.width as f32, metrics.height as f32),
             shadow.viewport(),
         );
+        shadow.clear_damage();
+        drop(shadow);
         self.image_textures
             .sync(&images, self.image_layout.live_images());
         drop(images);
-        shadow.clear_damage();
-        drop(shadow);
 
         let painter = painter.with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, linear(self.theme.bg));

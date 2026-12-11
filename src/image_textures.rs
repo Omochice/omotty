@@ -1,10 +1,12 @@
 //! The textures a terminal draws its Kitty images from, kept in step with the session's mirror of those images.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use egui::{ColorImage, Rect, TextureHandle, TextureId, TextureOptions, pos2, vec2};
-use felis_client_core::{ImageDraw, ImageShadow};
+use felis_client_core::{ClientImage, ImageDraw, ImageShadow};
 use felis_protocol::ImageId;
+use felis_protocol::messages::ImageFormat;
 
 /// Scaled images are smoothed, unlike the glyph atlases, which are drawn at their own size.
 const OPTIONS: TextureOptions = TextureOptions::LINEAR;
@@ -12,7 +14,6 @@ const OPTIONS: TextureOptions = TextureOptions::LINEAR;
 struct Uploaded {
     texture: TextureHandle,
     generation: u64,
-    size: [u32; 2],
 }
 
 /// One texture per image a placement names.
@@ -20,7 +21,6 @@ pub struct ImageTextures {
     egui: egui::Context,
     max_side: u32,
     uploaded: HashMap<ImageId, Uploaded>,
-    rgba: Vec<u8>,
 }
 
 impl ImageTextures {
@@ -30,22 +30,17 @@ impl ImageTextures {
             egui,
             max_side,
             uploaded: HashMap::new(),
-            rgba: Vec::new(),
         }
     }
 
     /// Uploads each of `live` whose pixels changed since its last upload, and frees the textures of every other image.
     pub fn sync(&mut self, images: &ImageShadow, live: &[ImageId]) {
-        self.uploaded.retain(|id, _| live.contains(id));
+        self.uploaded
+            .retain(|id, _| live.contains(id) && images.image(*id).is_some());
         for &id in live {
             let Some(image) = images.image(id) else {
-                self.uploaded.remove(&id);
                 continue;
             };
-            // A frame still arriving keeps the last upload on screen, as kitty keeps showing the frame it had.
-            if !image.is_drawable() || !image.is_complete() {
-                continue;
-            }
             if self
                 .uploaded
                 .get(&id)
@@ -53,46 +48,60 @@ impl ImageTextures {
             {
                 continue;
             }
-            // Downscaling to fit would need its own resampling pass, which no image a terminal shows has called for yet.
-            if image.width > self.max_side || image.height > self.max_side {
+            let Some(pixels) = self.pixels(image) else {
                 continue;
-            }
-            image.write_rgba8(&mut self.rgba);
-            let size = [image.width as usize, image.height as usize];
-            if self.rgba.len() != size[0] * size[1] * 4 {
-                continue;
-            }
-            let pixels = ColorImage::from_rgba_unmultiplied(size, &self.rgba);
+            };
             let generation = image.generation();
-            let size = [image.width, image.height];
-            match self.uploaded.get_mut(&id) {
-                Some(uploaded) => {
+            match self.uploaded.entry(id) {
+                Entry::Occupied(mut entry) => {
+                    let uploaded = entry.get_mut();
                     uploaded.texture.set(pixels, OPTIONS);
                     uploaded.generation = generation;
-                    uploaded.size = size;
                 }
-                None => {
+                Entry::Vacant(entry) => {
                     let texture =
                         self.egui
                             .load_texture(format!("kitty image {id}"), pixels, OPTIONS);
-                    self.uploaded.insert(
-                        id,
-                        Uploaded {
-                            texture,
-                            generation,
-                            size,
-                        },
-                    );
+                    entry.insert(Uploaded {
+                        texture,
+                        generation,
+                    });
                 }
             }
         }
     }
 
+    /// The displayed frame of `image`, or `None` when it cannot be uploaded now.
+    fn pixels(&self, image: &ClientImage) -> Option<ColorImage> {
+        // A frame still arriving keeps the last upload on screen, as kitty keeps showing the frame it had.
+        if !image.is_drawable() || !image.is_complete() {
+            return None;
+        }
+        // Downscaling to fit would need its own resampling pass, which no image a terminal shows has called for yet.
+        if image.width > self.max_side || image.height > self.max_side {
+            return None;
+        }
+        let size = [image.width as usize, image.height as usize];
+        let bytes = image.pixels();
+        let bytes_per_pixel = match image.format {
+            ImageFormat::Rgba32 => 4,
+            ImageFormat::Rgb24 => 3,
+        };
+        if bytes.len() != size[0] * size[1] * bytes_per_pixel {
+            return None;
+        }
+        Some(match image.format {
+            ImageFormat::Rgba32 => ColorImage::from_rgba_unmultiplied(size, bytes),
+            ImageFormat::Rgb24 => ColorImage::from_rgb(size, bytes),
+        })
+    }
+
     /// The texture `draw` samples, or `None` when the upload is missing or of another size than the layout assumed.
     pub fn texture(&self, draw: &ImageDraw) -> Option<TextureId> {
+        let size = draw.image_size.map(|side| side as usize);
         self.uploaded
             .get(&draw.image_id)
-            .filter(|uploaded| uploaded.size == draw.image_size)
+            .filter(|uploaded| uploaded.texture.resolution() == size)
             .map(|uploaded| uploaded.texture.id())
     }
 }
