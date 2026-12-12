@@ -10,7 +10,7 @@ use omotty_core::domain::program_status::{State, Summary};
 use omotty_core::domain::row_selection::RowSelection;
 use omotty_core::domain::strip_keys::{Chord, Modifiers};
 
-use crate::pane_id::PaneId;
+use omotty_core::domain::pane_id::PaneId;
 
 const BACKGROUND: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
 const TEXT: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd4);
@@ -194,7 +194,7 @@ fn state_color(state: State) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pane_id::PaneIds;
+    use omotty_core::domain::pane_id::PaneIds;
 
     fn blocked() -> Summary {
         Summary {

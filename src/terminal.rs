@@ -19,8 +19,8 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use crate::Wake;
 use crate::image_textures::{ImageTextures, source_uv};
 use crate::look::Look;
-use crate::pane_id::PaneId;
 use crate::session::{Session, Start};
+use omotty_core::domain::pane_id::PaneId;
 
 /// One felis session drawn through felis-render-core's cell painter into egui meshes.
 pub struct TerminalPane {

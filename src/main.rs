@@ -8,7 +8,6 @@ mod gpu;
 mod image_textures;
 mod locality;
 mod look;
-mod pane_id;
 mod session;
 mod status_feed;
 mod strip_view;
@@ -29,10 +28,10 @@ use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::gpu::Gpu;
-use crate::pane_id::PaneId;
 use crate::session::SessionEvent;
 use crate::strip_view::{Flow, StripView};
 use crate::terminal::TerminalSpawner;
+use omotty_core::domain::pane_id::PaneId;
 
 /// What wakes the winit event loop from another thread.
 pub enum Wake {

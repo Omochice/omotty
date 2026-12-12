@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use winit::event_loop::EventLoopProxy;
 
 use crate::Wake;
-use crate::pane_id::PaneId;
+use omotty_core::domain::pane_id::PaneId;
 
 /// What a [`Session`] reports to its consumer.
 #[derive(Debug)]

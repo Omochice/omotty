@@ -13,9 +13,9 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use crate::chord::chord;
 use crate::dashboard::{DashboardPane, Row};
 use crate::locality;
-use crate::pane_id::{PaneId, PaneIds};
 use crate::session::Start;
 use crate::terminal::{TerminalPane, TerminalSpawner};
+use omotty_core::domain::pane_id::{PaneId, PaneIds};
 
 const BORDER: f32 = 2.0;
 const FOCUSED_BORDER: Color32 = Color32::from_rgb(0x4c, 0x8b, 0xf5);

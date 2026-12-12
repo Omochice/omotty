@@ -3,6 +3,7 @@
 //! Nothing here may use egui, winit, felis, tokio or the OS, so every rule can be tested with plain values.
 
 pub mod display_text;
+pub mod pane_id;
 pub mod parked_sessions;
 pub mod program_status;
 pub mod row_selection;
