@@ -23,6 +23,24 @@ pub enum Key {
     ArrowLeft,
     /// The space bar.
     Space,
+    /// Home.
+    Home,
+    /// End.
+    End,
+    /// Page Up.
+    PageUp,
+    /// Page Down.
+    PageDown,
+    /// Forward Delete, which is Fn-Delete on macOS.
+    Delete,
+    /// The Shift key itself.
+    Shift,
+    /// The Control key itself.
+    Control,
+    /// The Alt key itself, which is Option on macOS.
+    Alt,
+    /// The platform key itself, which is Command on macOS.
+    Meta,
     /// A key standing for this text under the keyboard layout and modifiers.
     Character(String),
     /// Any other key.
@@ -196,6 +214,33 @@ mod tests {
             Some("é".as_bytes().to_vec())
         );
         assert_eq!(key_bytes(&plain(Key::Other), false), None);
+    }
+
+    #[test]
+    fn keys_the_encoding_has_no_sequence_for_send_what_any_other_key_sends() {
+        let keys = [
+            Key::Home,
+            Key::End,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Delete,
+            Key::Shift,
+            Key::Control,
+            Key::Alt,
+            Key::Meta,
+        ];
+        for key in keys {
+            assert_eq!(
+                key_bytes(&plain(key.clone()), false),
+                key_bytes(&plain(Key::Other), false),
+                "{key:?}"
+            );
+            assert_eq!(
+                key_bytes(&press(key.clone(), Some("x"), CONTROL), false),
+                key_bytes(&press(Key::Other, Some("x"), CONTROL), false),
+                "{key:?}"
+            );
+        }
     }
 
     #[test]

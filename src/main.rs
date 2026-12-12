@@ -25,7 +25,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::event_loop_sink::EventLoopSink;
 use crate::input::chord::chord;
-use crate::input::key_input::key_input;
+use crate::input::key_input::key_stroke;
 use crate::ui::egui_fonts;
 use crate::ui::gpu::Gpu;
 use crate::ui::strip_view::StripView;
@@ -148,14 +148,12 @@ fn key(
     event: &KeyEvent,
     modifiers: ModifiersState,
 ) -> anyhow::Result<Flow> {
-    if !event.state.is_pressed() {
+    let stroke = key_stroke(event, modifiers);
+    if !stroke.pressed {
         return Ok(Flow::Continue);
     }
     let key = event.key_without_modifiers();
-    app.key(
-        chord(&key, modifiers),
-        &key_input(&event.logical_key, event.text.as_deref(), modifiers),
-    )
+    app.key(chord(&key, modifiers), &stroke)
 }
 
 impl ApplicationHandler<AppEvent> for App {
