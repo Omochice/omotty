@@ -252,3 +252,290 @@ impl<T: Terminals> StripApp<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::domain::pty_keys::Key;
+    use crate::domain::strip_keys::Modifiers;
+
+    /// What the fake terminals were asked to do, shared with the test that drives the app.
+    #[derive(Default)]
+    struct Log {
+        opened: Vec<(PaneId, Start)>,
+        /// One per opened terminal, set by the test once the daemon has answered for it.
+        sessions: Vec<Rc<Cell<Option<u128>>>>,
+        destroyed: Vec<Option<u128>>,
+        keys: Vec<KeyInput>,
+        refuse_next_open: bool,
+    }
+
+    struct FakeTerminal {
+        session: Rc<Cell<Option<u128>>>,
+        log: Rc<RefCell<Log>>,
+    }
+
+    impl Terminal for FakeTerminal {
+        fn session(&self) -> Option<u128> {
+            self.session.get()
+        }
+
+        fn key(&self, input: &KeyInput) {
+            self.log.borrow_mut().keys.push(input.clone());
+        }
+    }
+
+    struct FakeTerminals(Rc<RefCell<Log>>);
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Refused;
+
+    impl Terminals for FakeTerminals {
+        type Terminal = FakeTerminal;
+        type Error = Refused;
+
+        fn open(&mut self, pane: PaneId, start: Start) -> Result<FakeTerminal, Refused> {
+            let mut log = self.0.borrow_mut();
+            if std::mem::take(&mut log.refuse_next_open) {
+                return Err(Refused);
+            }
+            let session = Rc::new(Cell::new(None));
+            log.opened.push((pane, start));
+            log.sessions.push(Rc::clone(&session));
+            Ok(FakeTerminal {
+                session,
+                log: Rc::clone(&self.0),
+            })
+        }
+
+        fn destroy(&mut self, terminal: &FakeTerminal) {
+            self.0.borrow_mut().destroyed.push(terminal.session());
+        }
+    }
+
+    fn here() -> Locality {
+        Locality {
+            home: None,
+            host: "box".to_owned(),
+        }
+    }
+
+    fn app_with(parked: &[u128]) -> (StripApp<FakeTerminals>, Rc<RefCell<Log>>) {
+        let log = Rc::new(RefCell::new(Log::default()));
+        let app = StripApp::with_terminals(FakeTerminals(Rc::clone(&log)), here(), parked)
+            .unwrap_or_else(|_| panic!("the fake opens every terminal"));
+        (app, log)
+    }
+
+    fn chord(modifiers: Modifiers, key: &str) -> Chord<'_> {
+        Chord { modifiers, key }
+    }
+
+    const ALT: Modifiers = Modifiers {
+        control: false,
+        alt: true,
+        shift: false,
+        platform: false,
+        function: false,
+    };
+
+    const CMD: Modifiers = Modifiers {
+        control: false,
+        alt: false,
+        shift: false,
+        platform: true,
+        function: false,
+    };
+
+    fn typed(text: &str) -> KeyInput {
+        KeyInput {
+            key: Key::Character(text.to_owned()),
+            text: Some(text.to_owned()),
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    /// Presses `key` with `modifiers`, as a key that both names a chord and types its text.
+    fn press(app: &mut StripApp<FakeTerminals>, modifiers: Modifiers, key: &str) -> Flow {
+        let input = KeyInput {
+            modifiers,
+            ..typed(key)
+        };
+        app.key(Some(chord(modifiers, key)), &input)
+            .unwrap_or_else(|_| panic!("no terminal is opened by {key}"))
+    }
+
+    fn focus_dashboard(app: &mut StripApp<FakeTerminals>) {
+        while app.strip().focused_index() > 0 {
+            press(app, ALT, "h");
+        }
+    }
+
+    fn unavailable(app: &mut StripApp<FakeTerminals>) -> Option<String> {
+        app.panes_mut().1.unavailable().map(str::to_owned)
+    }
+
+    #[test]
+    fn with_no_parked_session_one_new_terminal_opens_beside_the_dashboard() {
+        let (app, log) = app_with(&[]);
+        assert_eq!(app.strip().len(), 2);
+        let opened: Vec<_> = log
+            .borrow()
+            .opened
+            .iter()
+            .map(|(_, start)| *start)
+            .collect();
+        assert_eq!(opened, vec![Start::Create]);
+    }
+
+    #[test]
+    fn parked_sessions_are_attached_in_order() {
+        let (app, log) = app_with(&[7, 9]);
+        assert_eq!(app.strip().len(), 3);
+        let opened: Vec<_> = log
+            .borrow()
+            .opened
+            .iter()
+            .map(|(_, start)| *start)
+            .collect();
+        assert_eq!(opened, vec![Start::Attach(7), Start::Attach(9)]);
+    }
+
+    #[test]
+    fn closing_the_dashboard_keeps_it_while_terminals_remain() {
+        let (mut app, log) = app_with(&[]);
+        focus_dashboard(&mut app);
+        assert_eq!(press(&mut app, CMD, "w"), Flow::Continue);
+        assert_eq!(app.strip().len(), 2);
+        assert!(log.borrow().destroyed.is_empty());
+    }
+
+    #[test]
+    fn closing_the_dashboard_once_it_is_alone_ends_the_app() {
+        let (mut app, log) = app_with(&[]);
+        log.borrow().sessions[0].set(Some(3));
+        assert_eq!(press(&mut app, CMD, "w"), Flow::Continue);
+        assert_eq!(log.borrow().destroyed, vec![Some(3)]);
+        assert_eq!(app.strip().len(), 1);
+        assert_eq!(press(&mut app, CMD, "w"), Flow::Quit);
+    }
+
+    #[test]
+    fn a_closed_session_destroys_its_terminal_and_closes_its_column() {
+        let (mut app, log) = app_with(&[7, 9]);
+        log.borrow().sessions[0].set(Some(7));
+        let (pane, _) = log.borrow().opened[0];
+        let flow = app.handle(AppEvent::Terminal {
+            pane,
+            event: SessionEvent::Closed("the shell exited".to_owned()),
+        });
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(log.borrow().destroyed, vec![Some(7)]);
+        assert_eq!(app.strip().len(), 2);
+    }
+
+    #[test]
+    fn a_terminal_whose_session_never_answered_is_still_handed_over_to_be_destroyed() {
+        let (mut app, log) = app_with(&[]);
+        let (pane, _) = log.borrow().opened[0];
+        app.handle(AppEvent::Terminal {
+            pane,
+            event: SessionEvent::Closed("refused".to_owned()),
+        });
+        assert_eq!(log.borrow().destroyed, vec![None]);
+        assert_eq!(app.strip().len(), 1);
+    }
+
+    #[test]
+    fn a_closed_session_of_a_column_already_gone_changes_nothing() {
+        let (mut app, log) = app_with(&[]);
+        let (pane, _) = log.borrow().opened[0];
+        press(&mut app, CMD, "w");
+        let flow = app.handle(AppEvent::Terminal {
+            pane,
+            event: SessionEvent::Closed("the shell exited".to_owned()),
+        });
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(log.borrow().destroyed.len(), 1);
+        assert_eq!(app.strip().len(), 1);
+    }
+
+    #[test]
+    fn enter_on_the_dashboard_focuses_the_column_of_the_selected_row() {
+        let (mut app, _log) = app_with(&[1, 2, 3]);
+        focus_dashboard(&mut app);
+        app.list_columns_on_the_dashboard();
+        press(&mut app, Modifiers::default(), "j");
+        press(&mut app, Modifiers::default(), "enter");
+        assert_eq!(app.strip().focused_index(), 2);
+    }
+
+    #[test]
+    fn the_dashboard_keys_act_on_the_rows_listed_last() {
+        let (mut app, _log) = app_with(&[1]);
+        focus_dashboard(&mut app);
+        press(&mut app, Modifiers::default(), "enter");
+        assert_eq!(app.strip().focused_index(), 0);
+    }
+
+    #[test]
+    fn a_terminal_that_fails_to_open_is_reported_and_the_app_goes_on() {
+        let (mut app, log) = app_with(&[]);
+        log.borrow_mut().refuse_next_open = true;
+        let input = KeyInput {
+            modifiers: ALT,
+            ..typed("c")
+        };
+        assert_eq!(app.key(Some(chord(ALT, "c")), &input).err(), Some(Refused));
+        assert_eq!(app.strip().len(), 2);
+        assert_eq!(press(&mut app, ALT, "c"), Flow::Continue);
+        assert_eq!(app.strip().len(), 3);
+    }
+
+    #[test]
+    fn a_terminal_that_fails_to_open_at_start_fails_the_start() {
+        let log = Rc::new(RefCell::new(Log {
+            refuse_next_open: true,
+            ..Log::default()
+        }));
+        let started = StripApp::with_terminals(FakeTerminals(log), here(), &[]);
+        assert!(matches!(started, Err(Refused)));
+    }
+
+    #[test]
+    fn a_key_that_is_no_strip_chord_goes_to_the_focused_terminal() {
+        let (mut app, log) = app_with(&[]);
+        press(&mut app, Modifiers::default(), "a");
+        press(&mut app, ALT, "h");
+        press(&mut app, Modifiers::default(), "b");
+        assert_eq!(log.borrow().keys, vec![typed("a")]);
+    }
+
+    #[test]
+    fn unavailable_status_reaches_the_dashboard() {
+        let (mut app, _log) = app_with(&[]);
+        assert_eq!(unavailable(&mut app), None);
+        let flow = app.handle(AppEvent::Status(StatusEvent::Unavailable(
+            "the daemon went away".to_owned(),
+        )));
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(
+            unavailable(&mut app).as_deref(),
+            Some("the daemon went away")
+        );
+    }
+
+    #[test]
+    fn a_terminal_is_titled_by_the_directory_its_session_reported() {
+        let (mut app, log) = app_with(&[]);
+        log.borrow().sessions[0].set(Some(4));
+        app.handle(AppEvent::Cwd(CwdChange {
+            session: 4,
+            cwd: Some("file://box/tmp".to_owned()),
+        }));
+        assert_eq!(app.title(), "/tmp");
+    }
+}
