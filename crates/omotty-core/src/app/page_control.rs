@@ -1,0 +1,527 @@
+//! The Vim-like keys of a page and what they open over it, run from omotty rather than from a script in the page.
+//!
+//! Kept outside the page so that no page script can swallow the keys, they work before a page has loaded, and addresses are read by the same rules everywhere.
+
+use std::collections::HashSet;
+
+use crate::domain::address;
+use crate::domain::geometry::Rect;
+use crate::domain::hints::{HintPicker, Pick};
+use crate::domain::key_stroke::{KeyCode, KeyStroke};
+use crate::domain::page_keys::{KeyOutcome, PageCommand, PageKeys};
+use crate::domain::pty_keys::Key;
+use crate::port::pages::{Page, Scroll};
+
+/// What a prompt over a page asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// An address or search to load, as `o` asks.
+    Address,
+    /// Text to find on the page, as `/` asks.
+    Search,
+}
+
+/// What is open over a page.
+#[derive(Debug, Default)]
+pub enum Overlay {
+    /// Nothing; keys go to the commands or the page.
+    #[default]
+    None,
+    /// A line of text being typed, which the UI edits in place.
+    Prompt {
+        /// What the text is for.
+        purpose: Purpose,
+        /// The text typed so far.
+        text: String,
+    },
+    /// Labels over what can be clicked, one of which is being typed.
+    Hints {
+        /// The labels and what has been typed towards one.
+        picker: HintPicker,
+        /// Where the labelled targets are, in the picker's order.
+        targets: Vec<Rect>,
+    },
+}
+
+/// The keys of one page and whatever they have open over it.
+#[derive(Debug, Default)]
+pub struct PageControl {
+    keys: PageKeys,
+    /// Keys whose press omotty kept from the page, so that their release is kept too.
+    held: HashSet<KeyCode>,
+    overlay: Overlay,
+    /// Whether `f` asked the page for its clickables and no answer has come, so that a late answer opens nothing.
+    awaiting_clickables: bool,
+}
+
+impl PageControl {
+    /// Runs the command a key completes, or hands the key to `page` when it belongs there.
+    ///
+    /// A release is kept from the page when its press was, so that the page never sees a key go up that it did not see go down.
+    pub fn key(&mut self, page: &impl Page, stroke: &KeyStroke) {
+        if !stroke.pressed {
+            if self.held.remove(&stroke.code) || matches!(self.overlay, Overlay::Prompt { .. }) {
+                return;
+            }
+            page.key(stroke);
+            return;
+        }
+        match self.overlay {
+            // The UI edits the prompt text from the same key events.
+            Overlay::Prompt { .. } => return,
+            Overlay::Hints { .. } => {
+                self.held.insert(stroke.code);
+                self.pick(page, stroke);
+                return;
+            }
+            Overlay::None => {}
+        }
+        let escape = stroke.input.key == Key::Escape;
+        if page.editing() {
+            if escape {
+                self.held.insert(stroke.code);
+                page.leave_editing();
+            } else {
+                page.key(stroke);
+            }
+            return;
+        }
+        let modifiers = stroke.input.modifiers;
+        let chorded = modifiers.control || modifiers.alt || modifiers.platform;
+        let typed = match &stroke.input.key {
+            Key::Character(text) if !chorded => text.as_str(),
+            _ => {
+                if escape {
+                    self.keys.cancel();
+                    self.awaiting_clickables = false;
+                }
+                page.key(stroke);
+                return;
+            }
+        };
+        match self.keys.press(typed) {
+            KeyOutcome::Command(command) => {
+                self.held.insert(stroke.code);
+                self.run(page, command);
+            }
+            KeyOutcome::Pending => {
+                self.held.insert(stroke.code);
+            }
+            KeyOutcome::Unbound => page.key(stroke),
+        }
+    }
+
+    /// Labels `targets`, the page's answer to `f`, unless the answer is no longer wanted.
+    ///
+    /// An answer is dropped once Escape, a focus change or something else opening over the page has moved on from the request.
+    pub fn clickables(&mut self, targets: Vec<Rect>) {
+        if !std::mem::take(&mut self.awaiting_clickables) || !matches!(self.overlay, Overlay::None)
+        {
+            return;
+        }
+        if !targets.is_empty() {
+            self.overlay = Overlay::Hints {
+                picker: HintPicker::new(targets.len()),
+                targets,
+            };
+        }
+    }
+
+    /// Closes whatever is open over the page and forgets any answer still awaited.
+    pub fn dismiss(&mut self) {
+        self.overlay = Overlay::None;
+        self.awaiting_clickables = false;
+    }
+
+    /// Acts on the prompt's text and closes it: loads the address or search typed, or finds the text on `page`.
+    ///
+    /// Text that names nothing to load, such as blanks, closes the prompt and loads nothing.
+    pub fn submit(&mut self, page: &impl Page) {
+        let Overlay::Prompt { purpose, text } = std::mem::take(&mut self.overlay) else {
+            return;
+        };
+        match purpose {
+            Purpose::Address => {
+                if let Some(url) = address::resolve(&text) {
+                    page.load(url);
+                }
+            }
+            Purpose::Search => page.find(&text),
+        }
+    }
+
+    /// The text of the open prompt, for the UI to edit in place.
+    pub fn prompt_mut(&mut self) -> Option<&mut String> {
+        match &mut self.overlay {
+            Overlay::Prompt { text, .. } => Some(text),
+            Overlay::None | Overlay::Hints { .. } => None,
+        }
+    }
+
+    /// What is open over the page, for the UI to draw.
+    pub fn overlay(&self) -> &Overlay {
+        &self.overlay
+    }
+
+    fn run(&mut self, page: &impl Page, command: PageCommand) {
+        match command {
+            PageCommand::ScrollDown => page.scroll(Scroll::StepDown),
+            PageCommand::ScrollUp => page.scroll(Scroll::StepUp),
+            PageCommand::HalfPageDown => page.scroll(Scroll::HalfPageDown),
+            PageCommand::HalfPageUp => page.scroll(Scroll::HalfPageUp),
+            PageCommand::Top => page.scroll(Scroll::Top),
+            PageCommand::Bottom => page.scroll(Scroll::Bottom),
+            PageCommand::Back => page.back(),
+            PageCommand::Forward => page.forward(),
+            PageCommand::Reload => page.reload(),
+            PageCommand::OpenAddress => {
+                self.overlay = Overlay::Prompt {
+                    purpose: Purpose::Address,
+                    text: page.url().map(String::from).unwrap_or_default(),
+                };
+            }
+            PageCommand::Search => {
+                self.overlay = Overlay::Prompt {
+                    purpose: Purpose::Search,
+                    text: String::new(),
+                };
+            }
+            PageCommand::NextMatch => page.next_match(),
+            PageCommand::PreviousMatch => page.previous_match(),
+            PageCommand::Hints => {
+                self.awaiting_clickables = true;
+                page.find_clickables();
+            }
+        }
+    }
+
+    fn pick(&mut self, page: &impl Page, stroke: &KeyStroke) {
+        let Overlay::Hints { picker, targets } = &mut self.overlay else {
+            return;
+        };
+        let key = match &stroke.input.key {
+            Key::Character(text) => text.chars().next(),
+            _ => None,
+        };
+        match key.map(|key| picker.type_key(key)) {
+            Some(Pick::Narrowed) => {}
+            Some(Pick::Chosen(index)) => {
+                page.click(targets[index].center());
+                self.overlay = Overlay::None;
+            }
+            Some(Pick::Missed) | None => self.overlay = Overlay::None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::app::fake_page::{Call, FakePage, PageLog, PageState};
+    use crate::domain::geometry::Point;
+    use crate::domain::pane_id::PaneIds;
+    use crate::domain::pty_keys::KeyInput;
+    use crate::domain::strip_keys::Modifiers;
+    use crate::port::pages::Url;
+
+    const CONTROL: Modifiers = Modifiers {
+        control: true,
+        alt: false,
+        shift: false,
+        platform: false,
+        function: false,
+    };
+
+    struct Rig {
+        control: PageControl,
+        page: FakePage,
+        state: Rc<PageState>,
+        log: Rc<RefCell<PageLog>>,
+    }
+
+    fn rig() -> Rig {
+        let log = Rc::new(RefCell::new(PageLog::default()));
+        let (page, state) = FakePage::new(PaneIds::default().allocate(), Rc::clone(&log));
+        Rig {
+            control: PageControl::default(),
+            page,
+            state,
+            log,
+        }
+    }
+
+    impl Rig {
+        fn key(&mut self, stroke: &KeyStroke) {
+            self.control.key(&self.page, stroke);
+        }
+
+        fn type_text(&mut self, text: &str) {
+            for character in text.chars() {
+                self.key(&press(&character.to_string()));
+            }
+        }
+
+        fn calls(&self) -> Vec<Call> {
+            self.log.borrow().calls.clone()
+        }
+
+        fn forwarded(&self) -> Vec<KeyStroke> {
+            self.log
+                .borrow()
+                .calls
+                .iter()
+                .filter_map(|call| match call {
+                    Call::Key(stroke) => Some(stroke.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn hints_open(&self) -> bool {
+            matches!(self.control.overlay(), Overlay::Hints { .. })
+        }
+    }
+
+    /// The press of the key typing `text`, on a physical key of its own.
+    fn press(text: &str) -> KeyStroke {
+        with_modifiers(text, Modifiers::default())
+    }
+
+    fn with_modifiers(text: &str, modifiers: Modifiers) -> KeyStroke {
+        let code = text.chars().next().map_or(0, u32::from);
+        KeyStroke {
+            input: KeyInput {
+                key: Key::Character(text.to_owned()),
+                text: Some(text.to_owned()),
+                modifiers,
+            },
+            code: KeyCode(code),
+            pressed: true,
+            repeat: false,
+        }
+    }
+
+    fn named(key: Key) -> KeyStroke {
+        KeyStroke {
+            input: KeyInput {
+                key,
+                text: None,
+                modifiers: Modifiers::default(),
+            },
+            code: KeyCode(1000),
+            pressed: true,
+            repeat: false,
+        }
+    }
+
+    fn release(stroke: &KeyStroke) -> KeyStroke {
+        KeyStroke {
+            pressed: false,
+            ..stroke.clone()
+        }
+    }
+
+    fn rect(left: f64, top: f64) -> Rect {
+        Rect {
+            left,
+            top,
+            width: 10.0,
+            height: 20.0,
+        }
+    }
+
+    #[test]
+    fn j_scrolls_down_a_step_without_reaching_the_page() {
+        let mut rig = rig();
+        rig.key(&press("j"));
+        assert_eq!(rig.calls(), vec![Call::Scroll(Scroll::StepDown)]);
+    }
+
+    #[test]
+    fn gg_scrolls_to_the_top_and_the_first_g_is_held_back() {
+        let mut rig = rig();
+        rig.key(&press("g"));
+        assert_eq!(rig.calls(), vec![]);
+        rig.key(&press("g"));
+        assert_eq!(rig.calls(), vec![Call::Scroll(Scroll::Top)]);
+    }
+
+    #[test]
+    fn an_unbound_key_and_a_chord_go_to_the_page() {
+        let mut rig = rig();
+        let x = press("x");
+        let ctrl_f = with_modifiers("f", CONTROL);
+        rig.key(&x);
+        rig.key(&ctrl_f);
+        assert_eq!(rig.forwarded(), vec![x, ctrl_f]);
+    }
+
+    #[test]
+    fn slash_opens_an_empty_search_prompt_that_swallows_keys_until_submitted() {
+        let mut rig = rig();
+        rig.key(&press("/"));
+        assert!(matches!(
+            rig.control.overlay(),
+            Overlay::Prompt {
+                purpose: Purpose::Search,
+                text
+            } if text.is_empty()
+        ));
+        rig.key(&press("j"));
+        rig.key(&release(&press("j")));
+        assert_eq!(rig.calls(), vec![]);
+        rig.control.prompt_mut().unwrap().push_str("foo");
+        rig.control.submit(&rig.page);
+        assert_eq!(rig.calls(), vec![Call::Find("foo".to_owned())]);
+        assert!(matches!(rig.control.overlay(), Overlay::None));
+    }
+
+    #[test]
+    fn o_opens_a_prompt_holding_the_address_and_loads_what_is_submitted() {
+        let mut rig = rig();
+        *rig.state.url.borrow_mut() = Some(Url::parse("https://where.test/now").unwrap());
+        rig.key(&press("o"));
+        assert_eq!(
+            rig.control.prompt_mut().map(|text| text.as_str()),
+            Some("https://where.test/now")
+        );
+        *rig.control.prompt_mut().unwrap() = "example.com".to_owned();
+        rig.control.submit(&rig.page);
+        assert_eq!(
+            rig.calls(),
+            vec![Call::Load(Url::parse("https://example.com/").unwrap())]
+        );
+    }
+
+    #[test]
+    fn submitting_blanks_as_an_address_loads_nothing_and_closes_the_prompt() {
+        let mut rig = rig();
+        rig.key(&press("o"));
+        *rig.control.prompt_mut().unwrap() = "  ".to_owned();
+        rig.control.submit(&rig.page);
+        assert_eq!(rig.calls(), vec![]);
+        assert!(matches!(rig.control.overlay(), Overlay::None));
+    }
+
+    #[test]
+    fn dismissing_the_prompt_discards_its_text() {
+        let mut rig = rig();
+        rig.key(&press("/"));
+        rig.control.prompt_mut().unwrap().push_str("foo");
+        rig.control.dismiss();
+        rig.control.submit(&rig.page);
+        assert_eq!(rig.calls(), vec![]);
+        assert_eq!(rig.control.prompt_mut(), None);
+    }
+
+    #[test]
+    fn escape_cancels_a_half_typed_sequence_and_reaches_the_page() {
+        let mut rig = rig();
+        rig.key(&press("g"));
+        let escape = named(Key::Escape);
+        rig.key(&escape);
+        rig.key(&press("j"));
+        assert_eq!(
+            rig.calls(),
+            vec![Call::Key(escape), Call::Scroll(Scroll::StepDown)]
+        );
+    }
+
+    #[test]
+    fn while_editing_escape_leaves_the_field_and_every_other_key_reaches_the_page() {
+        let mut rig = rig();
+        rig.state.editing.set(true);
+        let j = press("j");
+        rig.key(&j);
+        rig.key(&named(Key::Escape));
+        assert_eq!(rig.calls(), vec![Call::Key(j), Call::LeaveEditing]);
+    }
+
+    #[test]
+    fn f_asks_for_the_clickables_and_typing_a_label_clicks_its_target() {
+        let mut rig = rig();
+        rig.key(&press("f"));
+        assert_eq!(rig.calls(), vec![Call::FindClickables]);
+        rig.control
+            .clickables(vec![rect(0.0, 0.0), rect(100.0, 200.0), rect(300.0, 400.0)]);
+        assert!(rig.hints_open());
+        rig.type_text("s");
+        assert_eq!(
+            rig.calls(),
+            vec![
+                Call::FindClickables,
+                Call::Click(Point { x: 105.0, y: 210.0 })
+            ]
+        );
+        assert!(!rig.hints_open());
+    }
+
+    #[test]
+    fn a_key_no_label_starts_with_closes_the_hints_without_a_click() {
+        let mut rig = rig();
+        rig.key(&press("f"));
+        rig.control.clickables(vec![rect(0.0, 0.0), rect(1.0, 1.0)]);
+        rig.type_text("z");
+        assert_eq!(rig.calls(), vec![Call::FindClickables]);
+        assert!(!rig.hints_open());
+    }
+
+    #[test]
+    fn no_clickables_open_no_hints() {
+        let mut rig = rig();
+        rig.key(&press("f"));
+        rig.control.clickables(Vec::new());
+        assert!(!rig.hints_open());
+        rig.key(&press("j"));
+        assert_eq!(
+            rig.calls(),
+            vec![Call::FindClickables, Call::Scroll(Scroll::StepDown)]
+        );
+    }
+
+    #[test]
+    fn clickables_arriving_after_escape_or_a_dismissal_open_nothing() {
+        let mut rig = rig();
+        rig.key(&press("f"));
+        rig.key(&named(Key::Escape));
+        rig.control.clickables(vec![rect(0.0, 0.0)]);
+        assert!(!rig.hints_open());
+        rig.key(&press("f"));
+        rig.control.dismiss();
+        rig.control.clickables(vec![rect(0.0, 0.0)]);
+        assert!(!rig.hints_open());
+    }
+
+    #[test]
+    fn clickables_never_asked_for_open_nothing() {
+        let mut rig = rig();
+        rig.control.clickables(vec![rect(0.0, 0.0)]);
+        assert!(!rig.hints_open());
+    }
+
+    #[test]
+    fn the_release_of_a_held_key_is_kept_from_the_page_and_a_forwarded_one_is_not() {
+        let mut rig = rig();
+        let j = press("j");
+        let x = press("x");
+        rig.key(&j);
+        rig.key(&release(&j));
+        rig.key(&x);
+        rig.key(&release(&x));
+        assert_eq!(rig.forwarded(), vec![x.clone(), release(&x)]);
+    }
+
+    #[test]
+    fn the_release_of_a_hint_key_is_kept_from_the_page() {
+        let mut rig = rig();
+        rig.key(&press("f"));
+        rig.control.clickables(vec![rect(0.0, 0.0), rect(1.0, 1.0)]);
+        let a = press("a");
+        rig.key(&a);
+        rig.key(&release(&a));
+        assert_eq!(rig.forwarded(), vec![]);
+    }
+}

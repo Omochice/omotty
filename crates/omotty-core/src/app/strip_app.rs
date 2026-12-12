@@ -1,6 +1,7 @@
 //! The strip of one window as the app runs it: key presses, daemon events, and opening and closing columns.
 
 use crate::app::dashboard::{Dashboard, Row};
+use crate::app::page_control::PageControl;
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
@@ -47,6 +48,8 @@ pub enum Pane<V, W> {
         /// The page itself.
         // Boxed for the same reason as a terminal.
         view: Box<W>,
+        /// The keys of the page and what they have open over it.
+        control: PageControl,
     },
     /// The dashboard, whose state is kept in `StripApp` so that the column only says where it sits.
     Dashboard,
@@ -76,6 +79,13 @@ impl<V: Terminal, W: Page> Pane<V, W> {
         match self {
             Self::Terminal { id, .. } | Self::Page { id, .. } => Some(*id),
             Self::Dashboard => None,
+        }
+    }
+
+    fn page_id(&self) -> Option<PaneId> {
+        match self {
+            Self::Page { id, .. } => Some(*id),
+            Self::Terminal { .. } | Self::Dashboard => None,
         }
     }
 }
@@ -126,7 +136,7 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
 
     /// Hands a key press to the strip when `chord` is a strip chord, and to the focused pane otherwise.
     ///
-    /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives the input of `stroke`, a page the whole stroke.
+    /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives the input of `stroke`, a page the whole stroke unless its keys claim it.
     ///
     /// # Errors
     /// Fails when the press asks for a column that cannot be opened, leaving the strip as it was.
@@ -135,38 +145,44 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
         chord: Option<Chord<'_>>,
         stroke: &KeyStroke,
     ) -> Result<Flow, OpenFailed<T::Error, P::Error>> {
-        if let Some(action) = chord.and_then(strip_action) {
-            return self.apply(action);
-        }
-        let picked = match self.workspace.strip().focused() {
-            Some(Pane::Terminal { view, .. }) => {
-                view.key(&stroke.input);
-                None
-            }
-            Some(Pane::Page { view, .. }) => {
-                view.key(stroke);
-                None
-            }
-            Some(Pane::Dashboard) => chord.and_then(|chord| self.dashboard.key(chord)),
-            None => None,
-        };
-        if let Some(picked) = picked {
-            self.workspace
-                .focus_where(|pane| pane.terminal_id() == Some(picked));
-        }
-        Ok(Flow::Continue)
+        let flow = self.press(chord, stroke);
+        self.dismiss_overlays_off_focus();
+        flow
     }
 
     /// Hands a key release to the focused pane when it is a page, which a script in it may listen for; no other pane wants releases.
     pub fn key_released(&mut self, stroke: &KeyStroke) {
-        if let Some(Pane::Page { view, .. }) = self.workspace.strip().focused() {
-            view.key(stroke);
+        if let Some(Pane::Page { view, control, .. }) = self.workspace.strip_mut().focused_mut() {
+            control.key(view.as_ref(), stroke);
         }
     }
 
     /// Focuses the column named `pane`, staying put when no column has that name.
     pub fn focus_pane(&mut self, pane: PaneId) {
         self.workspace.focus_where(|item| item.id() == Some(pane));
+        self.dismiss_overlays_off_focus();
+    }
+
+    /// Acts on the prompt open over the focused page and closes it; nothing happens when no prompt is open.
+    pub fn submit_prompt(&mut self) {
+        if let Some(Pane::Page { view, control, .. }) = self.workspace.strip_mut().focused_mut() {
+            control.submit(view.as_ref());
+        }
+    }
+
+    /// Closes whatever is open over the focused page.
+    pub fn dismiss_prompt(&mut self) {
+        if let Some(Pane::Page { control, .. }) = self.workspace.strip_mut().focused_mut() {
+            control.dismiss();
+        }
+    }
+
+    /// The text of the prompt open over the focused page, for the UI to edit in place.
+    pub fn prompt_mut(&mut self) -> Option<&mut String> {
+        match self.workspace.strip_mut().focused_mut() {
+            Some(Pane::Page { control, .. }) => control.prompt_mut(),
+            _ => None,
+        }
     }
 
     /// Opens `url` in a new page column right of the focused one.
@@ -176,7 +192,12 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
     pub fn open_page(&mut self, url: Url) -> Result<(), P::Error> {
         let id = self.ids.allocate();
         let view = Box::new(self.pages.open(id, url)?);
-        self.workspace.strip_mut().open(Pane::Page { id, view });
+        self.workspace.strip_mut().open(Pane::Page {
+            id,
+            view,
+            control: PageControl::default(),
+        });
+        self.dismiss_overlays_off_focus();
         Ok(())
     }
 
@@ -195,6 +216,17 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
             }
             AppEvent::Cwd(change) => {
                 self.workspace.record_cwd(change, &self.here);
+                Flow::Continue
+            }
+            AppEvent::Clickables { pane, targets } => {
+                let page = self
+                    .workspace
+                    .strip_mut()
+                    .items_mut()
+                    .find(|item| item.page_id() == Some(pane));
+                if let Some(Pane::Page { control, .. }) = page {
+                    control.clickables(targets);
+                }
                 Flow::Continue
             }
         }
@@ -280,7 +312,47 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
             // The daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
             self.release(closed);
         }
+        self.dismiss_overlays_off_focus();
         self.flow()
+    }
+
+    fn press(
+        &mut self,
+        chord: Option<Chord<'_>>,
+        stroke: &KeyStroke,
+    ) -> Result<Flow, OpenFailed<T::Error, P::Error>> {
+        if let Some(action) = chord.and_then(strip_action) {
+            return self.apply(action);
+        }
+        let picked = match self.workspace.strip_mut().focused_mut() {
+            Some(Pane::Terminal { view, .. }) => {
+                view.key(&stroke.input);
+                None
+            }
+            Some(Pane::Page { view, control, .. }) => {
+                control.key(view.as_ref(), stroke);
+                None
+            }
+            Some(Pane::Dashboard) => chord.and_then(|chord| self.dashboard.key(chord)),
+            None => None,
+        };
+        if let Some(picked) = picked {
+            self.workspace
+                .focus_where(|pane| pane.terminal_id() == Some(picked));
+        }
+        Ok(Flow::Continue)
+    }
+
+    /// Closes what is open over every page but the focused one, as a prompt or hints belong to the page being worked on.
+    fn dismiss_overlays_off_focus(&mut self) {
+        let focused = self.workspace.strip().focused_index();
+        for (index, pane) in self.workspace.strip_mut().items_mut().enumerate() {
+            if let Pane::Page { control, .. } = pane
+                && index != focused
+            {
+                control.dismiss();
+            }
+        }
     }
 
     /// Whether the app goes on with what the strip holds now.
@@ -347,11 +419,14 @@ mod tests {
 
     use super::*;
     use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState};
+    use crate::app::page_control::Overlay;
     use crate::app::workspace::APP_TITLE;
+    use crate::domain::geometry::{Point, Rect};
     use crate::domain::key_stroke::KeyCode;
     use crate::domain::pty_keys::{Key, KeyInput};
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
+    use crate::port::pages::Scroll;
 
     /// What the fake terminals were asked to do, shared with the test that drives the app.
     #[derive(Default)]
@@ -803,5 +878,130 @@ mod tests {
         open_page(&mut app);
         drop(app.into_terminals());
         assert_eq!(pages.borrow().dropped, vec!["page", "page", "pages"]);
+    }
+    fn rect(left: f64, top: f64) -> Rect {
+        Rect {
+            left,
+            top,
+            width: 10.0,
+            height: 20.0,
+        }
+    }
+
+    fn focused_hints_open(app: &App) -> bool {
+        matches!(
+            app.strip().focused(),
+            Some(Pane::Page { control, .. }) if matches!(control.overlay(), Overlay::Hints { .. })
+        )
+    }
+
+    /// Presses `f` on the focused page and answers it with one clickable, so that hints are open.
+    fn open_hints(app: &mut App, pages: &RefCell<PageLog>) {
+        let (pane, _) = pages.borrow().opened[0].clone();
+        press(app, Modifiers::default(), "f");
+        app.handle(AppEvent::Clickables {
+            pane,
+            targets: vec![rect(0.0, 0.0)],
+        });
+        assert!(focused_hints_open(app));
+    }
+
+    #[test]
+    fn the_page_keys_claim_a_bound_key_and_its_release_before_the_page_sees_them() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let j = stroke(typed("j"));
+        app.key(Some(chord(Modifiers::default(), "j")), &j).unwrap();
+        app.key_released(&KeyStroke {
+            pressed: false,
+            ..j
+        });
+        assert_eq!(pages.borrow().calls, vec![Call::Scroll(Scroll::StepDown)]);
+    }
+
+    #[test]
+    fn clickables_label_the_page_that_asked_and_typing_a_label_clicks_it() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        open_hints(&mut app, &pages);
+        press(&mut app, Modifiers::default(), "a");
+        assert_eq!(
+            pages.borrow().calls,
+            vec![Call::FindClickables, Call::Click(Point { x: 5.0, y: 10.0 })]
+        );
+        assert!(!focused_hints_open(&app));
+    }
+
+    #[test]
+    fn focus_moving_away_clears_the_hints() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        open_hints(&mut app, &pages);
+        press(&mut app, ALT, "h");
+        press(&mut app, ALT, "l");
+        assert!(!focused_hints_open(&app));
+    }
+
+    #[test]
+    fn opening_a_page_clears_the_hints_of_the_page_that_had_focus() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        open_hints(&mut app, &pages);
+        app.open_page(home()).unwrap();
+        press(&mut app, ALT, "h");
+        assert!(!focused_hints_open(&app));
+    }
+
+    #[test]
+    fn clickables_arriving_after_focus_moved_away_open_nothing() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let (pane, _) = pages.borrow().opened[0].clone();
+        press(&mut app, Modifiers::default(), "f");
+        press(&mut app, ALT, "h");
+        app.handle(AppEvent::Clickables {
+            pane,
+            targets: vec![rect(0.0, 0.0)],
+        });
+        press(&mut app, ALT, "l");
+        assert!(!focused_hints_open(&app));
+    }
+
+    #[test]
+    fn clickables_for_a_column_already_closed_change_nothing() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let (pane, _) = pages.borrow().opened[0].clone();
+        press(&mut app, Modifiers::default(), "f");
+        press(&mut app, CMD, "w");
+        let flow = app.handle(AppEvent::Clickables {
+            pane,
+            targets: vec![rect(0.0, 0.0)],
+        });
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(app.strip().len(), 2);
+    }
+
+    #[test]
+    fn the_prompt_of_the_focused_page_is_edited_and_submitted_through_the_strip() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        assert_eq!(app.prompt_mut(), None);
+        open_page(&mut app);
+        press(&mut app, Modifiers::default(), "/");
+        app.prompt_mut().unwrap().push_str("foo");
+        app.submit_prompt();
+        assert_eq!(pages.borrow().calls, vec![Call::Find("foo".to_owned())]);
+        assert_eq!(app.prompt_mut(), None);
+    }
+
+    #[test]
+    fn dismissing_the_prompt_through_the_strip_closes_it_without_acting() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        press(&mut app, Modifiers::default(), "o");
+        app.dismiss_prompt();
+        app.submit_prompt();
+        assert_eq!(app.prompt_mut(), None);
+        assert_eq!(pages.borrow().calls, vec![]);
     }
 }

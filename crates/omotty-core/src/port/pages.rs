@@ -55,7 +55,7 @@ pub trait Page {
     /// Clicks with the primary button at `at`.
     fn click(&self, at: Point);
 
-    /// Asks the page where its clickable elements are; the answer arrives later as an app event.
+    /// Asks the page where its clickable elements are; the answer arrives as [`crate::port::event::AppEvent::Clickables`].
     fn find_clickables(&self);
 
     /// Finds and selects the first match of `text` on the page.
