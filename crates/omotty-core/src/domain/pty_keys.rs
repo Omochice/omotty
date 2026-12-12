@@ -1,3 +1,5 @@
+//! The bytes a key press writes into a terminal's PTY.
+
 use crate::domain::strip_keys::Modifiers;
 
 /// A key as the PTY encoding tells keys apart.

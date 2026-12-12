@@ -1,3 +1,5 @@
+//! The dashboard's rows and selection, and the text a row is headed with.
+
 use crate::app::workspace::RowContent;
 use crate::domain::display_text::without_bidi_controls;
 use crate::domain::pane_id::PaneId;

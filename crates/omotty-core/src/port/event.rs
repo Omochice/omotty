@@ -8,7 +8,12 @@ use crate::domain::working_dir::CwdChange;
 #[derive(Debug)]
 pub enum AppEvent {
     /// The felis session of the terminal in column `pane` changed.
-    Terminal { pane: PaneId, event: SessionEvent },
+    Terminal {
+        /// The column of the terminal.
+        pane: PaneId,
+        /// What the session reported.
+        event: SessionEvent,
+    },
     /// The program status of some session changed.
     Status(StatusEvent),
     /// The working directory of some session changed.

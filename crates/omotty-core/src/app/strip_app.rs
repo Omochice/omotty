@@ -1,3 +1,5 @@
+//! The strip of one window as the app runs it: key presses, daemon events, and opening and closing columns.
+
 use crate::app::dashboard::{Dashboard, Row};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::pane_id::{PaneId, PaneIds};
