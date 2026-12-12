@@ -33,19 +33,14 @@ impl Daemon {
     // A daemon that cannot be listed costs only the old sessions, so the app still starts with a new terminal.
     pub fn parked_sessions(&self) -> Vec<u128> {
         let listing = self.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), session::parked_sessions()).await
+            tokio::time::timeout(Duration::from_secs(2), session::parked_sessions())
+                .await
+                .map_err(|_| anyhow::anyhow!("the daemon did not answer in time"))
         });
-        match listing {
-            Ok(Ok(parked)) => parked,
-            Ok(Err(err)) => {
-                eprintln!("omotty: reattach the old sessions: {err:#}");
-                Vec::new()
-            }
-            Err(_) => {
-                eprintln!("omotty: reattach the old sessions: the daemon did not answer in time");
-                Vec::new()
-            }
-        }
+        listing.and_then(|listed| listed).unwrap_or_else(|err| {
+            eprintln!("omotty: reattach the old sessions: {err:#}");
+            Vec::new()
+        })
     }
 
     /// Creates or attaches a session of `rows` by `cols` cells as `start` says, whose events name `pane`.
