@@ -16,6 +16,7 @@
       url = "github:cachix/git-hooks.nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    crane.url = "github:ipetkov/crane";
   };
 
   outputs =
@@ -26,6 +27,7 @@
       flake-utils,
       nur-packages,
       git-hooks,
+      crane,
     }:
     flake-utils.lib.eachDefaultSystem (
       system:
@@ -35,6 +37,81 @@
           overlays = [
             nur-packages.overlays.default
           ];
+        };
+        craneLib = crane.mkLib pkgs;
+        # SpiderMonkey takes far longer to build than everything else, so mozjs_sys links the
+        # archive it publishes for each release instead of the one its build script would download.
+        mozjsArchive =
+          let
+            version = "153.6.0-1";
+            hashes = {
+              # keep-sorted start
+              aarch64-apple-darwin = "sha256-7d43Dy27AtG/7/XiWINqVv6m+9eG5mp5M83vr1vjKH4=";
+              aarch64-unknown-linux-gnu = "sha256-aYCPzgKaN1EHmJL6HBA3dtjCnaY5WgPmP1+gOSWXgKY=";
+              x86_64-apple-darwin = "sha256-eTOR2iGkBEzBekAQ36xNIO9QQn/JyChxOl/7xzXZql8=";
+              x86_64-unknown-linux-gnu = "sha256-SwjUjpiDngWMZSPtED94dIdKz6V6HVTvk8rcIecWjzc=";
+              # keep-sorted end
+            };
+            target = pkgs.stdenv.hostPlatform.rust.rustcTarget;
+          in
+          pkgs.fetchurl {
+            url = "https://github.com/servo/mozjs/releases/download/mozjs-sys-v${version}/libmozjs-${target}.tar.gz";
+            hash = hashes.${target};
+          };
+        # Only the Rust sources, so that editing the flake or docs does not rebuild the app.
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            ./Cargo.lock
+            ./Cargo.toml
+            ./crates
+            ./src
+          ];
+        };
+        plainVendorDir = craneLib.vendorCargoDeps { inherit src; };
+        # These run cbindgen from their build scripts.
+        cbindgenMozjsCrates = [
+          # keep-sorted start
+          "mozjs_collator_glue"
+          "mozjs_locale_glue"
+          "mozjs_normalizer_glue"
+          "mozjs_properties_glue"
+          "mozjs_unicode_bidi_ffi"
+          # keep-sorted end
+        ];
+        cargoVendorDir = craneLib.vendorCargoDeps {
+          inherit src;
+          # cbindgen calls `cargo metadata` against the lockfile these crates were published with,
+          # which resolves versions this vendor directory does not have.
+          # Their lockfile is replaced with this crate's, pruned here because `cargo metadata`
+          # rewrites an unpruned one and the vendor directory is read-only during the build.
+          overrideVendorCargoPackage =
+            package: drv:
+            if builtins.elem package.name cbindgenMozjsCrates then
+              drv.overrideAttrs (old: {
+                nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.cargo ];
+                postPatch = (old.postPatch or "") + ''
+                  install -m 644 ${./Cargo.lock} Cargo.lock
+                  export CARGO_HOME=$(mktemp -d)
+                  cp ${plainVendorDir}/config.toml $CARGO_HOME/config.toml
+                  cargo metadata --offline --format-version 1 > /dev/null
+                '';
+              })
+            else
+              drv;
+        };
+        craneArgs = {
+          # cleanCargoSource would drop the shaders and other assets of the vendored crates.
+          inherit src cargoVendorDir;
+          # The binary does not depend on omotty-servo yet, so a build of the root package alone would leave Servo out of the cached dependencies.
+          cargoExtraArgs = "--locked --workspace";
+          strictDeps = true;
+          nativeBuildInputs = [
+            pkgs.rustPlatform.bindgenHook
+            # stylo generates its style properties with a Python script.
+            pkgs.python3
+          ];
+          MOZJS_ARCHIVE = mozjsArchive;
         };
         treefmt = treefmt-nix.lib.evalModule pkgs (
           { ... }:
@@ -170,28 +247,21 @@
             name: buildInputs:
             pkgs.mkShell {
               buildInputs = buildInputs ++ pre-commit-check.enabledPackages;
+              nativeBuildInputs = craneArgs.nativeBuildInputs;
+              inherit (craneArgs) MOZJS_ARCHIVE;
               inherit (pre-commit-check) shellHook;
             }
           ))
         ];
         formatter = treefmt.config.build.wrapper;
-        packages.default = pkgs.rustPlatform.buildRustPackage {
-          pname = "omotty";
-          version = (pkgs.lib.importTOML ./Cargo.toml).package.version;
-          # Only the Rust sources, so that editing the flake or docs does not rebuild the app.
-          src = pkgs.lib.fileset.toSource {
-            root = ./.;
-            fileset = pkgs.lib.fileset.unions [
-              ./Cargo.lock
-              ./Cargo.toml
-              ./crates
-              ./src
-            ];
-          };
-          cargoLock.lockFile = ./Cargo.lock;
-          cargoTestFlags = [ "--workspace" ];
-          meta.mainProgram = "omotty";
-        };
+        packages.default = craneLib.buildPackage (
+          craneArgs
+          // {
+            # Built separately so that editing omotty's own sources does not rebuild most of the dependencies.
+            cargoArtifacts = craneLib.buildDepsOnly craneArgs;
+            meta.mainProgram = "omotty";
+          }
+        );
         # keep-sorted end
       }
     );
