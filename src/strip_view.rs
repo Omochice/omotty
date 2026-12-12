@@ -8,7 +8,7 @@ use omotty_core::domain::program_status::StatusEvent;
 use omotty_core::domain::strip::{Closed, GAP};
 use omotty_core::domain::strip_keys::{StripAction, strip_action};
 use omotty_core::domain::working_dir::{CwdChange, Locality};
-use omotty_core::port::terminals::Start;
+use omotty_core::port::terminals::{Start, Terminal as _, Terminals as _};
 use winit::event::KeyEvent;
 use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
@@ -57,7 +57,7 @@ impl Pane {
     fn facts(&self) -> Facts {
         match self {
             Self::Terminal { view, .. } => Facts::Terminal {
-                session: view.session_id(),
+                session: view.session(),
             },
             Self::Dashboard => Facts::Dashboard,
         }
@@ -258,7 +258,7 @@ impl StripView {
 
     fn open_terminal(&mut self, start: Start) -> anyhow::Result<()> {
         let id = self.ids.allocate();
-        let view = Box::new(self.spawner.spawn(id, start)?);
+        let view = Box::new(self.spawner.open(id, start)?);
         self.workspace.strip_mut().open(Pane::Terminal { id, view });
         Ok(())
     }

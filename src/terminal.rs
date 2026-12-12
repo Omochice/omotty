@@ -14,7 +14,7 @@ use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::pty_keys::{KeyInput, key_bytes};
-use omotty_core::port::terminals::Start;
+use omotty_core::port::terminals::{Start, Terminal, Terminals};
 
 use crate::daemon::Daemon;
 use crate::image_textures::{ImageTextures, source_uv};
@@ -51,12 +51,15 @@ pub struct TerminalSpawner {
     pub look: Look,
 }
 
-impl TerminalSpawner {
+impl Terminals for TerminalSpawner {
+    type Terminal = TerminalPane;
+    type Error = anyhow::Error;
+
     /// Discovers the configured font and starts or attaches a felis session, as `start` says, whose events name `pane`.
     ///
     /// # Errors
     /// Fails when no font can be discovered.
-    pub fn spawn(&self, pane: PaneId, start: Start) -> anyhow::Result<TerminalPane> {
+    fn open(&mut self, pane: PaneId, start: Start) -> anyhow::Result<TerminalPane> {
         let stack = self.look.font_stack().context("discover the font")?;
         let max_side = u32::try_from(self.max_texture_side).unwrap_or(u32::MAX);
         let side = NonZeroU32::new(GLYPH_ATLAS_SIDE.min(max_side))
@@ -95,18 +98,26 @@ impl TerminalSpawner {
         })
     }
 
-    /// Ends the shell of `pane`'s session, which quitting waits for through [`Self::daemon`].
-    pub fn destroy(&mut self, pane: &TerminalPane) {
-        self.daemon.destroy(&pane.session);
+    /// Ends the shell of `terminal`'s session, which quitting waits for through [`Self::daemon`].
+    fn destroy(&mut self, terminal: &TerminalPane) {
+        self.daemon.destroy(&terminal.session);
+    }
+}
+
+impl Terminal for TerminalPane {
+    fn session(&self) -> Option<u128> {
+        self.session.id()
+    }
+
+    fn key(&self, input: &KeyInput) {
+        let application_cursor = self.session.shadow().application_cursor();
+        if let Some(bytes) = key_bytes(input, application_cursor) {
+            self.session.send_bytes(bytes);
+        }
     }
 }
 
 impl TerminalPane {
-    /// The daemon's id for the session shown, once the daemon has created it.
-    pub fn session_id(&self) -> Option<u128> {
-        self.session.id()
-    }
-
     /// Lays the terminal out in `rect`, given in points, and paints it.
     pub fn paint(
         &mut self,
@@ -273,14 +284,6 @@ impl TerminalPane {
             self.grid = Some(grid);
             self.session
                 .resize(grid.0, grid.1, size_px.x as u32, size_px.y as u32);
-        }
-    }
-
-    /// Writes the bytes a key press stands for into the PTY.
-    pub fn key(&self, input: &KeyInput) {
-        let application_cursor = self.session.shadow().application_cursor();
-        if let Some(bytes) = key_bytes(input, application_cursor) {
-            self.session.send_bytes(bytes);
         }
     }
 }

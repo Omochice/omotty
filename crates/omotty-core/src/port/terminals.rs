@@ -1,4 +1,7 @@
-//! How the app opens the terminals it shows.
+//! How the app opens the terminals it shows, and what it asks of them.
+
+use crate::domain::pane_id::PaneId;
+use crate::domain::pty_keys::KeyInput;
 
 /// Where a terminal gets its daemon session from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7,4 +10,30 @@ pub enum Start {
     Create,
     /// The existing session with this id.
     Attach(u128),
+}
+
+/// A terminal shown in one column.
+pub trait Terminal {
+    /// The daemon's id for the session shown, once the daemon has created it or attached to it.
+    fn session(&self) -> Option<u128>;
+
+    /// Writes the bytes a key press stands for into the PTY.
+    fn key(&self, input: &KeyInput);
+}
+
+/// Opens and ends the terminals of a window.
+pub trait Terminals {
+    /// The terminals opened.
+    type Terminal: Terminal;
+    /// Why a terminal could not be opened.
+    type Error;
+
+    /// Opens a terminal whose session starts as `start` says and whose events name `pane`.
+    ///
+    /// # Errors
+    /// Fails when the terminal cannot be opened.
+    fn open(&mut self, pane: PaneId, start: Start) -> Result<Self::Terminal, Self::Error>;
+
+    /// Ends the shell of `terminal`'s session, once its column has closed.
+    fn destroy(&mut self, terminal: &Self::Terminal);
 }
