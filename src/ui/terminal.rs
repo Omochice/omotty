@@ -18,8 +18,8 @@ use omotty_core::port::terminals::{Start, Terminal, Terminals};
 use omotty_felis::daemon::Daemon;
 use omotty_felis::session::Session;
 
-use crate::image_textures::{ImageTextures, source_uv};
 use crate::look::Look;
+use crate::ui::image_textures::{ImageTextures, source_uv};
 
 /// One felis session drawn through felis-render-core's cell painter into egui meshes.
 pub struct TerminalPane {

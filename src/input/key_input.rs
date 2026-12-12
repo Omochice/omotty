@@ -3,7 +3,7 @@
 use omotty_core::domain::pty_keys::{Key, KeyInput};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 
-use crate::chord::modifiers;
+use crate::input::chord::modifiers;
 
 /// The input `key`, producing `text`, makes with the modifiers in `state`.
 ///

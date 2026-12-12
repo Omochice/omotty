@@ -4,8 +4,8 @@ use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 use omotty_core::app::strip_app::{Pane, StripApp};
 use omotty_core::domain::strip::GAP;
 
-use crate::dashboard;
-use crate::terminal::TerminalSpawner;
+use crate::ui::dashboard;
+use crate::ui::terminal::TerminalSpawner;
 
 const BORDER: f32 = 2.0;
 const FOCUSED_BORDER: Color32 = Color32::from_rgb(0x4c, 0x8b, 0xf5);

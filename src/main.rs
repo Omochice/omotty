@@ -1,16 +1,10 @@
 //! omotty, a personal terminal that draws felis sessions in a strip of columns with egui on wgpu.
 
-mod chord;
-mod dashboard;
-mod egui_fonts;
 mod event_loop_sink;
-mod gpu;
-mod image_textures;
-mod key_input;
+mod input;
 mod locality;
 mod look;
-mod strip_view;
-mod terminal;
+mod ui;
 
 use std::sync::Arc;
 
@@ -29,12 +23,13 @@ use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use winit::window::{Window, WindowAttributes, WindowId};
 
-use crate::chord::chord;
 use crate::event_loop_sink::EventLoopSink;
-use crate::gpu::Gpu;
-use crate::key_input::key_input;
-use crate::strip_view::StripView;
-use crate::terminal::TerminalSpawner;
+use crate::input::chord::chord;
+use crate::input::key_input::key_input;
+use crate::ui::egui_fonts;
+use crate::ui::gpu::Gpu;
+use crate::ui::strip_view::StripView;
+use crate::ui::terminal::TerminalSpawner;
 
 fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
