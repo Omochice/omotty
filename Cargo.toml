@@ -7,10 +7,10 @@ felis-client-core = "0.4.0"
 felis-protocol = "0.3.0"
 felis-render-core = "0.4.0"
 felis-shaping = "0.3.0"
-felis-transport = "0.3.0"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
 gethostname = "1"
 omotty-core = { path = "crates/omotty-core" }
+omotty-felis = { path = "crates/omotty-felis" }
 pollster = "0.4"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros"] }
 wgpu = "30"
@@ -23,4 +23,4 @@ edition = "2024"
 publish = false
 
 [workspace]
-members = ["crates/omotty-core"]
+members = ["crates/omotty-core", "crates/omotty-felis"]

@@ -1768,10 +1768,10 @@ dependencies = [
  "felis-protocol",
  "felis-render-core",
  "felis-shaping",
- "felis-transport",
  "fontdb",
  "gethostname",
  "omotty-core",
+ "omotty-felis",
  "pollster",
  "tokio",
  "wgpu",
@@ -1784,6 +1784,18 @@ version = "0.1.0"
 dependencies = [
  "percent-encoding",
  "url",
+]
+
+[[package]]
+name = "omotty-felis"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "felis-client-core",
+ "felis-protocol",
+ "felis-transport",
+ "omotty-core",
+ "tokio",
 ]
 
 [[package]]

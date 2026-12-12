@@ -1,3 +1,5 @@
+//! One felis session mirrored over its own daemon connection.
+
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::Context as _;
@@ -28,7 +30,7 @@ impl Session {
     /// Creates or attaches a session on the local daemon as `start` says, spawning the daemon when none is listening.
     ///
     /// `events` is woken whenever the screen changes or the connection closes, with each event naming `pane`.
-    pub fn spawn(
+    pub(crate) fn spawn(
         runtime: &tokio::runtime::Handle,
         events: Arc<dyn EventSink>,
         pane: PaneId,
@@ -115,7 +117,7 @@ impl Session {
     /// Dropping the connection is not enough, because the daemon keeps a detached session alive for a later attach.
     /// A session the daemon has not created yet is left alone.
     /// The returned task is what the caller waits on before the runtime goes away.
-    pub fn destroy(&self) -> Option<tokio::task::JoinHandle<()>> {
+    pub(crate) fn destroy(&self) -> Option<tokio::task::JoinHandle<()>> {
         let &id = self.id.get()?;
         Some(self.runtime.spawn(async move {
             let result = async {
@@ -140,7 +142,7 @@ impl Session {
 ///
 /// # Errors
 /// Fails when the daemon cannot be reached or does not answer.
-pub async fn parked_sessions() -> anyhow::Result<Vec<u128>> {
+pub(crate) async fn parked_sessions() -> anyhow::Result<Vec<u128>> {
     let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
     let mut conn = connect_or_spawn_daemon(&socket, Offer::ops())
         .await

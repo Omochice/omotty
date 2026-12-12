@@ -15,11 +15,11 @@ use felis_shaping::{GlyphPixels, Shaper};
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::pty_keys::{KeyInput, key_bytes};
 use omotty_core::port::terminals::{Start, Terminal, Terminals};
+use omotty_felis::daemon::Daemon;
+use omotty_felis::session::Session;
 
-use crate::daemon::Daemon;
 use crate::image_textures::{ImageTextures, source_uv};
 use crate::look::Look;
-use crate::session::Session;
 
 /// One felis session drawn through felis-render-core's cell painter into egui meshes.
 pub struct TerminalPane {
