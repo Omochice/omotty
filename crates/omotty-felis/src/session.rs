@@ -10,7 +10,7 @@ use felis_protocol::messages::{GridMsg, ImageMsg, InputMsg, RequestedDims, Spawn
 use felis_transport::{Delivery, Incoming};
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::parked_sessions::{ListedSession, SESSION_TAG, sessions_to_reattach};
-use omotty_core::port::event::{AppEvent, SessionEvent};
+use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::Start;
 use tokio::sync::mpsc;
@@ -52,7 +52,6 @@ impl Session {
                 &task_id,
                 input_rx,
                 &*events,
-                pane,
                 start,
                 RequestedDims {
                     rows: u32::from(rows),
@@ -66,10 +65,7 @@ impl Session {
                 Ok(()) => "daemon closed the connection".to_owned(),
                 Err(err) => format!("{err:#}"),
             };
-            let _ = events.send(AppEvent::Terminal {
-                pane,
-                event: SessionEvent::Closed(reason),
-            });
+            let _ = events.send(AppEvent::SessionClosed { pane, reason });
         });
         Self {
             mirror,
@@ -179,7 +175,6 @@ async fn run(
     id: &OnceLock<u128>,
     mut input: mpsc::UnboundedReceiver<InputMsg>,
     events: &dyn EventSink,
-    pane: PaneId,
     start: Start,
     dims: RequestedDims,
 ) -> anyhow::Result<()> {
@@ -244,13 +239,7 @@ async fn run(
                 }
                 _ => continue,
             }
-            if events
-                .send(AppEvent::Terminal {
-                    pane,
-                    event: SessionEvent::Updated,
-                })
-                .is_err()
-            {
+            if events.send(AppEvent::Redraw).is_err() {
                 break;
             }
         }

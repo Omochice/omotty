@@ -11,7 +11,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use omotty_core::app::strip_app::{Flow, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
-use omotty_core::port::event::{AppEvent, SessionEvent};
+use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_felis::daemon::Daemon;
 use omotty_felis::{cwd_feed, status_feed};
@@ -181,11 +181,7 @@ impl ApplicationHandler<AppEvent> for App {
         let Some(running) = &mut self.running else {
             return;
         };
-        if let AppEvent::Terminal {
-            event: SessionEvent::Closed(reason),
-            ..
-        } = &event
-        {
+        if let AppEvent::SessionClosed { reason, .. } = &event {
             eprintln!("omotty: felis session closed: {reason}");
         }
         match running.app.handle(event) {

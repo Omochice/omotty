@@ -7,8 +7,8 @@ use crate::domain::program_status::StatusEvent;
 use crate::domain::pty_keys::KeyInput;
 use crate::domain::strip::{Closed, Strip};
 use crate::domain::strip_keys::{Chord, StripAction, strip_action};
-use crate::domain::working_dir::{CwdChange, Locality};
-use crate::port::event::{AppEvent, SessionEvent};
+use crate::domain::working_dir::Locality;
+use crate::port::event::AppEvent;
 use crate::port::terminals::{Start, Terminal, Terminals};
 
 /// Whether the app goes on after something happened to the strip.
@@ -130,20 +130,18 @@ impl<T: Terminals> StripApp<T> {
     /// Keeps up with what `event` reports.
     pub fn handle(&mut self, event: AppEvent) -> Flow {
         match event {
-            AppEvent::Terminal {
-                event: SessionEvent::Updated,
-                ..
-            } => Flow::Continue,
-            AppEvent::Terminal {
-                pane,
-                event: SessionEvent::Closed(_),
-            } => self.session_closed(pane),
-            AppEvent::Status(event) => {
-                self.record_status(event);
+            AppEvent::Redraw => Flow::Continue,
+            AppEvent::SessionClosed { pane, .. } => self.session_closed(pane),
+            AppEvent::Status(StatusEvent::Changed { session, records }) => {
+                self.workspace.record_status(session, records);
+                Flow::Continue
+            }
+            AppEvent::Status(StatusEvent::Unavailable(reason)) => {
+                self.dashboard.set_unavailable(reason);
                 Flow::Continue
             }
             AppEvent::Cwd(change) => {
-                self.record_cwd(change);
+                self.workspace.record_cwd(change, &self.here);
                 Flow::Continue
             }
         }
@@ -206,21 +204,6 @@ impl<T: Terminals> StripApp<T> {
         self.workspace.strip_mut().close(index).into()
     }
 
-    /// Keeps what the status feed reported.
-    fn record_status(&mut self, event: StatusEvent) {
-        match event {
-            StatusEvent::Changed { session, records } => {
-                self.workspace.record_status(session, records);
-            }
-            StatusEvent::Unavailable(reason) => self.dashboard.set_unavailable(reason),
-        }
-    }
-
-    /// Keeps the directory the cwd feed reported.
-    fn record_cwd(&mut self, change: CwdChange) {
-        self.workspace.record_cwd(change, &self.here);
-    }
-
     fn apply(&mut self, action: StripAction) -> Result<Flow, T::Error> {
         match action {
             StripAction::FocusLeft => self.workspace.strip_mut().focus_left(),
@@ -263,6 +246,7 @@ mod tests {
     use super::*;
     use crate::domain::pty_keys::Key;
     use crate::domain::strip_keys::Modifiers;
+    use crate::domain::working_dir::CwdChange;
 
     /// What the fake terminals were asked to do, shared with the test that drives the app.
     #[derive(Default)]
@@ -430,9 +414,9 @@ mod tests {
         let (mut app, log) = app_with(&[7, 9]);
         log.borrow().sessions[0].set(Some(7));
         let (pane, _) = log.borrow().opened[0];
-        let flow = app.handle(AppEvent::Terminal {
+        let flow = app.handle(AppEvent::SessionClosed {
             pane,
-            event: SessionEvent::Closed("the shell exited".to_owned()),
+            reason: "the shell exited".to_owned(),
         });
         assert_eq!(flow, Flow::Continue);
         assert_eq!(log.borrow().destroyed, vec![Some(7)]);
@@ -443,9 +427,9 @@ mod tests {
     fn the_last_terminal_closing_its_session_leaves_the_dashboard_and_the_app_running() {
         let (mut app, log) = app_with(&[]);
         let (pane, _) = log.borrow().opened[0];
-        let flow = app.handle(AppEvent::Terminal {
+        let flow = app.handle(AppEvent::SessionClosed {
             pane,
-            event: SessionEvent::Closed("the shell exited".to_owned()),
+            reason: "the shell exited".to_owned(),
         });
         assert_eq!(flow, Flow::Continue);
         assert_eq!(app.strip().len(), 1);
@@ -456,9 +440,9 @@ mod tests {
     fn a_terminal_whose_session_never_answered_is_still_handed_over_to_be_destroyed() {
         let (mut app, log) = app_with(&[]);
         let (pane, _) = log.borrow().opened[0];
-        app.handle(AppEvent::Terminal {
+        app.handle(AppEvent::SessionClosed {
             pane,
-            event: SessionEvent::Closed("refused".to_owned()),
+            reason: "refused".to_owned(),
         });
         assert_eq!(log.borrow().destroyed, vec![None]);
         assert_eq!(app.strip().len(), 1);
@@ -469,9 +453,9 @@ mod tests {
         let (mut app, log) = app_with(&[]);
         let (pane, _) = log.borrow().opened[0];
         press(&mut app, CMD, "w");
-        let flow = app.handle(AppEvent::Terminal {
+        let flow = app.handle(AppEvent::SessionClosed {
             pane,
-            event: SessionEvent::Closed("the shell exited".to_owned()),
+            reason: "the shell exited".to_owned(),
         });
         assert_eq!(flow, Flow::Continue);
         assert_eq!(log.borrow().destroyed.len(), 1);
