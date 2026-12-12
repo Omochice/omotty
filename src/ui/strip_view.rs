@@ -2,8 +2,11 @@
 
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 use omotty_core::app::strip_app::{Pane, StripApp};
+use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::strip::GAP;
-use omotty_servo::Browser;
+use omotty_servo::{Browser, Button, WebPage, Wheel};
+use winit::dpi::PhysicalPosition;
+use winit::event::{MouseButton, MouseScrollDelta};
 
 use crate::ui::dashboard;
 use crate::ui::page::{PageViews, PromptAction};
@@ -13,11 +16,13 @@ const BORDER: f32 = 2.0;
 const FOCUSED_BORDER: Color32 = Color32::from_rgb(0x4c, 0x8b, 0xf5);
 const BORDER_COLOR: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
 
-/// How far the strip of one window is scrolled, and what the UI keeps of its page columns.
+/// How far the strip of one window is scrolled, what the UI keeps of its page columns, and where the pointer is.
 #[derive(Default)]
 pub struct StripView {
     offset: f32,
     pages: PageViews,
+    /// The pointer, in device pixels of the window.
+    cursor: PhysicalPosition<f64>,
 }
 
 impl StripView {
@@ -41,6 +46,9 @@ impl StripView {
                 vec2(placement.width, height),
             );
             if !outer.intersects(area) {
+                if let Pane::Page { id, .. } = pane {
+                    self.pages.hide(*id);
+                }
                 continue;
             }
             let is_focused = index == focused;
@@ -99,5 +107,64 @@ impl StripView {
                 view.set_scale_factor(scale_factor);
             }
         }
+    }
+
+    /// `position` is in device pixels of the window.
+    pub fn pointer_moved(
+        &mut self,
+        app: &StripApp<TerminalSpawner, Browser>,
+        position: PhysicalPosition<f64>,
+    ) {
+        self.cursor = position;
+        if let Some((_, page, local)) = self.page_under_cursor(app) {
+            page.mouse_move(local);
+        }
+    }
+
+    /// A press on a page also focuses its column, as there is no other way to reach a page with the pointer.
+    ///
+    /// Buttons other than the left, right and middle ones reach no page.
+    pub fn mouse_button(
+        &self,
+        app: &mut StripApp<TerminalSpawner, Browser>,
+        pressed: bool,
+        button: MouseButton,
+    ) {
+        let button = match button {
+            MouseButton::Left => Button::Left,
+            MouseButton::Right => Button::Right,
+            MouseButton::Middle => Button::Middle,
+            MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => return,
+        };
+        let Some((pane, page, local)) = self.page_under_cursor(app) else {
+            return;
+        };
+        page.mouse_button(pressed, button, local);
+        if pressed {
+            app.focus_pane(pane);
+        }
+    }
+
+    /// Scrolls the page under the pointer.
+    pub fn wheel(&self, app: &StripApp<TerminalSpawner, Browser>, delta: MouseScrollDelta) {
+        let delta = match delta {
+            MouseScrollDelta::LineDelta(x, y) => Wheel::Lines(x, y),
+            MouseScrollDelta::PixelDelta(p) => Wheel::Pixels(p.x, p.y),
+        };
+        if let Some((_, page, local)) = self.page_under_cursor(app) {
+            page.wheel(delta, local);
+        }
+    }
+
+    fn page_under_cursor<'a>(
+        &self,
+        app: &'a StripApp<TerminalSpawner, Browser>,
+    ) -> Option<(PaneId, &'a WebPage, PhysicalPosition<f64>)> {
+        app.strip().items().find_map(|pane| match pane {
+            Pane::Page { id, view, .. } => {
+                Some((*id, view.as_ref(), self.pages.local(*id, self.cursor)?))
+            }
+            Pane::Terminal { .. } | Pane::Dashboard => None,
+        })
     }
 }

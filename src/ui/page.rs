@@ -7,7 +7,7 @@ use omotty_core::app::page_control::{Overlay, PageControl, Purpose};
 use omotty_core::domain::hints::HintPicker;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_servo::WebPage;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 
 const PROMPT_FILL: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
 const PROMPT_CAPTION: Color32 = Color32::from_rgb(0x8a, 0xb4, 0xf8);
@@ -33,6 +33,8 @@ struct PageView {
     texture: Option<(u64, TextureId)>,
     /// Whether the prompt was painted last frame, so that one that just opened is given the focus once.
     prompt_shown: bool,
+    /// Where the page was last painted, in device pixels of the window, or nothing while its column is out of view.
+    rect_px: Option<Rect>,
 }
 
 impl PageViews {
@@ -90,6 +92,7 @@ impl PageViews {
             rect_px.height() as u32,
         ));
         let view = self.0.entry(pane).or_default();
+        view.rect_px = Some(rect_px);
         if let Some((_, id)) = view.texture {
             // OpenGL writes rows bottom first, so the top of the page is at the bottom of the texture.
             let flipped = Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0));
@@ -119,6 +122,29 @@ impl PageViews {
                 )
             }
         }
+    }
+
+    /// Forgets where the page in `pane` was painted, for a frame in which its column is out of view.
+    pub fn hide(&mut self, pane: PaneId) {
+        if let Some(view) = self.0.get_mut(&pane) {
+            view.rect_px = None;
+        }
+    }
+
+    /// `position`, in device pixels of the window, relative to the top-left corner of the page in `pane`, when it lies on the page.
+    pub fn local(
+        &self,
+        pane: PaneId,
+        position: PhysicalPosition<f64>,
+    ) -> Option<PhysicalPosition<f64>> {
+        let rect_px = self.0.get(&pane)?.rect_px?;
+        let at = pos2(position.x as f32, position.y as f32);
+        rect_px.contains(at).then(|| {
+            PhysicalPosition::new(
+                position.x - f64::from(rect_px.min.x),
+                position.y - f64::from(rect_px.min.y),
+            )
+        })
     }
 }
 
