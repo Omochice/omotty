@@ -5,5 +5,6 @@
 pub mod dashboard;
 #[cfg(test)]
 mod fake_page;
+pub mod page_control;
 pub mod strip_app;
 pub mod workspace;
