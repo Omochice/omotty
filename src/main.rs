@@ -4,7 +4,6 @@ mod event_loop_sink;
 mod input;
 mod locality;
 mod look;
-mod no_pages;
 mod ui;
 
 use std::sync::Arc;
@@ -13,10 +12,10 @@ use anyhow::Context as _;
 use omotty_core::app::strip_app::{Flow, OpenFailed, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
 use omotty_core::port::event::AppEvent;
-use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::pages::Url;
 use omotty_felis::daemon::Daemon;
 use omotty_felis::{cwd_feed, status_feed};
+use omotty_servo::Browser;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{KeyEvent, WindowEvent};
@@ -28,7 +27,6 @@ use winit::window::{Window, WindowAttributes, WindowId};
 use crate::event_loop_sink::EventLoopSink;
 use crate::input::chord::chord;
 use crate::input::key_input::key_stroke;
-use crate::no_pages::NoPages;
 use crate::ui::egui_fonts;
 use crate::ui::gpu::Gpu;
 use crate::ui::strip_view::StripView;
@@ -73,7 +71,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 struct App {
-    events: Arc<dyn EventSink>,
+    events: Arc<EventLoopSink>,
     runtime: tokio::runtime::Runtime,
     running: Option<Running>,
     failure: Option<anyhow::Error>,
@@ -84,7 +82,7 @@ struct Running {
     gpu: Gpu,
     egui: egui::Context,
     egui_input: egui_winit::State,
-    app: StripApp<TerminalSpawner, NoPages>,
+    app: StripApp<TerminalSpawner, Browser>,
     strip: StripView,
     modifiers: ModifiersState,
     title: String,
@@ -101,6 +99,8 @@ impl App {
         let egui = egui::Context::default();
         let look = look::Look::load();
         egui.set_fonts(egui_fonts::definitions(look.family()));
+        // A blinking cursor would need a redraw on a timer, which the event loop only does when something asks.
+        egui.all_styles_mut(|style| style.visuals.text_cursor.blink = false);
         let egui_input = egui_winit::State::new(
             egui.clone(),
             egui::ViewportId::ROOT,
@@ -117,9 +117,12 @@ impl App {
             look,
         };
         let parked = spawner.daemon.parked_sessions();
+        let sink = Arc::clone(&self.events);
+        let mut browser = Browser::new(self.events.clone(), Arc::new(move || sink.wake_servo()));
+        browser.set_viewport(window.inner_size(), window.scale_factor());
         let app = StripApp::start(
             spawner,
-            NoPages,
+            browser,
             default_home(),
             locality::current(),
             &parked,
@@ -170,7 +173,7 @@ fn window_attributes() -> WindowAttributes {
 /// # Errors
 /// Fails when the press asks for a column that cannot be opened.
 fn key(
-    app: &mut StripApp<TerminalSpawner, NoPages>,
+    app: &mut StripApp<TerminalSpawner, Browser>,
     event: &KeyEvent,
     modifiers: ModifiersState,
 ) -> Result<Flow, OpenFailed<anyhow::Error, anyhow::Error>> {
@@ -208,7 +211,11 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let event = match event {
             UserEvent::App(event) => event,
-            UserEvent::Servo => return,
+            // A page with a new frame asks for its own redraw.
+            UserEvent::Servo => {
+                running.app.pages().spin();
+                return;
+            }
         };
         if let AppEvent::SessionClosed { reason, .. } = &event {
             eprintln!("omotty: felis session closed: {reason}");
@@ -223,16 +230,29 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(running) = &mut self.running else {
             return;
         };
+        // As servoshell does, so that input handed to a page is acted on without waiting for Servo to wake the loop.
+        running.app.pages().spin();
         let _ = running.egui_input.on_window_event(&running.window, &event);
         match event {
             WindowEvent::CloseRequested => self.shut_down(event_loop),
             WindowEvent::Resized(size) => {
                 running.gpu.resize(size);
+                running
+                    .app
+                    .pages_mut()
+                    .set_viewport(size, running.window.scale_factor());
                 running.window.request_redraw();
             }
             WindowEvent::RedrawRequested => running.redraw(),
             WindowEvent::Occluded(false) => running.window.request_redraw(),
-            WindowEvent::ScaleFactorChanged { .. } => running.window.request_redraw(),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                running
+                    .app
+                    .pages_mut()
+                    .set_viewport(running.window.inner_size(), scale_factor);
+                StripView::set_scale_factor(&mut running.app, scale_factor);
+                running.window.request_redraw();
+            }
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } => {
                 match key(&mut running.app, &event, running.modifiers) {
@@ -255,6 +275,8 @@ impl ApplicationHandler<UserEvent> for App {
 
 impl Running {
     fn redraw(&mut self) {
+        self.strip
+            .prepare_pages(&mut self.app, &self.gpu.device, &mut self.gpu.renderer);
         let input = self.egui_input.take_egui_input(&self.window);
         let strip = &mut self.strip;
         let app = &mut self.app;
@@ -265,6 +287,14 @@ impl Running {
         });
         self.egui_input
             .handle_platform_output(&self.window, output.platform_output);
+        // egui animates a window fading in over the frames that follow, which only come if the window is asked for them.
+        if output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|viewport| viewport.repaint_delay.is_zero())
+        {
+            self.window.request_redraw();
+        }
         self.follow_focused_title();
         let primitives = self.egui.tessellate(output.shapes, output.pixels_per_point);
         let clear = wgpu::Color {

@@ -103,7 +103,7 @@
         craneArgs = {
           # cleanCargoSource would drop the shaders and other assets of the vendored crates.
           inherit src cargoVendorDir;
-          # The binary does not depend on omotty-servo yet, so a build of the root package alone would leave Servo out of the cached dependencies.
+          # The whole workspace, so that the cached dependencies also cover what only the tests of the crates need.
           cargoExtraArgs = "--locked --workspace";
           strictDeps = true;
           nativeBuildInputs = [

@@ -9,6 +9,13 @@ use crate::UserEvent;
 /// Wakes the winit event loop with each event.
 pub struct EventLoopSink(pub EventLoopProxy<UserEvent>);
 
+impl EventLoopSink {
+    /// Wakes the loop for the browser engine to run its work on the main thread, which is no event of the app's rules.
+    pub fn wake_servo(&self) {
+        let _ = self.0.send_event(UserEvent::Servo);
+    }
+}
+
 impl EventSink for EventLoopSink {
     fn send(&self, event: AppEvent) -> Result<(), Disconnected> {
         self.0
