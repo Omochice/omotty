@@ -1,5 +1,4 @@
 use std::num::NonZeroU32;
-use std::sync::Arc;
 
 use anyhow::Context as _;
 use egui::{
@@ -14,11 +13,11 @@ use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
 use omotty_core::domain::pane_id::PaneId;
-use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::Start;
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+use crate::daemon::Daemon;
 use crate::image_textures::{ImageTextures, source_uv};
 use crate::look::Look;
 use crate::session::Session;
@@ -43,10 +42,8 @@ pub struct TerminalPane {
 pub struct TerminalSpawner {
     /// The egui context the glyph atlases are uploaded to.
     pub egui: egui::Context,
-    /// The runtime the felis connections run on.
-    pub runtime: tokio::runtime::Handle,
-    /// Where session events are delivered.
-    pub events: Arc<dyn EventSink>,
+    /// The daemon the felis sessions are created on and destroyed through.
+    pub daemon: Daemon,
     /// The window's scale factor, which the font size is multiplied by.
     pub scale_factor: f32,
     /// The largest texture side the GPU accepts, in pixels.
@@ -84,7 +81,7 @@ impl TerminalSpawner {
             TextureOptions::NEAREST,
         );
         Ok(TerminalPane {
-            session: Session::spawn(&self.runtime, self.events.clone(), pane, start, 24, 80),
+            session: self.daemon.session(pane, start, 24, 80),
             index,
             walker: GridWalker::default(),
             shaper: Shaper::new(),
@@ -97,6 +94,11 @@ impl TerminalSpawner {
             image_textures: ImageTextures::new(self.egui.clone(), max_side),
             grid: None,
         })
+    }
+
+    /// Ends the shell of `pane`'s session, which quitting waits for through [`Self::daemon`].
+    pub fn destroy(&mut self, pane: &TerminalPane) {
+        self.daemon.destroy(&pane.session);
     }
 }
 
@@ -284,11 +286,6 @@ impl TerminalPane {
         if let Some(bytes) = key_bytes(event, modifiers, application_cursor) {
             self.session.send_bytes(bytes);
         }
-    }
-
-    /// Ends the session's shell; the returned task finishes once the daemon has been told.
-    pub fn destroy(&self) -> Option<tokio::task::JoinHandle<()>> {
-        self.session.destroy()
     }
 }
 

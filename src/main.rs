@@ -2,6 +2,7 @@
 
 mod chord;
 mod cwd_feed;
+mod daemon;
 mod dashboard;
 mod egui_fonts;
 mod event_loop_sink;
@@ -15,7 +16,6 @@ mod strip_view;
 mod terminal;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Context as _;
 use omotty_core::app::workspace::APP_TITLE;
@@ -28,6 +28,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
 
+use crate::daemon::Daemon;
 use crate::event_loop_sink::EventLoopSink;
 use crate::gpu::Gpu;
 use crate::strip_view::{Flow, StripView};
@@ -90,17 +91,15 @@ impl App {
             None,
             Some(gpu.max_texture_side()),
         );
-        let strip = StripView::with_terminals(
-            TerminalSpawner {
-                egui: egui.clone(),
-                runtime: self.runtime.handle().clone(),
-                events: self.events.clone(),
-                scale_factor: window.scale_factor() as f32,
-                max_texture_side: gpu.max_texture_side(),
-                look,
-            },
-            &self.parked_sessions(),
-        )?;
+        let spawner = TerminalSpawner {
+            egui: egui.clone(),
+            daemon: Daemon::new(self.runtime.handle().clone(), self.events.clone()),
+            scale_factor: window.scale_factor() as f32,
+            max_texture_side: gpu.max_texture_side(),
+            look,
+        };
+        let parked = spawner.daemon.parked_sessions();
+        let strip = StripView::with_terminals(spawner, &parked)?;
         status_feed::watch(self.runtime.handle(), self.events.clone());
         cwd_feed::watch(self.runtime.handle(), self.events.clone());
         window.request_redraw();
@@ -115,31 +114,9 @@ impl App {
         })
     }
 
-    // A daemon that cannot be listed costs only the old sessions, so the app still starts with a new terminal.
-    fn parked_sessions(&self) -> Vec<u128> {
-        let listing = self.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), session::parked_sessions()).await
-        });
-        match listing {
-            Ok(Ok(parked)) => parked,
-            Ok(Err(err)) => {
-                eprintln!("omotty: reattach the old sessions: {err:#}");
-                Vec::new()
-            }
-            Err(_) => {
-                eprintln!("omotty: reattach the old sessions: the daemon did not answer in time");
-                Vec::new()
-            }
-        }
-    }
-
     fn shut_down(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(running) = self.running.take() {
-            join_within(
-                &self.runtime,
-                running.strip.shut_down(),
-                Duration::from_secs(1),
-            );
+            running.strip.shut_down().wait_for_destroys();
         }
         event_loop.exit();
     }
@@ -160,23 +137,6 @@ fn window_attributes() -> WindowAttributes {
             .with_fullsize_content_view(true)
     };
     attributes
-}
-
-/// Waits on `runtime` for `tasks` to finish, giving up once `limit` has passed.
-fn join_within(
-    runtime: &tokio::runtime::Runtime,
-    tasks: Vec<tokio::task::JoinHandle<()>>,
-    limit: Duration,
-) {
-    // The timeout is built inside the future, because building it needs the runtime's timer and the caller is outside the runtime.
-    runtime.block_on(async move {
-        let _ = tokio::time::timeout(limit, async move {
-            for task in tasks {
-                let _ = task.await;
-            }
-        })
-        .await;
-    });
 }
 
 impl ApplicationHandler<AppEvent> for App {
@@ -289,25 +249,5 @@ impl Running {
             self.window.set_title(&title);
             self.title = title;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn waiting_from_outside_the_runtime_lets_the_tasks_finish() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let task = runtime.spawn(async move {
-            done_tx.send(()).unwrap();
-        });
-        join_within(&runtime, vec![task], Duration::from_secs(1));
-        assert!(done_rx.try_recv().is_ok());
     }
 }

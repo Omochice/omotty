@@ -13,6 +13,7 @@ use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 
 use crate::chord::chord;
+use crate::daemon::Daemon;
 use crate::dashboard::{DashboardPane, Row};
 use crate::locality;
 use crate::terminal::{TerminalPane, TerminalSpawner};
@@ -76,19 +77,12 @@ pub struct StripView {
     ids: PaneIds,
     here: Locality,
     offset: f32,
-    destroying: Destroying,
 }
 
-/// Destroy requests of closed columns, kept so that quitting waits for them rather than dropping them with the runtime.
-#[derive(Default)]
-struct Destroying(Vec<tokio::task::JoinHandle<()>>);
-
-impl Destroying {
-    fn start(&mut self, pane: &Pane) {
-        if let Pane::Terminal { view, .. } = pane {
-            self.0.retain(|task| !task.is_finished());
-            self.0.extend(view.destroy());
-        }
+/// Ends the session of `pane` when it is a terminal.
+fn destroy(spawner: &mut TerminalSpawner, pane: &Pane) {
+    if let Pane::Terminal { view, .. } = pane {
+        spawner.destroy(view);
     }
 }
 
@@ -105,7 +99,6 @@ impl StripView {
             ids: PaneIds::default(),
             here: locality::current(),
             offset: 0.0,
-            destroying: Destroying::default(),
         };
         if parked.is_empty() {
             view.open_terminal(Start::Create)?;
@@ -155,7 +148,7 @@ impl StripView {
             return Flow::Continue;
         };
         // The daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
-        self.destroying.start(item);
+        destroy(&mut self.spawner, item);
         self.workspace.strip_mut().close(index).into()
     }
 
@@ -219,10 +212,10 @@ impl StripView {
         }
     }
 
-    /// Leaves the sessions of open columns in the daemon, returning the destroy requests of closed columns to wait on before the runtime goes away.
-    pub fn shut_down(self) -> Vec<tokio::task::JoinHandle<()>> {
+    /// Leaves the sessions of open columns in the daemon, returning the daemon to wait on the destroy requests of closed columns before the runtime goes away.
+    pub fn shut_down(self) -> Daemon {
         // Open sessions are not destroyed, so that quitting the app keeps them for a later attach, as closing a felis window does.
-        self.destroying.0
+        self.spawner.daemon
     }
 
     fn list_columns_on_the_dashboard(&mut self) {
@@ -270,7 +263,7 @@ impl StripView {
             CloseRequest::Keep => Flow::Continue,
             CloseRequest::Close => {
                 if let Some(pane) = self.workspace.strip().focused() {
-                    self.destroying.start(pane);
+                    destroy(&mut self.spawner, pane);
                 }
                 self.workspace.strip_mut().close_focused().into()
             }
