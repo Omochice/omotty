@@ -1,58 +1,46 @@
 //! omotty, a personal terminal that draws felis sessions in a strip of columns with egui on wgpu.
 
-mod chord;
-mod cwd_feed;
-mod dashboard;
-mod egui_fonts;
-mod gpu;
-mod image_textures;
+mod event_loop_sink;
+mod input;
+mod locality;
 mod look;
-mod pane_id;
-mod session;
-mod status_feed;
-mod strip_view;
-mod terminal;
+mod ui;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Context as _;
+use omotty_core::app::strip_app::{Flow, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
-use omotty_core::domain::program_status::StatusEvent;
-use omotty_core::domain::working_dir::CwdChange;
+use omotty_core::port::event::AppEvent;
+use omotty_core::port::event_sink::EventSink;
+use omotty_felis::daemon::Daemon;
+use omotty_felis::{cwd_feed, status_feed};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event::{KeyEvent, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::ModifiersState;
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use winit::window::{Window, WindowAttributes, WindowId};
 
-use crate::gpu::Gpu;
-use crate::pane_id::PaneId;
-use crate::session::SessionEvent;
-use crate::strip_view::{Flow, StripView};
-use crate::terminal::TerminalSpawner;
-
-/// What wakes the winit event loop from another thread.
-pub enum Wake {
-    /// The felis session of the terminal in column `pane` changed.
-    Terminal { pane: PaneId, event: SessionEvent },
-    /// The program status of some session changed.
-    Status(StatusEvent),
-    /// The working directory of some session changed.
-    Cwd(CwdChange),
-}
+use crate::event_loop_sink::EventLoopSink;
+use crate::input::chord::chord;
+use crate::input::key_input::key_input;
+use crate::ui::egui_fonts;
+use crate::ui::gpu::Gpu;
+use crate::ui::strip_view::StripView;
+use crate::ui::terminal::TerminalSpawner;
 
 fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("start the tokio runtime")?;
-    let event_loop = EventLoop::<Wake>::with_user_event()
+    let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .context("create the event loop")?;
     let mut app = App {
-        proxy: event_loop.create_proxy(),
+        events: Arc::new(EventLoopSink(event_loop.create_proxy())),
         runtime,
         running: None,
         failure: None,
@@ -65,7 +53,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 struct App {
-    proxy: EventLoopProxy<Wake>,
+    events: Arc<dyn EventSink>,
     runtime: tokio::runtime::Runtime,
     running: Option<Running>,
     failure: Option<anyhow::Error>,
@@ -76,6 +64,7 @@ struct Running {
     gpu: Gpu,
     egui: egui::Context,
     egui_input: egui_winit::State,
+    app: StripApp<TerminalSpawner>,
     strip: StripView,
     modifiers: ModifiersState,
     title: String,
@@ -100,56 +89,34 @@ impl App {
             None,
             Some(gpu.max_texture_side()),
         );
-        let strip = StripView::with_terminals(
-            TerminalSpawner {
-                egui: egui.clone(),
-                runtime: self.runtime.handle().clone(),
-                events: self.proxy.clone(),
-                scale_factor: window.scale_factor() as f32,
-                max_texture_side: gpu.max_texture_side(),
-                look,
-            },
-            &self.parked_sessions(),
-        )?;
-        status_feed::watch(self.runtime.handle(), self.proxy.clone());
-        cwd_feed::watch(self.runtime.handle(), self.proxy.clone());
+        let spawner = TerminalSpawner {
+            egui: egui.clone(),
+            daemon: Daemon::new(self.runtime.handle().clone(), self.events.clone()),
+            scale_factor: window.scale_factor() as f32,
+            max_texture_side: gpu.max_texture_side(),
+            look,
+        };
+        let parked = spawner.daemon.parked_sessions();
+        let app = StripApp::with_terminals(spawner, locality::current(), &parked)?;
+        status_feed::watch(self.runtime.handle(), self.events.clone());
+        cwd_feed::watch(self.runtime.handle(), self.events.clone());
         window.request_redraw();
         Ok(Running {
             window,
             gpu,
             egui,
             egui_input,
-            strip,
+            app,
+            strip: StripView::default(),
             modifiers: ModifiersState::default(),
             title: APP_TITLE.to_owned(),
         })
     }
 
-    // A daemon that cannot be listed costs only the old sessions, so the app still starts with a new terminal.
-    fn parked_sessions(&self) -> Vec<u128> {
-        let listing = self.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), session::parked_sessions()).await
-        });
-        match listing {
-            Ok(Ok(parked)) => parked,
-            Ok(Err(err)) => {
-                eprintln!("omotty: reattach the old sessions: {err:#}");
-                Vec::new()
-            }
-            Err(_) => {
-                eprintln!("omotty: reattach the old sessions: the daemon did not answer in time");
-                Vec::new()
-            }
-        }
-    }
-
     fn shut_down(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(running) = self.running.take() {
-            join_within(
-                &self.runtime,
-                running.strip.shut_down(),
-                Duration::from_secs(1),
-            );
+            let daemon = running.app.into_terminals().daemon;
+            daemon.wait_for_destroys();
         }
         event_loop.exit();
     }
@@ -172,24 +139,26 @@ fn window_attributes() -> WindowAttributes {
     attributes
 }
 
-/// Waits on `runtime` for `tasks` to finish, giving up once `limit` has passed.
-fn join_within(
-    runtime: &tokio::runtime::Runtime,
-    tasks: Vec<tokio::task::JoinHandle<()>>,
-    limit: Duration,
-) {
-    // The timeout is built inside the future, because building it needs the runtime's timer and the caller is outside the runtime.
-    runtime.block_on(async move {
-        let _ = tokio::time::timeout(limit, async move {
-            for task in tasks {
-                let _ = task.await;
-            }
-        })
-        .await;
-    });
+/// Hands a key press to `app`; a release changes nothing.
+///
+/// # Errors
+/// Fails when the press asks for a terminal that cannot be opened.
+fn key(
+    app: &mut StripApp<TerminalSpawner>,
+    event: &KeyEvent,
+    modifiers: ModifiersState,
+) -> anyhow::Result<Flow> {
+    if !event.state.is_pressed() {
+        return Ok(Flow::Continue);
+    }
+    let key = event.key_without_modifiers();
+    app.key(
+        chord(&key, modifiers),
+        &key_input(&event.logical_key, event.text.as_deref(), modifiers),
+    )
 }
 
-impl ApplicationHandler<Wake> for App {
+impl ApplicationHandler<AppEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() {
             return;
@@ -208,32 +177,14 @@ impl ApplicationHandler<Wake> for App {
         self.shut_down(event_loop);
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Wake) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         let Some(running) = &mut self.running else {
             return;
         };
-        let flow = match event {
-            Wake::Terminal {
-                event: SessionEvent::Updated,
-                ..
-            } => Flow::Continue,
-            Wake::Terminal {
-                pane,
-                event: SessionEvent::Closed(reason),
-            } => {
-                eprintln!("omotty: felis session closed: {reason}");
-                running.strip.session_closed(pane)
-            }
-            Wake::Status(event) => {
-                running.strip.record_status(event);
-                Flow::Continue
-            }
-            Wake::Cwd(change) => {
-                running.strip.record_cwd(change);
-                Flow::Continue
-            }
-        };
-        match flow {
+        if let AppEvent::SessionClosed { reason, .. } = &event {
+            eprintln!("omotty: felis session closed: {reason}");
+        }
+        match running.app.handle(event) {
             Flow::Continue => running.window.request_redraw(),
             Flow::Quit => self.shut_down(event_loop),
         }
@@ -255,9 +206,13 @@ impl ApplicationHandler<Wake> for App {
             WindowEvent::ScaleFactorChanged { .. } => running.window.request_redraw(),
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } => {
-                match running.strip.key(&event, running.modifiers) {
-                    Flow::Continue => running.window.request_redraw(),
-                    Flow::Quit => self.shut_down(event_loop),
+                match key(&mut running.app, &event, running.modifiers) {
+                    Ok(Flow::Continue) => running.window.request_redraw(),
+                    Ok(Flow::Quit) => self.shut_down(event_loop),
+                    Err(err) => {
+                        eprintln!("omotty: open a terminal: {err:#}");
+                        running.window.request_redraw();
+                    }
                 }
             }
             _ => {}
@@ -269,10 +224,11 @@ impl Running {
     fn redraw(&mut self) {
         let input = self.egui_input.take_egui_input(&self.window);
         let strip = &mut self.strip;
+        let app = &mut self.app;
         let mut output = self.egui.run_ui(input, |ui| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show(ui, |ui| strip.paint(ui));
+                .show(ui, |ui| strip.paint(app, ui));
         });
         self.egui_input
             .handle_platform_output(&self.window, output.platform_output);
@@ -294,30 +250,10 @@ impl Running {
     }
 
     fn follow_focused_title(&mut self) {
-        let title = self.strip.title();
+        let title = self.app.title();
         if title != self.title {
             self.window.set_title(&title);
             self.title = title;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn waiting_from_outside_the_runtime_lets_the_tasks_finish() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let task = runtime.spawn(async move {
-            done_tx.send(()).unwrap();
-        });
-        join_within(&runtime, vec![task], Duration::from_secs(1));
-        assert!(done_rx.try_recv().is_ok());
     }
 }

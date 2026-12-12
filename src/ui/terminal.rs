@@ -12,15 +12,14 @@ use felis_render_core::glyphs::{
 use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
-use winit::event::KeyEvent;
-use winit::event_loop::EventLoopProxy;
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use omotty_core::domain::pane_id::PaneId;
+use omotty_core::domain::pty_keys::{KeyInput, key_bytes};
+use omotty_core::port::terminals::{Start, Terminal, Terminals};
+use omotty_felis::daemon::Daemon;
+use omotty_felis::session::Session;
 
-use crate::Wake;
-use crate::image_textures::{ImageTextures, source_uv};
 use crate::look::Look;
-use crate::pane_id::PaneId;
-use crate::session::{Session, Start};
+use crate::ui::image_textures::{ImageTextures, source_uv};
 
 /// One felis session drawn through felis-render-core's cell painter into egui meshes.
 pub struct TerminalPane {
@@ -42,10 +41,8 @@ pub struct TerminalPane {
 pub struct TerminalSpawner {
     /// The egui context the glyph atlases are uploaded to.
     pub egui: egui::Context,
-    /// The runtime the felis connections run on.
-    pub runtime: tokio::runtime::Handle,
-    /// Where session events are delivered.
-    pub events: EventLoopProxy<Wake>,
+    /// The daemon the felis sessions are created on and destroyed through.
+    pub daemon: Daemon,
     /// The window's scale factor, which the font size is multiplied by.
     pub scale_factor: f32,
     /// The largest texture side the GPU accepts, in pixels.
@@ -54,12 +51,15 @@ pub struct TerminalSpawner {
     pub look: Look,
 }
 
-impl TerminalSpawner {
+impl Terminals for TerminalSpawner {
+    type Terminal = TerminalPane;
+    type Error = anyhow::Error;
+
     /// Discovers the configured font and starts or attaches a felis session, as `start` says, whose events name `pane`.
     ///
     /// # Errors
     /// Fails when no font can be discovered.
-    pub fn spawn(&self, pane: PaneId, start: Start) -> anyhow::Result<TerminalPane> {
+    fn open(&mut self, pane: PaneId, start: Start) -> anyhow::Result<TerminalPane> {
         let stack = self.look.font_stack().context("discover the font")?;
         let max_side = u32::try_from(self.max_texture_side).unwrap_or(u32::MAX);
         let side = NonZeroU32::new(GLYPH_ATLAS_SIDE.min(max_side))
@@ -83,7 +83,7 @@ impl TerminalSpawner {
             TextureOptions::NEAREST,
         );
         Ok(TerminalPane {
-            session: Session::spawn(&self.runtime, self.events.clone(), pane, start, 24, 80),
+            session: self.daemon.session(pane, start, 24, 80),
             index,
             walker: GridWalker::default(),
             shaper: Shaper::new(),
@@ -97,14 +97,27 @@ impl TerminalSpawner {
             grid: None,
         })
     }
+
+    /// Ends the shell of `terminal`'s session, which quitting waits for through [`Self::daemon`].
+    fn destroy(&mut self, terminal: &TerminalPane) {
+        self.daemon.destroy(&terminal.session);
+    }
 }
 
-impl TerminalPane {
-    /// The daemon's id for the session shown, once the daemon has created it.
-    pub fn session_id(&self) -> Option<u128> {
+impl Terminal for TerminalPane {
+    fn session(&self) -> Option<u128> {
         self.session.id()
     }
 
+    fn key(&self, input: &KeyInput) {
+        let application_cursor = self.session.shadow().application_cursor();
+        if let Some(bytes) = key_bytes(input, application_cursor) {
+            self.session.send_bytes(bytes);
+        }
+    }
+}
+
+impl TerminalPane {
     /// Lays the terminal out in `rect`, given in points, and paints it.
     pub fn paint(
         &mut self,
@@ -272,54 +285,6 @@ impl TerminalPane {
             self.session
                 .resize(grid.0, grid.1, size_px.x as u32, size_px.y as u32);
         }
-    }
-
-    /// Writes the bytes a key press stands for into the PTY.
-    pub fn key(&self, event: &KeyEvent, modifiers: ModifiersState) {
-        if !event.state.is_pressed() || modifiers.super_key() {
-            return;
-        }
-        let application_cursor = self.session.shadow().application_cursor();
-        if let Some(bytes) = key_bytes(event, modifiers, application_cursor) {
-            self.session.send_bytes(bytes);
-        }
-    }
-
-    /// Ends the session's shell; the returned task finishes once the daemon has been told.
-    pub fn destroy(&self) -> Option<tokio::task::JoinHandle<()>> {
-        self.session.destroy()
-    }
-}
-
-fn key_bytes(
-    event: &KeyEvent,
-    modifiers: ModifiersState,
-    application_cursor: bool,
-) -> Option<Vec<u8>> {
-    let arrow = |letter: u8| {
-        let lead = if application_cursor { b'O' } else { b'[' };
-        vec![0x1b, lead, letter]
-    };
-    match &event.logical_key {
-        Key::Named(NamedKey::Enter) => Some(b"\r".to_vec()),
-        Key::Named(NamedKey::Backspace) => Some(vec![0x7f]),
-        Key::Named(NamedKey::Tab) => Some(b"\t".to_vec()),
-        Key::Named(NamedKey::Escape) => Some(vec![0x1b]),
-        Key::Named(NamedKey::ArrowUp) => Some(arrow(b'A')),
-        Key::Named(NamedKey::ArrowDown) => Some(arrow(b'B')),
-        Key::Named(NamedKey::ArrowRight) => Some(arrow(b'C')),
-        Key::Named(NamedKey::ArrowLeft) => Some(arrow(b'D')),
-        Key::Named(NamedKey::Space) => Some(b" ".to_vec()),
-        Key::Character(text) if modifiers.control_key() => {
-            let mut chars = text.chars();
-            match (chars.next(), chars.next()) {
-                (Some(c), None) if c.is_ascii_alphabetic() => {
-                    Some(vec![c.to_ascii_lowercase() as u8 - b'a' + 1])
-                }
-                _ => None,
-            }
-        }
-        _ => event.text.as_ref().map(|text| text.as_bytes().to_vec()),
     }
 }
 

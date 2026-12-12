@@ -1,10 +1,12 @@
 //! The rules of the strip, its panes and what sessions report, free of any engine or UI toolkit.
 //!
-//! Nothing here may use egui, winit, felis or tokio, so every rule can be tested with plain values.
+//! Nothing here may use egui, winit, felis, tokio or the OS, so every rule can be tested with plain values.
 
 pub mod display_text;
+pub mod pane_id;
 pub mod parked_sessions;
 pub mod program_status;
+pub mod pty_keys;
 pub mod row_selection;
 pub mod strip;
 pub mod strip_keys;

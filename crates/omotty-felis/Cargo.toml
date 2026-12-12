@@ -1,0 +1,16 @@
+[dependencies]
+anyhow = "1.0.105"
+felis-client-core = "0.4.0"
+felis-protocol = "0.3.0"
+felis-transport = "0.3.0"
+omotty-core = { path = "../omotty-core" }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+
+[package]
+name = "omotty-felis"
+version = "0.1.0"
+edition = "2024"
+publish = false

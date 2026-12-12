@@ -13,7 +13,8 @@ pub fn chord(key: &Key, state: ModifiersState) -> Option<Chord<'_>> {
     })
 }
 
-fn modifiers(state: ModifiersState) -> Modifiers {
+/// The modifiers held down in `state`.
+pub fn modifiers(state: ModifiersState) -> Modifiers {
     Modifiers {
         control: state.control_key(),
         alt: state.alt_key(),

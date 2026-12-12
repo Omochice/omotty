@@ -1,3 +1,5 @@
+//! One felis session mirrored over its own daemon connection.
+
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::Context as _;
@@ -6,30 +8,12 @@ use felis_client_core::{AttachIntent, ImageShadow, Offer, ShadowScreen, connect_
 use felis_protocol::MessageKind;
 use felis_protocol::messages::{GridMsg, ImageMsg, InputMsg, RequestedDims, SpawnArgs};
 use felis_transport::{Delivery, Incoming};
+use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::parked_sessions::{ListedSession, SESSION_TAG, sessions_to_reattach};
+use omotty_core::port::event::AppEvent;
+use omotty_core::port::event_sink::EventSink;
+use omotty_core::port::terminals::Start;
 use tokio::sync::mpsc;
-use winit::event_loop::EventLoopProxy;
-
-use crate::Wake;
-use crate::pane_id::PaneId;
-
-/// What a [`Session`] reports to its consumer.
-#[derive(Debug)]
-pub enum SessionEvent {
-    /// The shadow screen changed and should be redrawn.
-    Updated,
-    /// The connection to the daemon ended; the payload explains why.
-    Closed(String),
-}
-
-/// Where a [`Session`] gets its daemon session from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Start {
-    /// A new session, tagged as omotty's.
-    Create,
-    /// The existing session with this id.
-    Attach(u128),
-}
 
 /// One felis session attached over its own daemon connection.
 ///
@@ -46,9 +30,9 @@ impl Session {
     /// Creates or attaches a session on the local daemon as `start` says, spawning the daemon when none is listening.
     ///
     /// `events` is woken whenever the screen changes or the connection closes, with each event naming `pane`.
-    pub fn spawn(
+    pub(crate) fn spawn(
         runtime: &tokio::runtime::Handle,
-        events: EventLoopProxy<Wake>,
+        events: Arc<dyn EventSink>,
         pane: PaneId,
         start: Start,
         rows: u16,
@@ -67,8 +51,7 @@ impl Session {
                 task_mirror,
                 &task_id,
                 input_rx,
-                &events,
-                pane,
+                &*events,
                 start,
                 RequestedDims {
                     rows: u32::from(rows),
@@ -82,10 +65,7 @@ impl Session {
                 Ok(()) => "daemon closed the connection".to_owned(),
                 Err(err) => format!("{err:#}"),
             };
-            let _ = events.send_event(Wake::Terminal {
-                pane,
-                event: SessionEvent::Closed(reason),
-            });
+            let _ = events.send(AppEvent::SessionClosed { pane, reason });
         });
         Self {
             mirror,
@@ -133,7 +113,7 @@ impl Session {
     /// Dropping the connection is not enough, because the daemon keeps a detached session alive for a later attach.
     /// A session the daemon has not created yet is left alone.
     /// The returned task is what the caller waits on before the runtime goes away.
-    pub fn destroy(&self) -> Option<tokio::task::JoinHandle<()>> {
+    pub(crate) fn destroy(&self) -> Option<tokio::task::JoinHandle<()>> {
         let &id = self.id.get()?;
         Some(self.runtime.spawn(async move {
             let result = async {
@@ -158,7 +138,7 @@ impl Session {
 ///
 /// # Errors
 /// Fails when the daemon cannot be reached or does not answer.
-pub async fn parked_sessions() -> anyhow::Result<Vec<u128>> {
+pub(crate) async fn parked_sessions() -> anyhow::Result<Vec<u128>> {
     let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
     let mut conn = connect_or_spawn_daemon(&socket, Offer::ops())
         .await
@@ -194,8 +174,7 @@ async fn run(
     mirror: Mirror,
     id: &OnceLock<u128>,
     mut input: mpsc::UnboundedReceiver<InputMsg>,
-    events: &EventLoopProxy<Wake>,
-    pane: PaneId,
+    events: &dyn EventSink,
     start: Start,
     dims: RequestedDims,
 ) -> anyhow::Result<()> {
@@ -260,13 +239,7 @@ async fn run(
                 }
                 _ => continue,
             }
-            if events
-                .send_event(Wake::Terminal {
-                    pane,
-                    event: SessionEvent::Updated,
-                })
-                .is_err()
-            {
+            if events.send(AppEvent::Redraw).is_err() {
                 break;
             }
         }

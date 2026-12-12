@@ -1,5 +1,4 @@
 [dependencies]
-gethostname = "1"
 percent-encoding = "2"
 url = "2"
 
