@@ -1,0 +1,170 @@
+//! Pages that record what they are asked, for the tests that drive the app without an engine.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use crate::domain::geometry::Point;
+use crate::domain::key_stroke::KeyStroke;
+use crate::domain::pane_id::PaneId;
+use crate::port::pages::{Page, Pages, Scroll, Url};
+
+/// One thing a fake page was asked to do.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Call {
+    Load(Url),
+    Back,
+    Forward,
+    Reload,
+    Scroll(Scroll),
+    Key(KeyStroke),
+    Click(Point),
+    FindClickables,
+    Find(String),
+    NextMatch,
+    PreviousMatch,
+    LeaveEditing,
+}
+
+/// What a fake page answers, set by the test as the engine would.
+#[derive(Debug, Default)]
+pub(crate) struct PageState {
+    pub title: RefCell<Option<String>>,
+    pub url: RefCell<Option<Url>>,
+    pub editing: Cell<bool>,
+}
+
+/// What the fake pages were asked to do, shared with the test that drives the app.
+#[derive(Debug, Default)]
+pub(crate) struct PageLog {
+    pub calls: Vec<Call>,
+    pub opened: Vec<(PaneId, Url)>,
+    /// One per opened page, in order, for the test to answer through.
+    pub states: Vec<Rc<PageState>>,
+    pub closed: Vec<PaneId>,
+    /// `"page"` or `"pages"`, in the order they were dropped.
+    pub dropped: Vec<&'static str>,
+    pub refuse_next_open: bool,
+}
+
+pub(crate) struct FakePage {
+    pane: PaneId,
+    state: Rc<PageState>,
+    log: Rc<RefCell<PageLog>>,
+}
+
+impl FakePage {
+    /// A page named `pane` logging into `log`, with the state the test answers through.
+    pub(crate) fn new(pane: PaneId, log: Rc<RefCell<PageLog>>) -> (Self, Rc<PageState>) {
+        let state = Rc::new(PageState::default());
+        let page = Self {
+            pane,
+            state: Rc::clone(&state),
+            log,
+        };
+        (page, state)
+    }
+
+    fn record(&self, call: Call) {
+        self.log.borrow_mut().calls.push(call);
+    }
+}
+
+impl Drop for FakePage {
+    fn drop(&mut self) {
+        self.log.borrow_mut().dropped.push("page");
+    }
+}
+
+impl Page for FakePage {
+    fn title(&self) -> Option<String> {
+        self.state.title.borrow().clone()
+    }
+
+    fn url(&self) -> Option<Url> {
+        self.state.url.borrow().clone()
+    }
+
+    fn load(&self, url: Url) {
+        self.record(Call::Load(url));
+    }
+
+    fn back(&self) {
+        self.record(Call::Back);
+    }
+
+    fn forward(&self) {
+        self.record(Call::Forward);
+    }
+
+    fn reload(&self) {
+        self.record(Call::Reload);
+    }
+
+    fn scroll(&self, by: Scroll) {
+        self.record(Call::Scroll(by));
+    }
+
+    fn key(&self, stroke: &KeyStroke) {
+        self.record(Call::Key(stroke.clone()));
+    }
+
+    fn click(&self, at: Point) {
+        self.record(Call::Click(at));
+    }
+
+    fn find_clickables(&self) {
+        self.record(Call::FindClickables);
+    }
+
+    fn find(&self, text: &str) {
+        self.record(Call::Find(text.to_owned()));
+    }
+
+    fn next_match(&self) {
+        self.record(Call::NextMatch);
+    }
+
+    fn previous_match(&self) {
+        self.record(Call::PreviousMatch);
+    }
+
+    fn editing(&self) -> bool {
+        self.state.editing.get()
+    }
+
+    fn leave_editing(&self) {
+        self.record(Call::LeaveEditing);
+    }
+}
+
+pub(crate) struct FakePages(pub Rc<RefCell<PageLog>>);
+
+/// The fake pages refused to open a page.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NoPage;
+
+impl Drop for FakePages {
+    fn drop(&mut self) {
+        self.0.borrow_mut().dropped.push("pages");
+    }
+}
+
+impl Pages for FakePages {
+    type Page = FakePage;
+    type Error = NoPage;
+
+    fn open(&mut self, pane: PaneId, url: Url) -> Result<FakePage, NoPage> {
+        if std::mem::take(&mut self.0.borrow_mut().refuse_next_open) {
+            return Err(NoPage);
+        }
+        let (page, state) = FakePage::new(pane, Rc::clone(&self.0));
+        let mut log = self.0.borrow_mut();
+        log.opened.push((pane, url));
+        log.states.push(state);
+        Ok(page)
+    }
+
+    fn close(&mut self, page: FakePage) {
+        self.0.borrow_mut().closed.push(page.pane);
+    }
+}

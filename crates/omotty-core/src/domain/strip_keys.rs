@@ -39,6 +39,8 @@ pub enum StripAction {
     Close,
     /// Asks for [`crate::domain::strip::Strip::cycle_width`].
     CycleWidth,
+    /// Asks for a page to be opened with [`crate::domain::strip::Strip::open`].
+    OpenPage,
 }
 
 /// The strip action bound to `chord`, or `None` when the chord belongs to the focused pane.
@@ -50,6 +52,7 @@ pub fn strip_action(chord: Chord<'_>) -> Option<StripAction> {
         (ALT_SHIFT, "l") => StripAction::MoveRight,
         (ALT, "f") => StripAction::CycleWidth,
         (ALT, "c") => StripAction::Open,
+        (ALT, "b") => StripAction::OpenPage,
         (CMD, "w") => StripAction::Close,
         _ => return None,
     };
@@ -128,6 +131,14 @@ mod tests {
     fn alt_c_opens_and_cmd_w_closes_a_column() {
         assert_eq!(strip_action(keystroke("c", ALT)), Some(StripAction::Open));
         assert_eq!(strip_action(keystroke("w", CMD)), Some(StripAction::Close));
+    }
+
+    #[test]
+    fn alt_b_opens_a_page() {
+        assert_eq!(
+            strip_action(keystroke("b", ALT)),
+            Some(StripAction::OpenPage)
+        );
     }
 
     #[test]

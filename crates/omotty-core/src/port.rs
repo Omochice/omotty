@@ -4,4 +4,5 @@
 
 pub mod event;
 pub mod event_sink;
+pub mod pages;
 pub mod terminals;
