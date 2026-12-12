@@ -15,6 +15,7 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use crate::chord::chord;
 use crate::daemon::Daemon;
 use crate::dashboard::{DashboardPane, Row};
+use crate::key_input::key_input;
 use crate::locality;
 use crate::terminal::{TerminalPane, TerminalSpawner};
 
@@ -121,7 +122,11 @@ impl StripView {
         }
         let picked = match self.workspace.strip().focused() {
             Some(Pane::Terminal { view, .. }) => {
-                view.key(event, modifiers);
+                view.key(&key_input(
+                    &event.logical_key,
+                    event.text.as_deref(),
+                    modifiers,
+                ));
                 None
             }
             Some(Pane::Dashboard) => chord.and_then(|chord| self.dashboard.key(chord)),

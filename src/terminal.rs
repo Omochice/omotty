@@ -13,9 +13,8 @@ use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
 use omotty_core::domain::pane_id::PaneId;
+use omotty_core::domain::pty_keys::{KeyInput, key_bytes};
 use omotty_core::port::terminals::Start;
-use winit::event::KeyEvent;
-use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::daemon::Daemon;
 use crate::image_textures::{ImageTextures, source_uv};
@@ -278,46 +277,11 @@ impl TerminalPane {
     }
 
     /// Writes the bytes a key press stands for into the PTY.
-    pub fn key(&self, event: &KeyEvent, modifiers: ModifiersState) {
-        if !event.state.is_pressed() || modifiers.super_key() {
-            return;
-        }
+    pub fn key(&self, input: &KeyInput) {
         let application_cursor = self.session.shadow().application_cursor();
-        if let Some(bytes) = key_bytes(event, modifiers, application_cursor) {
+        if let Some(bytes) = key_bytes(input, application_cursor) {
             self.session.send_bytes(bytes);
         }
-    }
-}
-
-fn key_bytes(
-    event: &KeyEvent,
-    modifiers: ModifiersState,
-    application_cursor: bool,
-) -> Option<Vec<u8>> {
-    let arrow = |letter: u8| {
-        let lead = if application_cursor { b'O' } else { b'[' };
-        vec![0x1b, lead, letter]
-    };
-    match &event.logical_key {
-        Key::Named(NamedKey::Enter) => Some(b"\r".to_vec()),
-        Key::Named(NamedKey::Backspace) => Some(vec![0x7f]),
-        Key::Named(NamedKey::Tab) => Some(b"\t".to_vec()),
-        Key::Named(NamedKey::Escape) => Some(vec![0x1b]),
-        Key::Named(NamedKey::ArrowUp) => Some(arrow(b'A')),
-        Key::Named(NamedKey::ArrowDown) => Some(arrow(b'B')),
-        Key::Named(NamedKey::ArrowRight) => Some(arrow(b'C')),
-        Key::Named(NamedKey::ArrowLeft) => Some(arrow(b'D')),
-        Key::Named(NamedKey::Space) => Some(b" ".to_vec()),
-        Key::Character(text) if modifiers.control_key() => {
-            let mut chars = text.chars();
-            match (chars.next(), chars.next()) {
-                (Some(c), None) if c.is_ascii_alphabetic() => {
-                    Some(vec![c.to_ascii_lowercase() as u8 - b'a' + 1])
-                }
-                _ => None,
-            }
-        }
-        _ => event.text.as_ref().map(|text| text.as_bytes().to_vec()),
     }
 }
 

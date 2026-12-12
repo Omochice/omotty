@@ -6,6 +6,7 @@ pub mod display_text;
 pub mod pane_id;
 pub mod parked_sessions;
 pub mod program_status;
+pub mod pty_keys;
 pub mod row_selection;
 pub mod strip;
 pub mod strip_keys;

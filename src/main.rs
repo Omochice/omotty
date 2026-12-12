@@ -8,6 +8,7 @@ mod egui_fonts;
 mod event_loop_sink;
 mod gpu;
 mod image_textures;
+mod key_input;
 mod locality;
 mod look;
 mod session;
