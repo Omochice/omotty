@@ -3,5 +3,7 @@
 //! Like the domain, nothing here may use egui, winit, felis or tokio.
 
 pub mod dashboard;
+#[cfg(test)]
+mod fake_page;
 pub mod strip_app;
 pub mod workspace;

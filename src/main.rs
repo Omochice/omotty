@@ -4,15 +4,17 @@ mod event_loop_sink;
 mod input;
 mod locality;
 mod look;
+mod no_pages;
 mod ui;
 
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use omotty_core::app::strip_app::{Flow, StripApp};
+use omotty_core::app::strip_app::{Flow, OpenFailed, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
+use omotty_core::port::pages::Url;
 use omotty_felis::daemon::Daemon;
 use omotty_felis::{cwd_feed, status_feed};
 use winit::application::ApplicationHandler;
@@ -26,10 +28,18 @@ use winit::window::{Window, WindowAttributes, WindowId};
 use crate::event_loop_sink::EventLoopSink;
 use crate::input::chord::chord;
 use crate::input::key_input::key_stroke;
+use crate::no_pages::NoPages;
 use crate::ui::egui_fonts;
 use crate::ui::gpu::Gpu;
 use crate::ui::strip_view::StripView;
 use crate::ui::terminal::TerminalSpawner;
+
+/// The page Alt+B opens.
+const DEFAULT_HOME: &str = "https://duckduckgo.com/";
+
+fn default_home() -> Url {
+    Url::parse(DEFAULT_HOME).expect("the default home is a valid URL")
+}
 
 /// What wakes the winit event loop from another thread.
 ///
@@ -74,7 +84,7 @@ struct Running {
     gpu: Gpu,
     egui: egui::Context,
     egui_input: egui_winit::State,
-    app: StripApp<TerminalSpawner>,
+    app: StripApp<TerminalSpawner, NoPages>,
     strip: StripView,
     modifiers: ModifiersState,
     title: String,
@@ -107,7 +117,13 @@ impl App {
             look,
         };
         let parked = spawner.daemon.parked_sessions();
-        let app = StripApp::with_terminals(spawner, locality::current(), &parked)?;
+        let app = StripApp::start(
+            spawner,
+            NoPages,
+            default_home(),
+            locality::current(),
+            &parked,
+        )?;
         status_feed::watch(self.runtime.handle(), self.events.clone());
         cwd_feed::watch(self.runtime.handle(), self.events.clone());
         window.request_redraw();
@@ -149,17 +165,18 @@ fn window_attributes() -> WindowAttributes {
     attributes
 }
 
-/// Hands a key press to `app`; a release changes nothing.
+/// Hands a key press or release to `app`.
 ///
 /// # Errors
-/// Fails when the press asks for a terminal that cannot be opened.
+/// Fails when the press asks for a column that cannot be opened.
 fn key(
-    app: &mut StripApp<TerminalSpawner>,
+    app: &mut StripApp<TerminalSpawner, NoPages>,
     event: &KeyEvent,
     modifiers: ModifiersState,
-) -> anyhow::Result<Flow> {
+) -> Result<Flow, OpenFailed<anyhow::Error, anyhow::Error>> {
     let stroke = key_stroke(event, modifiers);
     if !stroke.pressed {
+        app.key_released(&stroke);
         return Ok(Flow::Continue);
     }
     let key = event.key_without_modifiers();
@@ -221,8 +238,12 @@ impl ApplicationHandler<UserEvent> for App {
                 match key(&mut running.app, &event, running.modifiers) {
                     Ok(Flow::Continue) => running.window.request_redraw(),
                     Ok(Flow::Quit) => self.shut_down(event_loop),
-                    Err(err) => {
+                    Err(OpenFailed::Terminal(err)) => {
                         eprintln!("omotty: open a terminal: {err:#}");
+                        running.window.request_redraw();
+                    }
+                    Err(OpenFailed::Page(err)) => {
+                        eprintln!("omotty: open a page: {err:#}");
                         running.window.request_redraw();
                     }
                 }
@@ -267,5 +288,15 @@ impl Running {
             self.window.set_title(&title);
             self.title = title;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_home_is_an_address() {
+        assert_eq!(default_home().as_str(), DEFAULT_HOME);
     }
 }

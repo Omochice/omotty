@@ -4,6 +4,7 @@ use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 use omotty_core::app::strip_app::{Pane, StripApp};
 use omotty_core::domain::strip::GAP;
 
+use crate::no_pages::NoPages;
 use crate::ui::dashboard;
 use crate::ui::terminal::TerminalSpawner;
 
@@ -19,7 +20,7 @@ pub struct StripView {
 
 impl StripView {
     /// Lays the columns of `app` out across `ui`'s whole area and paints every one in view.
-    pub fn paint(&mut self, app: &mut StripApp<TerminalSpawner>, ui: &egui::Ui) {
+    pub fn paint(&mut self, app: &mut StripApp<TerminalSpawner, NoPages>, ui: &egui::Ui) {
         app.list_columns_on_the_dashboard();
         let area = ui.max_rect();
         let painter = ui.painter().with_clip_rect(area);
@@ -51,6 +52,7 @@ impl StripView {
                 Pane::Terminal { view, .. } => {
                     view.paint(&painter, inner, pixels_per_point, is_focused);
                 }
+                Pane::Page { view, .. } => match **view {},
                 Pane::Dashboard => dashboard::paint(state, &painter, inner),
             }
         }

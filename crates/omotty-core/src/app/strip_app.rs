@@ -9,6 +9,7 @@ use crate::domain::strip::Strip;
 use crate::domain::strip_keys::{Chord, StripAction, strip_action};
 use crate::domain::working_dir::Locality;
 use crate::port::event::AppEvent;
+use crate::port::pages::{Page, Pages, Url};
 use crate::port::terminals::{Start, Terminal, Terminals};
 
 /// Whether the app goes on after something happened to the strip.
@@ -20,8 +21,17 @@ pub enum Flow {
     Quit,
 }
 
+/// Why a key press that asked for a new column opened none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenFailed<TE, PE> {
+    /// A terminal could not be opened.
+    Terminal(TE),
+    /// A page could not be opened.
+    Page(PE),
+}
+
 /// What one column shows.
-pub enum Pane<V> {
+pub enum Pane<V, W> {
     /// A terminal.
     Terminal {
         /// Names the column in the events of the terminal's session.
@@ -30,15 +40,26 @@ pub enum Pane<V> {
         // Boxed because a terminal outweighs the dashboard marker many times over, and columns move on every insert and swap.
         view: Box<V>,
     },
+    /// A web page.
+    Page {
+        /// Names the column in the events of the page.
+        id: PaneId,
+        /// The page itself.
+        // Boxed for the same reason as a terminal.
+        view: Box<W>,
+    },
     /// The dashboard, whose state is kept in `StripApp` so that the column only says where it sits.
     Dashboard,
 }
 
-impl<V: Terminal> Pane<V> {
+impl<V: Terminal, W: Page> Pane<V, W> {
     fn facts(&self) -> Facts {
         match self {
             Self::Terminal { view, .. } => Facts::Terminal {
                 session: view.session(),
+            },
+            Self::Page { view, .. } => Facts::Page {
+                title: view.title(),
             },
             Self::Dashboard => Facts::Dashboard,
         }
@@ -47,37 +68,48 @@ impl<V: Terminal> Pane<V> {
     fn terminal_id(&self) -> Option<PaneId> {
         match self {
             Self::Terminal { id, .. } => Some(*id),
+            Self::Page { .. } | Self::Dashboard => None,
+        }
+    }
+
+    fn id(&self) -> Option<PaneId> {
+        match self {
+            Self::Terminal { id, .. } | Self::Page { id, .. } => Some(*id),
             Self::Dashboard => None,
         }
     }
 }
 
-/// The workspace of one window, with the terminals it opens and the dashboard listing them.
-pub struct StripApp<T: Terminals> {
-    workspace: Workspace<Pane<T::Terminal>>,
+/// The workspace of one window, with the terminals and pages it opens and the dashboard listing the terminals.
+pub struct StripApp<T: Terminals, P: Pages> {
+    workspace: Workspace<Pane<T::Terminal, P::Page>>,
+    // Declared right after the workspace because fields drop in declaration order, and the pages in the columns must go before the engine that drew them.
+    pages: P,
+    home: Url,
     dashboard: Dashboard,
     terminals: T,
     ids: PaneIds,
     here: Locality,
 }
 
-/// Ends the session of `pane` when it is a terminal.
-fn destroy<T: Terminals>(terminals: &mut T, pane: &Pane<T::Terminal>) {
-    if let Pane::Terminal { view, .. } = pane {
-        terminals.destroy(view);
-    }
-}
-
-impl<T: Terminals> StripApp<T> {
+impl<T: Terminals, P: Pages> StripApp<T, P> {
     /// Opens a strip holding the dashboard and, right of it, a column for each of the `parked` sessions, or one new terminal when there are none.
     ///
-    /// Reported directories are shortened against `here`.
+    /// `home` is the page Alt+B opens; reported directories are shortened against `here`.
     ///
     /// # Errors
     /// Fails when a terminal cannot be opened.
-    pub fn with_terminals(terminals: T, here: Locality, parked: &[u128]) -> Result<Self, T::Error> {
+    pub fn start(
+        terminals: T,
+        pages: P,
+        home: Url,
+        here: Locality,
+        parked: &[u128],
+    ) -> Result<Self, T::Error> {
         let mut app = Self {
             workspace: Workspace::new(Pane::Dashboard),
+            pages,
+            home,
             dashboard: Dashboard::default(),
             terminals,
             ids: PaneIds::default(),
@@ -94,17 +126,25 @@ impl<T: Terminals> StripApp<T> {
 
     /// Hands a key press to the strip when `chord` is a strip chord, and to the focused pane otherwise.
     ///
-    /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives the input of `stroke`.
+    /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives the input of `stroke`, a page the whole stroke.
     ///
     /// # Errors
-    /// Fails when the press asks for a terminal that cannot be opened, leaving the strip as it was.
-    pub fn key(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> Result<Flow, T::Error> {
+    /// Fails when the press asks for a column that cannot be opened, leaving the strip as it was.
+    pub fn key(
+        &mut self,
+        chord: Option<Chord<'_>>,
+        stroke: &KeyStroke,
+    ) -> Result<Flow, OpenFailed<T::Error, P::Error>> {
         if let Some(action) = chord.and_then(strip_action) {
             return self.apply(action);
         }
         let picked = match self.workspace.strip().focused() {
             Some(Pane::Terminal { view, .. }) => {
                 view.key(&stroke.input);
+                None
+            }
+            Some(Pane::Page { view, .. }) => {
+                view.key(stroke);
                 None
             }
             Some(Pane::Dashboard) => chord.and_then(|chord| self.dashboard.key(chord)),
@@ -115,6 +155,29 @@ impl<T: Terminals> StripApp<T> {
                 .focus_where(|pane| pane.terminal_id() == Some(picked));
         }
         Ok(Flow::Continue)
+    }
+
+    /// Hands a key release to the focused pane when it is a page, which a script in it may listen for; no other pane wants releases.
+    pub fn key_released(&mut self, stroke: &KeyStroke) {
+        if let Some(Pane::Page { view, .. }) = self.workspace.strip().focused() {
+            view.key(stroke);
+        }
+    }
+
+    /// Focuses the column named `pane`, staying put when no column has that name.
+    pub fn focus_pane(&mut self, pane: PaneId) {
+        self.workspace.focus_where(|item| item.id() == Some(pane));
+    }
+
+    /// Opens `url` in a new page column right of the focused one.
+    ///
+    /// # Errors
+    /// Fails when the page cannot be opened, leaving the strip as it was.
+    pub fn open_page(&mut self, url: Url) -> Result<(), P::Error> {
+        let id = self.ids.allocate();
+        let view = Box::new(self.pages.open(id, url)?);
+        self.workspace.strip_mut().open(Pane::Page { id, view });
+        Ok(())
     }
 
     /// Keeps up with what `event` reports.
@@ -161,37 +224,62 @@ impl<T: Terminals> StripApp<T> {
     }
 
     /// The panes in their columns.
-    pub fn strip(&self) -> &Strip<Pane<T::Terminal>> {
+    pub fn strip(&self) -> &Strip<Pane<T::Terminal, P::Page>> {
         self.workspace.strip()
     }
 
     /// The panes from left to right for painting, with the dashboard state the dashboard column shows.
-    pub fn panes_mut(&mut self) -> (impl Iterator<Item = &mut Pane<T::Terminal>>, &Dashboard) {
+    pub fn panes_mut(
+        &mut self,
+    ) -> (
+        impl Iterator<Item = &mut Pane<T::Terminal, P::Page>>,
+        &Dashboard,
+    ) {
         (self.workspace.strip_mut().items_mut(), &self.dashboard)
     }
 
+    /// The engine behind the pages, for what the binary has to ask of it between events.
+    pub fn pages(&self) -> &P {
+        &self.pages
+    }
+
+    /// The engine behind the pages, for what the binary has to tell it between events.
+    pub fn pages_mut(&mut self) -> &mut P {
+        &mut self.pages
+    }
+
     /// Leaves the sessions of open columns in the daemon, handing back the terminals to wait on the closed ones.
+    ///
+    /// The pages close with their columns, before the engine behind them goes.
     pub fn into_terminals(self) -> T {
+        let Self {
+            workspace,
+            pages,
+            terminals,
+            ..
+        } = self;
         // Open sessions are not destroyed, so that quitting the app keeps them for a later attach, as closing a felis window does.
-        self.terminals
+        drop(workspace);
+        drop(pages);
+        terminals
     }
 
     /// Closes the column of the terminal named `pane`, whose session has ended.
     ///
     /// A pane no longer in the strip, such as one already closed by the user, is ignored.
     fn session_closed(&mut self, pane: PaneId) -> Flow {
-        let Some((index, item)) = self
+        let Some(index) = self
             .workspace
             .strip()
             .items()
-            .enumerate()
-            .find(|(_, item)| item.terminal_id() == Some(pane))
+            .position(|item| item.terminal_id() == Some(pane))
         else {
             return Flow::Continue;
         };
-        // The daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
-        destroy(&mut self.terminals, item);
-        self.workspace.strip_mut().close(index);
+        if let Some(closed) = self.workspace.strip_mut().close(index) {
+            // The daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
+            self.release(closed);
+        }
         self.flow()
     }
 
@@ -204,14 +292,19 @@ impl<T: Terminals> StripApp<T> {
         }
     }
 
-    fn apply(&mut self, action: StripAction) -> Result<Flow, T::Error> {
+    fn apply(&mut self, action: StripAction) -> Result<Flow, OpenFailed<T::Error, P::Error>> {
         match action {
             StripAction::FocusLeft => self.workspace.strip_mut().focus_left(),
             StripAction::FocusRight => self.workspace.strip_mut().focus_right(),
             StripAction::MoveLeft => self.workspace.strip_mut().move_left(),
             StripAction::MoveRight => self.workspace.strip_mut().move_right(),
             StripAction::CycleWidth => self.workspace.strip_mut().cycle_width(),
-            StripAction::Open => self.open_terminal(Start::Create)?,
+            StripAction::Open => self
+                .open_terminal(Start::Create)
+                .map_err(OpenFailed::Terminal)?,
+            StripAction::OpenPage => self
+                .open_page(self.home.clone())
+                .map_err(OpenFailed::Page)?,
             StripAction::Close => return Ok(self.close_focused()),
         }
         Ok(Flow::Continue)
@@ -229,11 +322,20 @@ impl<T: Terminals> StripApp<T> {
             CloseRequest::Quit => Flow::Quit,
             CloseRequest::Keep => Flow::Continue,
             CloseRequest::Close => {
-                if let Some(pane) = self.workspace.strip_mut().close_focused() {
-                    destroy(&mut self.terminals, &pane);
+                if let Some(closed) = self.workspace.strip_mut().close_focused() {
+                    self.release(closed);
                 }
                 self.flow()
             }
+        }
+    }
+
+    /// Hands the content of a closed column back to the adapter that opened it.
+    fn release(&mut self, closed: Pane<T::Terminal, P::Page>) {
+        match closed {
+            Pane::Terminal { view, .. } => self.terminals.destroy(&view),
+            Pane::Page { view, .. } => self.pages.close(*view),
+            Pane::Dashboard => {}
         }
     }
 }
@@ -244,6 +346,8 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState};
+    use crate::app::workspace::APP_TITLE;
     use crate::domain::key_stroke::KeyCode;
     use crate::domain::pty_keys::{Key, KeyInput};
     use crate::domain::strip_keys::Modifiers;
@@ -310,11 +414,29 @@ mod tests {
         }
     }
 
-    fn app_with(parked: &[u128]) -> (StripApp<FakeTerminals>, Rc<RefCell<Log>>) {
-        let log = Rc::new(RefCell::new(Log::default()));
-        let app = StripApp::with_terminals(FakeTerminals(Rc::clone(&log)), here(), parked)
-            .unwrap_or_else(|_| panic!("the fake opens every terminal"));
+    type App = StripApp<FakeTerminals, FakePages>;
+
+    fn home() -> Url {
+        Url::parse("https://example.test/").unwrap()
+    }
+
+    fn app_with(parked: &[u128]) -> (App, Rc<RefCell<Log>>) {
+        let (app, log, _) = app_with_pages(parked);
         (app, log)
+    }
+
+    fn app_with_pages(parked: &[u128]) -> (App, Rc<RefCell<Log>>, Rc<RefCell<PageLog>>) {
+        let log = Rc::new(RefCell::new(Log::default()));
+        let pages = Rc::new(RefCell::new(PageLog::default()));
+        let app = StripApp::start(
+            FakeTerminals(Rc::clone(&log)),
+            FakePages(Rc::clone(&pages)),
+            home(),
+            here(),
+            parked,
+        )
+        .unwrap_or_else(|_| panic!("the fake opens every terminal"));
+        (app, log, pages)
     }
 
     fn chord(modifiers: Modifiers, key: &str) -> Chord<'_> {
@@ -356,7 +478,7 @@ mod tests {
     }
 
     /// Presses `key` with `modifiers`, as a key that both names a chord and types its text.
-    fn press(app: &mut StripApp<FakeTerminals>, modifiers: Modifiers, key: &str) -> Flow {
+    fn press(app: &mut App, modifiers: Modifiers, key: &str) -> Flow {
         let input = KeyInput {
             modifiers,
             ..typed(key)
@@ -365,13 +487,13 @@ mod tests {
             .unwrap_or_else(|_| panic!("no terminal is opened by {key}"))
     }
 
-    fn focus_dashboard(app: &mut StripApp<FakeTerminals>) {
+    fn focus_dashboard(app: &mut App) {
         while app.strip().focused_index() > 0 {
             press(app, ALT, "h");
         }
     }
 
-    fn unavailable(app: &mut StripApp<FakeTerminals>) -> Option<String> {
+    fn unavailable(app: &mut App) -> Option<String> {
         app.panes_mut().1.unavailable().map(str::to_owned)
     }
 
@@ -497,7 +619,7 @@ mod tests {
         };
         assert_eq!(
             app.key(Some(chord(ALT, "c")), &stroke(input)).err(),
-            Some(Refused)
+            Some(OpenFailed::Terminal(Refused))
         );
         assert_eq!(app.strip().len(), 2);
         assert_eq!(press(&mut app, ALT, "c"), Flow::Continue);
@@ -510,7 +632,8 @@ mod tests {
             refuse_next_open: true,
             ..Log::default()
         }));
-        let started = StripApp::with_terminals(FakeTerminals(log), here(), &[]);
+        let pages = Rc::new(RefCell::new(PageLog::default()));
+        let started = StripApp::start(FakeTerminals(log), FakePages(pages), home(), here(), &[]);
         assert!(matches!(started, Err(Refused)));
     }
 
@@ -546,5 +669,139 @@ mod tests {
             cwd: Some("file://box/tmp".to_owned()),
         }));
         assert_eq!(app.title(), "/tmp");
+    }
+
+    fn open_page(app: &mut App) {
+        assert_eq!(press(app, ALT, "b"), Flow::Continue);
+    }
+
+    fn page_states(pages: &RefCell<PageLog>) -> Vec<Rc<PageState>> {
+        pages.borrow().states.clone()
+    }
+
+    #[test]
+    fn alt_b_opens_the_home_page_beside_the_focused_column() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        assert_eq!(app.strip().len(), 3);
+        assert_eq!(app.strip().focused_index(), 2);
+        assert!(matches!(app.strip().focused(), Some(Pane::Page { .. })));
+        let opened: Vec<Url> = pages
+            .borrow()
+            .opened
+            .iter()
+            .map(|(_, url)| url.clone())
+            .collect();
+        assert_eq!(opened, vec![home()]);
+    }
+
+    #[test]
+    fn cmd_w_on_a_page_hands_it_back_to_be_closed() {
+        let (mut app, log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let (pane, _) = pages.borrow().opened[0].clone();
+        assert_eq!(press(&mut app, CMD, "w"), Flow::Continue);
+        assert_eq!(pages.borrow().closed, vec![pane]);
+        assert_eq!(pages.borrow().dropped, vec!["page"]);
+        assert!(log.borrow().destroyed.is_empty());
+        assert_eq!(app.strip().len(), 2);
+    }
+
+    #[test]
+    fn a_page_that_fails_to_open_is_reported_and_the_strip_stays_as_it_was() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        pages.borrow_mut().refuse_next_open = true;
+        let input = KeyInput {
+            modifiers: ALT,
+            ..typed("b")
+        };
+        assert_eq!(
+            app.key(Some(chord(ALT, "b")), &stroke(input)).err(),
+            Some(OpenFailed::Page(NoPage))
+        );
+        assert_eq!(app.strip().len(), 2);
+        assert_eq!(app.strip().focused_index(), 1);
+    }
+
+    #[test]
+    fn focusing_a_pane_by_its_id_focuses_its_column() {
+        let (mut app, log, pages) = app_with_pages(&[1, 2]);
+        open_page(&mut app);
+        let (page, _) = pages.borrow().opened[0].clone();
+        let (first_terminal, _) = log.borrow().opened[0];
+        app.focus_pane(first_terminal);
+        assert_eq!(app.strip().focused_index(), 1);
+        app.focus_pane(page);
+        assert_eq!(app.strip().focused_index(), 3);
+        let unknown = {
+            let mut ids = PaneIds::default();
+            let mut id = ids.allocate();
+            for _ in 0..3 {
+                id = ids.allocate();
+            }
+            id
+        };
+        app.focus_pane(unknown);
+        assert_eq!(app.strip().focused_index(), 3);
+    }
+
+    #[test]
+    fn a_page_is_titled_by_its_own_title() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        assert_eq!(app.title(), APP_TITLE);
+        *page_states(&pages)[0].title.borrow_mut() = Some("Servo".to_owned());
+        assert_eq!(app.title(), "Servo");
+    }
+
+    #[test]
+    fn the_dashboard_lists_terminals_and_leaves_pages_out() {
+        let (mut app, log, _pages) = app_with_pages(&[1]);
+        open_page(&mut app);
+        app.list_columns_on_the_dashboard();
+        let (terminal, _) = log.borrow().opened[0];
+        let keys: Vec<PaneId> = app.panes_mut().1.rows().iter().map(|row| row.key).collect();
+        assert_eq!(keys, vec![terminal]);
+    }
+
+    #[test]
+    fn a_key_on_a_focused_page_reaches_the_page_with_its_release() {
+        let (mut app, log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let pressed = stroke(typed("x"));
+        let released = KeyStroke {
+            pressed: false,
+            ..pressed.clone()
+        };
+        app.key(Some(chord(Modifiers::default(), "x")), &pressed)
+            .unwrap();
+        app.key_released(&released);
+        assert_eq!(
+            pages.borrow().calls,
+            vec![Call::Key(pressed), Call::Key(released)]
+        );
+        assert!(log.borrow().keys.is_empty());
+    }
+
+    #[test]
+    fn a_release_on_a_focused_terminal_goes_nowhere() {
+        let (mut app, log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        press(&mut app, ALT, "h");
+        app.key_released(&KeyStroke {
+            pressed: false,
+            ..stroke(typed("x"))
+        });
+        assert!(pages.borrow().calls.is_empty());
+        assert!(log.borrow().keys.is_empty());
+    }
+
+    #[test]
+    fn handing_back_the_terminals_drops_the_pages_before_their_engine() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        open_page(&mut app);
+        drop(app.into_terminals());
+        assert_eq!(pages.borrow().dropped, vec!["page", "page", "pages"]);
     }
 }
