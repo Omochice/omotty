@@ -31,3 +31,60 @@ fn pty_key(key: &WinitKey) -> Key {
         _ => Key::Other,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use omotty_core::domain::strip_keys::Modifiers;
+
+    use super::*;
+
+    #[test]
+    fn named_keys_become_the_keys_the_pty_encoding_knows() {
+        let cases = [
+            (NamedKey::Enter, Key::Enter),
+            (NamedKey::Backspace, Key::Backspace),
+            (NamedKey::Tab, Key::Tab),
+            (NamedKey::Escape, Key::Escape),
+            (NamedKey::ArrowUp, Key::ArrowUp),
+            (NamedKey::ArrowDown, Key::ArrowDown),
+            (NamedKey::ArrowRight, Key::ArrowRight),
+            (NamedKey::ArrowLeft, Key::ArrowLeft),
+            (NamedKey::Space, Key::Space),
+        ];
+        for (named, expected) in cases {
+            let input = key_input(&WinitKey::Named(named), None, ModifiersState::empty());
+            assert_eq!(input.key, expected, "{named:?}");
+        }
+    }
+
+    #[test]
+    fn a_named_key_the_encoding_does_not_know_is_other() {
+        let input = key_input(
+            &WinitKey::Named(NamedKey::F1),
+            None,
+            ModifiersState::empty(),
+        );
+        assert_eq!(input.key, Key::Other);
+    }
+
+    #[test]
+    fn a_character_keeps_its_text_and_modifiers() {
+        let input = key_input(
+            &WinitKey::Character("c".into()),
+            Some("c"),
+            ModifiersState::CONTROL | ModifiersState::SUPER,
+        );
+        assert_eq!(
+            input,
+            KeyInput {
+                key: Key::Character("c".to_owned()),
+                text: Some("c".to_owned()),
+                modifiers: Modifiers {
+                    control: true,
+                    platform: true,
+                    ..Modifiers::default()
+                },
+            }
+        );
+    }
+}

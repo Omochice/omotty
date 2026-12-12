@@ -72,3 +72,139 @@ pub fn key_bytes(input: &KeyInput, application_cursor: bool) -> Option<Vec<u8>> 
         _ => input.text.as_ref().map(|text| text.as_bytes().to_vec()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONTROL: Modifiers = Modifiers {
+        control: true,
+        alt: false,
+        shift: false,
+        platform: false,
+        function: false,
+    };
+
+    const PLATFORM: Modifiers = Modifiers {
+        control: false,
+        alt: false,
+        shift: false,
+        platform: true,
+        function: false,
+    };
+
+    fn press(key: Key, text: Option<&str>, modifiers: Modifiers) -> KeyInput {
+        KeyInput {
+            key,
+            text: text.map(str::to_owned),
+            modifiers,
+        }
+    }
+
+    fn plain(key: Key) -> KeyInput {
+        press(key, None, Modifiers::default())
+    }
+
+    fn typed(text: &str) -> KeyInput {
+        press(
+            Key::Character(text.to_owned()),
+            Some(text),
+            Modifiers::default(),
+        )
+    }
+
+    #[test]
+    fn editing_keys_send_their_control_characters() {
+        assert_eq!(key_bytes(&plain(Key::Enter), false), Some(b"\r".to_vec()));
+        assert_eq!(key_bytes(&plain(Key::Backspace), false), Some(vec![0x7f]));
+        assert_eq!(key_bytes(&plain(Key::Tab), false), Some(b"\t".to_vec()));
+        assert_eq!(key_bytes(&plain(Key::Escape), false), Some(vec![0x1b]));
+        assert_eq!(key_bytes(&plain(Key::Space), false), Some(b" ".to_vec()));
+    }
+
+    #[test]
+    fn arrows_send_csi_sequences_in_normal_cursor_mode() {
+        assert_eq!(
+            key_bytes(&plain(Key::ArrowUp), false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&plain(Key::ArrowDown), false),
+            Some(b"\x1b[B".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&plain(Key::ArrowRight), false),
+            Some(b"\x1b[C".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&plain(Key::ArrowLeft), false),
+            Some(b"\x1b[D".to_vec())
+        );
+    }
+
+    #[test]
+    fn arrows_send_ss3_sequences_in_application_cursor_mode() {
+        assert_eq!(
+            key_bytes(&plain(Key::ArrowUp), true),
+            Some(b"\x1bOA".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&plain(Key::ArrowLeft), true),
+            Some(b"\x1bOD".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_character_sends_the_text_it_produces() {
+        assert_eq!(key_bytes(&typed("a"), false), Some(b"a".to_vec()));
+        assert_eq!(
+            key_bytes(&typed("ち"), false),
+            Some("ち".as_bytes().to_vec())
+        );
+    }
+
+    #[test]
+    fn control_with_a_letter_sends_its_control_code_whatever_the_case() {
+        let ctrl_c = press(Key::Character("c".to_owned()), Some("c"), CONTROL);
+        let ctrl_shift_c = press(Key::Character("C".to_owned()), Some("C"), CONTROL);
+        assert_eq!(key_bytes(&ctrl_c, false), Some(vec![0x03]));
+        assert_eq!(key_bytes(&ctrl_shift_c, false), Some(vec![0x03]));
+    }
+
+    #[test]
+    fn control_with_anything_but_a_single_letter_sends_nothing_rather_than_its_text() {
+        let ctrl_digit = press(Key::Character("1".to_owned()), Some("1"), CONTROL);
+        let ctrl_two_chars = press(Key::Character("ab".to_owned()), Some("ab"), CONTROL);
+        assert_eq!(key_bytes(&ctrl_digit, false), None);
+        assert_eq!(key_bytes(&ctrl_two_chars, false), None);
+    }
+
+    #[test]
+    fn control_leaves_the_editing_keys_alone() {
+        assert_eq!(
+            key_bytes(&press(Key::Enter, None, CONTROL), false),
+            Some(b"\r".to_vec())
+        );
+    }
+
+    #[test]
+    fn any_other_key_sends_its_text_or_nothing() {
+        assert_eq!(
+            key_bytes(&press(Key::Other, Some("é"), Modifiers::default()), false),
+            Some("é".as_bytes().to_vec())
+        );
+        assert_eq!(key_bytes(&plain(Key::Other), false), None);
+    }
+
+    #[test]
+    fn nothing_pressed_with_the_platform_modifier_reaches_the_pty() {
+        assert_eq!(key_bytes(&press(Key::Enter, None, PLATFORM), false), None);
+        assert_eq!(
+            key_bytes(
+                &press(Key::Character("v".to_owned()), Some("v"), PLATFORM),
+                false
+            ),
+            None
+        );
+    }
+}
