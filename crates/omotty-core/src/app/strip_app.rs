@@ -438,6 +438,19 @@ mod tests {
     }
 
     #[test]
+    fn the_last_terminal_closing_its_session_leaves_the_dashboard_and_the_app_running() {
+        let (mut app, log) = app_with(&[]);
+        let (pane, _) = log.borrow().opened[0];
+        let flow = app.handle(AppEvent::Terminal {
+            pane,
+            event: SessionEvent::Closed("the shell exited".to_owned()),
+        });
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(app.strip().len(), 1);
+        assert!(matches!(app.strip().focused(), Some(Pane::Dashboard)));
+    }
+
+    #[test]
     fn a_terminal_whose_session_never_answered_is_still_handed_over_to_be_destroyed() {
         let (mut app, log) = app_with(&[]);
         let (pane, _) = log.borrow().opened[0];
