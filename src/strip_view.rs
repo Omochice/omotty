@@ -1,6 +1,7 @@
 //! Terminals and the dashboard in columns side by side that scroll horizontally to keep the focused one in view.
 
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
+use omotty_core::app::dashboard::{Dashboard, Row};
 use omotty_core::app::workspace::{CloseRequest, Facts, Workspace};
 use omotty_core::domain::pane_id::{PaneId, PaneIds};
 use omotty_core::domain::program_status::StatusEvent;
@@ -14,7 +15,7 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 
 use crate::chord::chord;
 use crate::daemon::Daemon;
-use crate::dashboard::{DashboardPane, Row};
+use crate::dashboard;
 use crate::key_input::key_input;
 use crate::locality;
 use crate::terminal::{TerminalPane, TerminalSpawner};
@@ -73,7 +74,7 @@ impl Pane {
 /// The workspace of one window, with the terminals it spawns and the dashboard listing them.
 pub struct StripView {
     workspace: Workspace<Pane>,
-    dashboard: DashboardPane,
+    dashboard: Dashboard,
     spawner: TerminalSpawner,
     ids: PaneIds,
     here: Locality,
@@ -95,7 +96,7 @@ impl StripView {
     pub fn with_terminals(spawner: TerminalSpawner, parked: &[u128]) -> anyhow::Result<Self> {
         let mut view = Self {
             workspace: Workspace::new(Pane::Dashboard),
-            dashboard: DashboardPane::default(),
+            dashboard: Dashboard::default(),
             spawner,
             ids: PaneIds::default(),
             here: locality::current(),
@@ -212,7 +213,7 @@ impl StripView {
                 Pane::Terminal { view, .. } => {
                     view.paint(&painter, inner, pixels_per_point, is_focused);
                 }
-                Pane::Dashboard => self.dashboard.paint(&painter, inner),
+                Pane::Dashboard => dashboard::paint(&self.dashboard, &painter, inner),
             }
         }
     }
