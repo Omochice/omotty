@@ -9,9 +9,9 @@ use felis_transport::{Delivery, Incoming};
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::parked_sessions::{ListedSession, SESSION_TAG, sessions_to_reattach};
 use omotty_core::port::event::{AppEvent, SessionEvent};
+use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::Start;
 use tokio::sync::mpsc;
-use winit::event_loop::EventLoopProxy;
 
 /// One felis session attached over its own daemon connection.
 ///
@@ -30,7 +30,7 @@ impl Session {
     /// `events` is woken whenever the screen changes or the connection closes, with each event naming `pane`.
     pub fn spawn(
         runtime: &tokio::runtime::Handle,
-        events: EventLoopProxy<AppEvent>,
+        events: Arc<dyn EventSink>,
         pane: PaneId,
         start: Start,
         rows: u16,
@@ -49,7 +49,7 @@ impl Session {
                 task_mirror,
                 &task_id,
                 input_rx,
-                &events,
+                &*events,
                 pane,
                 start,
                 RequestedDims {
@@ -64,7 +64,7 @@ impl Session {
                 Ok(()) => "daemon closed the connection".to_owned(),
                 Err(err) => format!("{err:#}"),
             };
-            let _ = events.send_event(AppEvent::Terminal {
+            let _ = events.send(AppEvent::Terminal {
                 pane,
                 event: SessionEvent::Closed(reason),
             });
@@ -176,7 +176,7 @@ async fn run(
     mirror: Mirror,
     id: &OnceLock<u128>,
     mut input: mpsc::UnboundedReceiver<InputMsg>,
-    events: &EventLoopProxy<AppEvent>,
+    events: &dyn EventSink,
     pane: PaneId,
     start: Start,
     dims: RequestedDims,
@@ -243,7 +243,7 @@ async fn run(
                 _ => continue,
             }
             if events
-                .send_event(AppEvent::Terminal {
+                .send(AppEvent::Terminal {
                     pane,
                     event: SessionEvent::Updated,
                 })

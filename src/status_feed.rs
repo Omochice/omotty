@@ -1,5 +1,7 @@
 //! The program status of every session on the local daemon, delivered to the event loop.
 
+use std::sync::Arc;
+
 use anyhow::Context as _;
 use felis_client_core::local_socket::resolve_local_socket;
 use felis_client_core::{Offer, connect_or_spawn_daemon};
@@ -9,22 +11,22 @@ use felis_protocol::messages::{
 use felis_transport::{Delivery, Incoming};
 use omotty_core::domain::program_status::{Record, StatusEvent};
 use omotty_core::port::event::AppEvent;
-use winit::event_loop::EventLoopProxy;
+use omotty_core::port::event_sink::EventSink;
 
 /// Follows the program status of every session on the local daemon, on `runtime`.
 ///
 /// `events` receives each change as [`AppEvent::Status`], and an [`StatusEvent::Unavailable`] last when the feed ends.
-pub fn watch(runtime: &tokio::runtime::Handle, events: EventLoopProxy<AppEvent>) {
+pub fn watch(runtime: &tokio::runtime::Handle, events: Arc<dyn EventSink>) {
     runtime.spawn(async move {
-        let reason = match run(&events).await {
+        let reason = match run(&*events).await {
             Ok(()) => "the daemon ended the status feed".to_owned(),
             Err(err) => format!("{err:#}"),
         };
-        let _ = events.send_event(AppEvent::Status(StatusEvent::Unavailable(reason)));
+        let _ = events.send(AppEvent::Status(StatusEvent::Unavailable(reason)));
     });
 }
 
-async fn run(events: &EventLoopProxy<AppEvent>) -> anyhow::Result<()> {
+async fn run(events: &dyn EventSink) -> anyhow::Result<()> {
     let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
     let mut conn = connect_or_spawn_daemon(&socket, Offer::observer())
         .await
@@ -55,7 +57,7 @@ async fn run(events: &EventLoopProxy<AppEvent>) -> anyhow::Result<()> {
                 session: session_id,
                 records: records.into_iter().map(record).collect(),
             };
-            if events.send_event(AppEvent::Status(changed)).is_err() {
+            if events.send(AppEvent::Status(changed)).is_err() {
                 return Ok(());
             }
         }

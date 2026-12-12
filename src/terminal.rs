@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use anyhow::Context as _;
 use egui::{
@@ -13,10 +14,9 @@ use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
 use omotty_core::domain::pane_id::PaneId;
-use omotty_core::port::event::AppEvent;
+use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::Start;
 use winit::event::KeyEvent;
-use winit::event_loop::EventLoopProxy;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::image_textures::{ImageTextures, source_uv};
@@ -46,7 +46,7 @@ pub struct TerminalSpawner {
     /// The runtime the felis connections run on.
     pub runtime: tokio::runtime::Handle,
     /// Where session events are delivered.
-    pub events: EventLoopProxy<AppEvent>,
+    pub events: Arc<dyn EventSink>,
     /// The window's scale factor, which the font size is multiplied by.
     pub scale_factor: f32,
     /// The largest texture side the GPU accepts, in pixels.

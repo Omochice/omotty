@@ -4,6 +4,7 @@ mod chord;
 mod cwd_feed;
 mod dashboard;
 mod egui_fonts;
+mod event_loop_sink;
 mod gpu;
 mod image_textures;
 mod locality;
@@ -19,13 +20,15 @@ use std::time::Duration;
 use anyhow::Context as _;
 use omotty_core::app::workspace::APP_TITLE;
 use omotty_core::port::event::{AppEvent, SessionEvent};
+use omotty_core::port::event_sink::EventSink;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
 
+use crate::event_loop_sink::EventLoopSink;
 use crate::gpu::Gpu;
 use crate::strip_view::{Flow, StripView};
 use crate::terminal::TerminalSpawner;
@@ -39,7 +42,7 @@ fn main() -> anyhow::Result<()> {
         .build()
         .context("create the event loop")?;
     let mut app = App {
-        proxy: event_loop.create_proxy(),
+        events: Arc::new(EventLoopSink(event_loop.create_proxy())),
         runtime,
         running: None,
         failure: None,
@@ -52,7 +55,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 struct App {
-    proxy: EventLoopProxy<AppEvent>,
+    events: Arc<dyn EventSink>,
     runtime: tokio::runtime::Runtime,
     running: Option<Running>,
     failure: Option<anyhow::Error>,
@@ -91,15 +94,15 @@ impl App {
             TerminalSpawner {
                 egui: egui.clone(),
                 runtime: self.runtime.handle().clone(),
-                events: self.proxy.clone(),
+                events: self.events.clone(),
                 scale_factor: window.scale_factor() as f32,
                 max_texture_side: gpu.max_texture_side(),
                 look,
             },
             &self.parked_sessions(),
         )?;
-        status_feed::watch(self.runtime.handle(), self.proxy.clone());
-        cwd_feed::watch(self.runtime.handle(), self.proxy.clone());
+        status_feed::watch(self.runtime.handle(), self.events.clone());
+        cwd_feed::watch(self.runtime.handle(), self.events.clone());
         window.request_redraw();
         Ok(Running {
             window,
