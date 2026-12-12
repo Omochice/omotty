@@ -67,16 +67,6 @@ pub struct Layout {
     pub content_width: f32,
 }
 
-/// What is left of a strip after a column is closed.
-#[must_use]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Closed {
-    /// At least one column is left.
-    Remaining,
-    /// No column is left, so there is nothing to show.
-    Empty,
-}
-
 /// A row of columns that scrolls horizontally, with one column focused.
 #[derive(Debug, Clone)]
 pub struct Strip<T> {
@@ -168,27 +158,21 @@ impl<T> Strip<T> {
         }
     }
 
-    /// Closes the focused column and focuses the one that takes its place, or else the new last one.
-    pub fn close_focused(&mut self) -> Closed {
+    /// Closes the focused column, handing back its item, and focuses the column that takes its place, or else the new last one.
+    pub fn close_focused(&mut self) -> Option<T> {
         self.close(self.focused)
     }
 
-    /// Closes the column at `index`, keeping focus on the item that had it when another column goes.
+    /// Closes the column at `index`, handing back its item and keeping focus on the item that had it when another column goes.
     ///
     /// An `index` past the last column closes nothing.
-    pub fn close(&mut self, index: usize) -> Closed {
-        if index < self.columns.len() {
-            self.columns.remove(index);
-            if index < self.focused {
-                self.focused -= 1;
-            }
+    pub fn close(&mut self, index: usize) -> Option<T> {
+        let closed = (index < self.columns.len()).then(|| self.columns.remove(index).item);
+        if closed.is_some() && index < self.focused {
+            self.focused -= 1;
         }
         self.focused = self.focused.min(self.columns.len().saturating_sub(1));
-        if self.columns.is_empty() {
-            Closed::Empty
-        } else {
-            Closed::Remaining
-        }
+        closed
     }
 
     /// Swaps the focused column with its left neighbour, keeping it focused.
@@ -358,39 +342,37 @@ mod tests {
     fn closing_the_focused_column_focuses_its_right_neighbour_or_else_the_last() {
         let mut strip = strip_of(&["a", "b", "c"]);
         strip.focus_left();
-        let closed = strip.close_focused();
+        assert_eq!(strip.close_focused(), Some("b"));
         assert_eq!(items_of(&strip), ["a", "c"]);
         assert_eq!(strip.focused(), Some(&"c"));
-        assert_eq!(closed, Closed::Remaining);
-        let closed = strip.close_focused();
+        assert_eq!(strip.close_focused(), Some("c"));
         assert_eq!(items_of(&strip), ["a"]);
         assert_eq!(strip.focused(), Some(&"a"));
-        assert_eq!(closed, Closed::Remaining);
     }
 
     #[test]
-    fn closing_the_last_column_reports_an_empty_strip() {
+    fn closing_the_last_column_leaves_the_strip_empty() {
         let mut strip = Strip::new("a");
-        assert_eq!(strip.close_focused(), Closed::Empty);
+        assert_eq!(strip.close_focused(), Some("a"));
         assert!(strip.is_empty());
         assert_eq!(strip.focused(), None);
-        assert_eq!(strip.close_focused(), Closed::Empty);
+        assert_eq!(strip.close_focused(), None);
     }
 
     #[test]
     fn closing_another_column_keeps_focus_on_the_same_item() {
         let mut strip = strip_of(&["a", "b", "c"]);
-        let closed = strip.close(0);
+        assert_eq!(strip.close(0), Some("a"));
         assert_eq!(items_of(&strip), ["b", "c"]);
         assert_eq!(strip.focused(), Some(&"c"));
-        assert_eq!(closed, Closed::Remaining);
         strip.focus_left();
-        let _ = strip.close(1);
+        assert_eq!(strip.close(1), Some("c"));
         assert_eq!(items_of(&strip), ["b"]);
         assert_eq!(strip.focused(), Some(&"b"));
-        assert_eq!(strip.close(5), Closed::Remaining);
+        assert_eq!(strip.close(5), None);
         assert_eq!(items_of(&strip), ["b"]);
-        assert_eq!(strip.close(0), Closed::Empty);
+        assert_eq!(strip.close(0), Some("b"));
+        assert!(strip.is_empty());
     }
 
     #[test]
