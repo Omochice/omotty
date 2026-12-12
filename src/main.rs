@@ -19,20 +19,24 @@ mod terminal;
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use omotty_core::app::strip_app::{Flow, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
 use omotty_core::port::event::{AppEvent, SessionEvent};
 use omotty_core::port::event_sink::EventSink;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::ModifiersState;
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use winit::window::{Window, WindowAttributes, WindowId};
 
+use crate::chord::chord;
 use crate::daemon::Daemon;
 use crate::event_loop_sink::EventLoopSink;
 use crate::gpu::Gpu;
-use crate::strip_view::{Flow, StripView};
+use crate::key_input::key_input;
+use crate::strip_view::StripView;
 use crate::terminal::TerminalSpawner;
 
 fn main() -> anyhow::Result<()> {
@@ -68,6 +72,7 @@ struct Running {
     gpu: Gpu,
     egui: egui::Context,
     egui_input: egui_winit::State,
+    app: StripApp<TerminalSpawner>,
     strip: StripView,
     modifiers: ModifiersState,
     title: String,
@@ -100,7 +105,7 @@ impl App {
             look,
         };
         let parked = spawner.daemon.parked_sessions();
-        let strip = StripView::with_terminals(spawner, &parked)?;
+        let app = StripApp::with_terminals(spawner, locality::current(), &parked)?;
         status_feed::watch(self.runtime.handle(), self.events.clone());
         cwd_feed::watch(self.runtime.handle(), self.events.clone());
         window.request_redraw();
@@ -109,7 +114,8 @@ impl App {
             gpu,
             egui,
             egui_input,
-            strip,
+            app,
+            strip: StripView::default(),
             modifiers: ModifiersState::default(),
             title: APP_TITLE.to_owned(),
         })
@@ -117,7 +123,8 @@ impl App {
 
     fn shut_down(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(running) = self.running.take() {
-            running.strip.shut_down().wait_for_destroys();
+            let daemon = running.app.into_terminals().daemon;
+            daemon.wait_for_destroys();
         }
         event_loop.exit();
     }
@@ -138,6 +145,25 @@ fn window_attributes() -> WindowAttributes {
             .with_fullsize_content_view(true)
     };
     attributes
+}
+
+/// Hands a key press to `app`; a release changes nothing.
+///
+/// # Errors
+/// Fails when the press asks for a terminal that cannot be opened.
+fn key(
+    app: &mut StripApp<TerminalSpawner>,
+    event: &KeyEvent,
+    modifiers: ModifiersState,
+) -> anyhow::Result<Flow> {
+    if !event.state.is_pressed() {
+        return Ok(Flow::Continue);
+    }
+    let key = event.key_without_modifiers();
+    app.key(
+        chord(&key, modifiers),
+        &key_input(&event.logical_key, event.text.as_deref(), modifiers),
+    )
 }
 
 impl ApplicationHandler<AppEvent> for App {
@@ -163,28 +189,14 @@ impl ApplicationHandler<AppEvent> for App {
         let Some(running) = &mut self.running else {
             return;
         };
-        let flow = match event {
-            AppEvent::Terminal {
-                event: SessionEvent::Updated,
-                ..
-            } => Flow::Continue,
-            AppEvent::Terminal {
-                pane,
-                event: SessionEvent::Closed(reason),
-            } => {
-                eprintln!("omotty: felis session closed: {reason}");
-                running.strip.session_closed(pane)
-            }
-            AppEvent::Status(event) => {
-                running.strip.record_status(event);
-                Flow::Continue
-            }
-            AppEvent::Cwd(change) => {
-                running.strip.record_cwd(change);
-                Flow::Continue
-            }
-        };
-        match flow {
+        if let AppEvent::Terminal {
+            event: SessionEvent::Closed(reason),
+            ..
+        } = &event
+        {
+            eprintln!("omotty: felis session closed: {reason}");
+        }
+        match running.app.handle(event) {
             Flow::Continue => running.window.request_redraw(),
             Flow::Quit => self.shut_down(event_loop),
         }
@@ -206,9 +218,13 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::ScaleFactorChanged { .. } => running.window.request_redraw(),
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } => {
-                match running.strip.key(&event, running.modifiers) {
-                    Flow::Continue => running.window.request_redraw(),
-                    Flow::Quit => self.shut_down(event_loop),
+                match key(&mut running.app, &event, running.modifiers) {
+                    Ok(Flow::Continue) => running.window.request_redraw(),
+                    Ok(Flow::Quit) => self.shut_down(event_loop),
+                    Err(err) => {
+                        eprintln!("omotty: open a terminal: {err:#}");
+                        running.window.request_redraw();
+                    }
                 }
             }
             _ => {}
@@ -220,10 +236,11 @@ impl Running {
     fn redraw(&mut self) {
         let input = self.egui_input.take_egui_input(&self.window);
         let strip = &mut self.strip;
+        let app = &mut self.app;
         let mut output = self.egui.run_ui(input, |ui| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show(ui, |ui| strip.paint(ui));
+                .show(ui, |ui| strip.paint(app, ui));
         });
         self.egui_input
             .handle_platform_output(&self.window, output.platform_output);
@@ -245,7 +262,7 @@ impl Running {
     }
 
     fn follow_focused_title(&mut self) {
-        let title = self.strip.title();
+        let title = self.app.title();
         if title != self.title {
             self.window.set_title(&title);
             self.title = title;
