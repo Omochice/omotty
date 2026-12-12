@@ -2,9 +2,9 @@
 
 use crate::app::dashboard::{Dashboard, Row};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
+use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::program_status::StatusEvent;
-use crate::domain::pty_keys::KeyInput;
 use crate::domain::strip::{Closed, Strip};
 use crate::domain::strip_keys::{Chord, StripAction, strip_action};
 use crate::domain::working_dir::Locality;
@@ -103,17 +103,17 @@ impl<T: Terminals> StripApp<T> {
 
     /// Hands a key press to the strip when `chord` is a strip chord, and to the focused pane otherwise.
     ///
-    /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; `input` is what a terminal receives.
+    /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives the input of `stroke`.
     ///
     /// # Errors
     /// Fails when the press asks for a terminal that cannot be opened, leaving the strip as it was.
-    pub fn key(&mut self, chord: Option<Chord<'_>>, input: &KeyInput) -> Result<Flow, T::Error> {
+    pub fn key(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> Result<Flow, T::Error> {
         if let Some(action) = chord.and_then(strip_action) {
             return self.apply(action);
         }
         let picked = match self.workspace.strip().focused() {
             Some(Pane::Terminal { view, .. }) => {
-                view.key(input);
+                view.key(&stroke.input);
                 None
             }
             Some(Pane::Dashboard) => chord.and_then(|chord| self.dashboard.key(chord)),
@@ -243,7 +243,8 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::domain::pty_keys::Key;
+    use crate::domain::key_stroke::KeyCode;
+    use crate::domain::pty_keys::{Key, KeyInput};
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
 
@@ -343,13 +344,23 @@ mod tests {
         }
     }
 
+    /// The press of `input` on some physical key.
+    fn stroke(input: KeyInput) -> KeyStroke {
+        KeyStroke {
+            input,
+            code: KeyCode(1),
+            pressed: true,
+            repeat: false,
+        }
+    }
+
     /// Presses `key` with `modifiers`, as a key that both names a chord and types its text.
     fn press(app: &mut StripApp<FakeTerminals>, modifiers: Modifiers, key: &str) -> Flow {
         let input = KeyInput {
             modifiers,
             ..typed(key)
         };
-        app.key(Some(chord(modifiers, key)), &input)
+        app.key(Some(chord(modifiers, key)), &stroke(input))
             .unwrap_or_else(|_| panic!("no terminal is opened by {key}"))
     }
 
@@ -483,7 +494,10 @@ mod tests {
             modifiers: ALT,
             ..typed("c")
         };
-        assert_eq!(app.key(Some(chord(ALT, "c")), &input).err(), Some(Refused));
+        assert_eq!(
+            app.key(Some(chord(ALT, "c")), &stroke(input)).err(),
+            Some(Refused)
+        );
         assert_eq!(app.strip().len(), 2);
         assert_eq!(press(&mut app, ALT, "c"), Flow::Continue);
         assert_eq!(app.strip().len(), 3);
