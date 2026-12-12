@@ -5,7 +5,7 @@ use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::program_status::StatusEvent;
-use crate::domain::strip::{Closed, Strip};
+use crate::domain::strip::Strip;
 use crate::domain::strip_keys::{Chord, StripAction, strip_action};
 use crate::domain::working_dir::Locality;
 use crate::port::event::AppEvent;
@@ -18,15 +18,6 @@ pub enum Flow {
     Continue,
     /// The app ends.
     Quit,
-}
-
-impl From<Closed> for Flow {
-    fn from(closed: Closed) -> Self {
-        match closed {
-            Closed::Remaining => Flow::Continue,
-            Closed::Empty => Flow::Quit,
-        }
-    }
 }
 
 /// What one column shows.
@@ -200,7 +191,17 @@ impl<T: Terminals> StripApp<T> {
         };
         // The daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
         destroy(&mut self.terminals, item);
-        self.workspace.strip_mut().close(index).into()
+        self.workspace.strip_mut().close(index);
+        self.flow()
+    }
+
+    /// Whether the app goes on with what the strip holds now.
+    fn flow(&self) -> Flow {
+        if self.workspace.strip().is_empty() {
+            Flow::Quit
+        } else {
+            Flow::Continue
+        }
     }
 
     fn apply(&mut self, action: StripAction) -> Result<Flow, T::Error> {
@@ -228,10 +229,10 @@ impl<T: Terminals> StripApp<T> {
             CloseRequest::Quit => Flow::Quit,
             CloseRequest::Keep => Flow::Continue,
             CloseRequest::Close => {
-                if let Some(pane) = self.workspace.strip().focused() {
-                    destroy(&mut self.terminals, pane);
+                if let Some(pane) = self.workspace.strip_mut().close_focused() {
+                    destroy(&mut self.terminals, &pane);
                 }
-                self.workspace.strip_mut().close_focused().into()
+                self.flow()
             }
         }
     }
