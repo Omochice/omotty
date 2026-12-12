@@ -1,0 +1,94 @@
+//! Reading what the user typed as somewhere to go, the way a browser's address bar does.
+
+use url::{Host, Url};
+
+/// Turns an address the user gave, such as `localhost:3000` or `example.com`, into the URL to load.
+///
+/// Returns `None` when there is nothing to load.
+pub fn resolve(input: &str) -> Option<Url> {
+    let input = input.trim();
+    if input.is_empty() {
+        return None;
+    }
+    if input.contains("://") {
+        return Url::parse(input).ok();
+    }
+    if input.chars().any(char::is_whitespace) {
+        return search(input);
+    }
+    let Ok(mut url) = Url::parse(&format!("https://{input}")) else {
+        return search(input);
+    };
+    let local = match url.host() {
+        Some(Host::Domain("localhost")) => true,
+        Some(Host::Domain(domain)) if !domain.contains('.') => return search(input),
+        Some(Host::Domain(_)) | None => false,
+        Some(Host::Ipv4(_) | Host::Ipv6(_)) => true,
+    };
+    if local {
+        url.set_scheme("http").ok()?;
+    }
+    Some(url)
+}
+
+fn search(query: &str) -> Option<Url> {
+    Url::parse_with_params("https://duckduckgo.com/", [("q", query)]).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolved(input: &str) -> Option<String> {
+        resolve(input).map(String::from)
+    }
+
+    #[test]
+    fn an_address_with_a_scheme_loads_as_typed() {
+        assert_eq!(
+            resolved("https://example.com/a?b=c"),
+            Some("https://example.com/a?b=c".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_bare_host_loads_over_https() {
+        assert_eq!(
+            resolved("example.com/docs"),
+            Some("https://example.com/docs".to_owned())
+        );
+    }
+
+    #[test]
+    fn localhost_and_ip_addresses_load_over_http() {
+        assert_eq!(
+            resolved("localhost:8080/app"),
+            Some("http://localhost:8080/app".to_owned())
+        );
+        assert_eq!(
+            resolved("127.0.0.1:3000"),
+            Some("http://127.0.0.1:3000/".to_owned())
+        );
+    }
+
+    #[test]
+    fn text_that_is_not_an_address_becomes_a_search() {
+        assert_eq!(
+            resolved("servo gpui embed"),
+            Some("https://duckduckgo.com/?q=servo+gpui+embed".to_owned())
+        );
+        assert_eq!(
+            resolved("rust"),
+            Some("https://duckduckgo.com/?q=rust".to_owned())
+        );
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_ignored_and_empty_input_loads_nothing() {
+        assert_eq!(
+            resolved("  example.com \n"),
+            Some("https://example.com/".to_owned())
+        );
+        assert_eq!(resolved(" \t "), None);
+    }
+}

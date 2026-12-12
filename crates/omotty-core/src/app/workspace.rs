@@ -14,6 +14,8 @@ pub const APP_TITLE: &str = "omotty";
 pub enum Facts {
     /// A terminal, with its session once the daemon has assigned one.
     Terminal { session: Option<u128> },
+    /// A web page, with the title it gave itself once it has one.
+    Page { title: Option<String> },
     /// The dashboard listing the other panes.
     Dashboard,
 }
@@ -94,6 +96,7 @@ impl<P> Workspace<P> {
     pub fn title(&self, facts: impl Fn(&P) -> Facts) -> String {
         let title = match self.strip.focused().map(facts) {
             Some(Facts::Terminal { session }) => self.directory(session).cloned(),
+            Some(Facts::Page { title }) => title,
             Some(Facts::Dashboard) | None => None,
         };
         title.unwrap_or_else(|| APP_TITLE.to_owned())
@@ -111,7 +114,7 @@ impl<P> Workspace<P> {
                             .and_then(|records| summarize(records)),
                         directory: self.directory(session).cloned(),
                     },
-                    Facts::Dashboard => return None,
+                    Facts::Dashboard | Facts::Page { .. } => return None,
                 };
                 Some((pane, content))
             })
@@ -144,12 +147,16 @@ mod tests {
     enum TestPane {
         Dashboard,
         Terminal(Option<u128>),
+        Page(Option<&'static str>),
     }
 
     fn facts(pane: &TestPane) -> Facts {
         match pane {
             TestPane::Dashboard => Facts::Dashboard,
             TestPane::Terminal(session) => Facts::Terminal { session: *session },
+            TestPane::Page(title) => Facts::Page {
+                title: title.map(str::to_owned),
+            },
         }
     }
 
@@ -189,6 +196,23 @@ mod tests {
             APP_TITLE
         );
         assert_eq!(workspace(&[]).title(facts), APP_TITLE);
+    }
+
+    #[test]
+    fn a_page_is_titled_by_its_own_title() {
+        assert_eq!(
+            workspace(&[TestPane::Page(Some("Servo"))]).title(facts),
+            "Servo"
+        );
+        assert_eq!(workspace(&[TestPane::Page(None)]).title(facts), APP_TITLE);
+    }
+
+    #[test]
+    fn the_dashboard_leaves_pages_out() {
+        let workspace = workspace(&[TestPane::Page(None), TestPane::Terminal(None)]);
+        let rows = workspace.rows(facts);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(*rows[0].0, TestPane::Terminal(None));
     }
 
     #[test]
