@@ -31,12 +31,22 @@ use crate::ui::gpu::Gpu;
 use crate::ui::strip_view::StripView;
 use crate::ui::terminal::TerminalSpawner;
 
+/// What wakes the winit event loop from another thread.
+///
+/// Wraps the app's events rather than being them, so that engines run from the binary can wake the loop without their wake-ups crossing into the core.
+pub enum UserEvent {
+    /// An event for the app's rules.
+    App(AppEvent),
+    /// A browser engine has work to run on the main thread.
+    Servo,
+}
+
 fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("start the tokio runtime")?;
-    let event_loop = EventLoop::<AppEvent>::with_user_event()
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .context("create the event loop")?;
     let mut app = App {
@@ -156,7 +166,7 @@ fn key(
     app.key(chord(&key, modifiers), &stroke)
 }
 
-impl ApplicationHandler<AppEvent> for App {
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() {
             return;
@@ -175,9 +185,13 @@ impl ApplicationHandler<AppEvent> for App {
         self.shut_down(event_loop);
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let Some(running) = &mut self.running else {
             return;
+        };
+        let event = match event {
+            UserEvent::App(event) => event,
+            UserEvent::Servo => return,
         };
         if let AppEvent::SessionClosed { reason, .. } = &event {
             eprintln!("omotty: felis session closed: {reason}");
