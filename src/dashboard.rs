@@ -6,11 +6,10 @@ use egui::text::{Galley, LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Painter, Rect, pos2};
 use omotty_core::app::workspace::RowContent;
 use omotty_core::domain::display_text::without_bidi_controls;
+use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::program_status::{State, Summary};
 use omotty_core::domain::row_selection::RowSelection;
 use omotty_core::domain::strip_keys::{Chord, Modifiers};
-
-use omotty_core::domain::pane_id::PaneId;
 
 const BACKGROUND: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
 const TEXT: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd4);
@@ -193,8 +192,9 @@ fn state_color(state: State) -> Color32 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use omotty_core::domain::pane_id::PaneIds;
+
+    use super::*;
 
     fn blocked() -> Summary {
         Summary {

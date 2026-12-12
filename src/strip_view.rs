@@ -2,10 +2,12 @@
 
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 use omotty_core::app::workspace::{CloseRequest, Facts, Workspace};
+use omotty_core::domain::pane_id::{PaneId, PaneIds};
 use omotty_core::domain::program_status::StatusEvent;
 use omotty_core::domain::strip::{Closed, GAP};
 use omotty_core::domain::strip_keys::{StripAction, strip_action};
 use omotty_core::domain::working_dir::{CwdChange, Locality};
+use omotty_core::port::terminals::Start;
 use winit::event::KeyEvent;
 use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
@@ -13,9 +15,7 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use crate::chord::chord;
 use crate::dashboard::{DashboardPane, Row};
 use crate::locality;
-use crate::session::Start;
 use crate::terminal::{TerminalPane, TerminalSpawner};
-use omotty_core::domain::pane_id::{PaneId, PaneIds};
 
 const BORDER: f32 = 2.0;
 const FOCUSED_BORDER: Color32 = Color32::from_rgb(0x4c, 0x8b, 0xf5);

@@ -12,15 +12,16 @@ use felis_render_core::glyphs::{
 use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
+use omotty_core::domain::pane_id::PaneId;
+use omotty_core::port::event::AppEvent;
+use omotty_core::port::terminals::Start;
 use winit::event::KeyEvent;
 use winit::event_loop::EventLoopProxy;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-use crate::Wake;
 use crate::image_textures::{ImageTextures, source_uv};
 use crate::look::Look;
-use crate::session::{Session, Start};
-use omotty_core::domain::pane_id::PaneId;
+use crate::session::Session;
 
 /// One felis session drawn through felis-render-core's cell painter into egui meshes.
 pub struct TerminalPane {
@@ -45,7 +46,7 @@ pub struct TerminalSpawner {
     /// The runtime the felis connections run on.
     pub runtime: tokio::runtime::Handle,
     /// Where session events are delivered.
-    pub events: EventLoopProxy<Wake>,
+    pub events: EventLoopProxy<AppEvent>,
     /// The window's scale factor, which the font size is multiplied by.
     pub scale_factor: f32,
     /// The largest texture side the GPU accepts, in pixels.

@@ -6,30 +6,12 @@ use felis_client_core::{AttachIntent, ImageShadow, Offer, ShadowScreen, connect_
 use felis_protocol::MessageKind;
 use felis_protocol::messages::{GridMsg, ImageMsg, InputMsg, RequestedDims, SpawnArgs};
 use felis_transport::{Delivery, Incoming};
+use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::parked_sessions::{ListedSession, SESSION_TAG, sessions_to_reattach};
+use omotty_core::port::event::{AppEvent, SessionEvent};
+use omotty_core::port::terminals::Start;
 use tokio::sync::mpsc;
 use winit::event_loop::EventLoopProxy;
-
-use crate::Wake;
-use omotty_core::domain::pane_id::PaneId;
-
-/// What a [`Session`] reports to its consumer.
-#[derive(Debug)]
-pub enum SessionEvent {
-    /// The shadow screen changed and should be redrawn.
-    Updated,
-    /// The connection to the daemon ended; the payload explains why.
-    Closed(String),
-}
-
-/// Where a [`Session`] gets its daemon session from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Start {
-    /// A new session, tagged as omotty's.
-    Create,
-    /// The existing session with this id.
-    Attach(u128),
-}
 
 /// One felis session attached over its own daemon connection.
 ///
@@ -48,7 +30,7 @@ impl Session {
     /// `events` is woken whenever the screen changes or the connection closes, with each event naming `pane`.
     pub fn spawn(
         runtime: &tokio::runtime::Handle,
-        events: EventLoopProxy<Wake>,
+        events: EventLoopProxy<AppEvent>,
         pane: PaneId,
         start: Start,
         rows: u16,
@@ -82,7 +64,7 @@ impl Session {
                 Ok(()) => "daemon closed the connection".to_owned(),
                 Err(err) => format!("{err:#}"),
             };
-            let _ = events.send_event(Wake::Terminal {
+            let _ = events.send_event(AppEvent::Terminal {
                 pane,
                 event: SessionEvent::Closed(reason),
             });
@@ -194,7 +176,7 @@ async fn run(
     mirror: Mirror,
     id: &OnceLock<u128>,
     mut input: mpsc::UnboundedReceiver<InputMsg>,
-    events: &EventLoopProxy<Wake>,
+    events: &EventLoopProxy<AppEvent>,
     pane: PaneId,
     start: Start,
     dims: RequestedDims,
@@ -261,7 +243,7 @@ async fn run(
                 _ => continue,
             }
             if events
-                .send_event(Wake::Terminal {
+                .send_event(AppEvent::Terminal {
                     pane,
                     event: SessionEvent::Updated,
                 })

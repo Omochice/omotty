@@ -18,8 +18,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use omotty_core::app::workspace::APP_TITLE;
-use omotty_core::domain::program_status::StatusEvent;
-use omotty_core::domain::working_dir::CwdChange;
+use omotty_core::port::event::{AppEvent, SessionEvent};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
@@ -28,27 +27,15 @@ use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::gpu::Gpu;
-use crate::session::SessionEvent;
 use crate::strip_view::{Flow, StripView};
 use crate::terminal::TerminalSpawner;
-use omotty_core::domain::pane_id::PaneId;
-
-/// What wakes the winit event loop from another thread.
-pub enum Wake {
-    /// The felis session of the terminal in column `pane` changed.
-    Terminal { pane: PaneId, event: SessionEvent },
-    /// The program status of some session changed.
-    Status(StatusEvent),
-    /// The working directory of some session changed.
-    Cwd(CwdChange),
-}
 
 fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("start the tokio runtime")?;
-    let event_loop = EventLoop::<Wake>::with_user_event()
+    let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .context("create the event loop")?;
     let mut app = App {
@@ -65,7 +52,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 struct App {
-    proxy: EventLoopProxy<Wake>,
+    proxy: EventLoopProxy<AppEvent>,
     runtime: tokio::runtime::Runtime,
     running: Option<Running>,
     failure: Option<anyhow::Error>,
@@ -189,7 +176,7 @@ fn join_within(
     });
 }
 
-impl ApplicationHandler<Wake> for App {
+impl ApplicationHandler<AppEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() {
             return;
@@ -208,27 +195,27 @@ impl ApplicationHandler<Wake> for App {
         self.shut_down(event_loop);
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Wake) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         let Some(running) = &mut self.running else {
             return;
         };
         let flow = match event {
-            Wake::Terminal {
+            AppEvent::Terminal {
                 event: SessionEvent::Updated,
                 ..
             } => Flow::Continue,
-            Wake::Terminal {
+            AppEvent::Terminal {
                 pane,
                 event: SessionEvent::Closed(reason),
             } => {
                 eprintln!("omotty: felis session closed: {reason}");
                 running.strip.session_closed(pane)
             }
-            Wake::Status(event) => {
+            AppEvent::Status(event) => {
                 running.strip.record_status(event);
                 Flow::Continue
             }
-            Wake::Cwd(change) => {
+            AppEvent::Cwd(change) => {
                 running.strip.record_cwd(change);
                 Flow::Continue
             }

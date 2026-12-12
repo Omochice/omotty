@@ -8,24 +8,23 @@ use felis_protocol::messages::{
 };
 use felis_transport::{Delivery, Incoming};
 use omotty_core::domain::program_status::{Record, StatusEvent};
+use omotty_core::port::event::AppEvent;
 use winit::event_loop::EventLoopProxy;
-
-use crate::Wake;
 
 /// Follows the program status of every session on the local daemon, on `runtime`.
 ///
-/// `events` receives each change as [`Wake::Status`], and an [`StatusEvent::Unavailable`] last when the feed ends.
-pub fn watch(runtime: &tokio::runtime::Handle, events: EventLoopProxy<Wake>) {
+/// `events` receives each change as [`AppEvent::Status`], and an [`StatusEvent::Unavailable`] last when the feed ends.
+pub fn watch(runtime: &tokio::runtime::Handle, events: EventLoopProxy<AppEvent>) {
     runtime.spawn(async move {
         let reason = match run(&events).await {
             Ok(()) => "the daemon ended the status feed".to_owned(),
             Err(err) => format!("{err:#}"),
         };
-        let _ = events.send_event(Wake::Status(StatusEvent::Unavailable(reason)));
+        let _ = events.send_event(AppEvent::Status(StatusEvent::Unavailable(reason)));
     });
 }
 
-async fn run(events: &EventLoopProxy<Wake>) -> anyhow::Result<()> {
+async fn run(events: &EventLoopProxy<AppEvent>) -> anyhow::Result<()> {
     let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
     let mut conn = connect_or_spawn_daemon(&socket, Offer::observer())
         .await
@@ -56,7 +55,7 @@ async fn run(events: &EventLoopProxy<Wake>) -> anyhow::Result<()> {
                 session: session_id,
                 records: records.into_iter().map(record).collect(),
             };
-            if events.send_event(Wake::Status(changed)).is_err() {
+            if events.send_event(AppEvent::Status(changed)).is_err() {
                 return Ok(());
             }
         }
