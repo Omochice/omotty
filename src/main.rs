@@ -254,6 +254,16 @@ impl ApplicationHandler<UserEvent> for App {
                 running.window.request_redraw();
             }
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
+            WindowEvent::CursorMoved { position, .. } => {
+                running.strip.pointer_moved(&running.app, position);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                running
+                    .strip
+                    .mouse_button(&mut running.app, state.is_pressed(), button);
+                running.window.request_redraw();
+            }
+            WindowEvent::MouseWheel { delta, .. } => running.strip.wheel(&running.app, delta),
             WindowEvent::KeyboardInput { event, .. } => {
                 match key(&mut running.app, &event, running.modifiers) {
                     Ok(Flow::Continue) => running.window.request_redraw(),
