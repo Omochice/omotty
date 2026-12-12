@@ -1,0 +1,121 @@
+//! The one Servo of a window, started for the first page it is asked for.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use anyhow::Context as _;
+use dpi::PhysicalSize;
+use omotty_core::domain::pane_id::PaneId;
+use omotty_core::port::event_sink::EventSink;
+use omotty_core::port::pages::{Pages, Url};
+use servo::{RenderingContext, Servo, ServoBuilder, WebViewBuilder};
+
+use crate::context::PageContext;
+use crate::web_page::{Delegate, Shared, WebPage};
+
+/// Opens pages, starting the window's one Servo for the first of them.
+pub struct Browser {
+    events: Arc<dyn EventSink>,
+    waker: Arc<dyn Fn() + Send + Sync>,
+    /// The window's inner size, which sizes a new page until its column has been laid out.
+    size: PhysicalSize<u32>,
+    scale_factor: f64,
+    // Started on demand, because Servo is slow to start and many windows never show a page.
+    servo: Option<Servo>,
+}
+
+impl Browser {
+    /// A browser reporting through `events`, whose `waker` is called from any thread when Servo has work for [`Self::spin`].
+    pub fn new(events: Arc<dyn EventSink>, waker: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            events,
+            waker,
+            size: PhysicalSize::new(1, 1),
+            scale_factor: 1.0,
+            servo: None,
+        }
+    }
+
+    /// Tells the browser the window's inner `size`, in device pixels, and its `scale_factor`, which new pages start from.
+    pub fn set_viewport(&mut self, size: PhysicalSize<u32>, scale_factor: f64) {
+        self.size = size;
+        self.scale_factor = scale_factor;
+    }
+
+    /// Runs the work Servo asked to be woken for.
+    pub fn spin(&self) {
+        if let Some(servo) = &self.servo {
+            servo.spin_event_loop();
+        }
+    }
+}
+
+impl Pages for Browser {
+    type Page = WebPage;
+    type Error = anyhow::Error;
+
+    /// Opens `url` in a new webview.
+    ///
+    /// # Errors
+    /// Fails when the page's OpenGL context cannot be made.
+    fn open(&mut self, pane: PaneId, url: Url) -> anyhow::Result<WebPage> {
+        let waker = &self.waker;
+        let servo = self.servo.get_or_insert_with(|| {
+            // A second install fails only because a provider is already in place, which is what is needed.
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+            let servo = ServoBuilder::default()
+                .event_loop_waker(Box::new(Waker(Arc::clone(waker))))
+                .build();
+            servo.setup_logging();
+            servo
+        });
+        // Servo refuses an empty surface; the first paint resizes it to the column.
+        let size = PhysicalSize::new((self.size.width / 2).max(1), self.size.height.max(1));
+        let context = Rc::new(
+            PageContext::new(size)
+                .map_err(|err| anyhow::anyhow!("{err:?}"))
+                .context("create the page's GL context")?,
+        );
+        let shared = Shared {
+            frame_ready: Rc::new(Cell::new(false)),
+            title: Rc::new(RefCell::new(None)),
+            editing: Rc::new(Cell::new(None)),
+            editable_focused: Rc::new(Cell::new(false)),
+        };
+        let delegate = Delegate {
+            events: Arc::clone(&self.events),
+            shared: shared.clone(),
+        };
+        let webview = WebViewBuilder::new(servo, Rc::clone(&context) as Rc<dyn RenderingContext>)
+            .url(url)
+            .hidpi_scale_factor(euclid::Scale::new(self.scale_factor as f32))
+            .delegate(Rc::new(delegate))
+            .build();
+        Ok(WebPage::new(
+            pane,
+            Arc::clone(&self.events),
+            webview,
+            context,
+            shared,
+            size,
+        ))
+    }
+
+    /// Ends `page`, whose webview goes with it.
+    fn close(&mut self, page: WebPage) {
+        drop(page);
+    }
+}
+
+struct Waker(Arc<dyn Fn() + Send + Sync>);
+
+impl servo::EventLoopWaker for Waker {
+    fn clone_box(&self) -> Box<dyn servo::EventLoopWaker> {
+        Box::new(Self(Arc::clone(&self.0)))
+    }
+
+    fn wake(&self) {
+        (self.0)();
+    }
+}

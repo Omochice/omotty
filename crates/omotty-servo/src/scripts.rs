@@ -1,0 +1,170 @@
+//! The scripts omotty runs in a page on demand, for what only the page's own DOM can answer, and how their answers are read.
+
+use omotty_core::domain::geometry::Rect;
+use servo::JSValue;
+
+/// Lists what can be clicked in view, as `[left, top, width, height, ...]` in CSS pixels from the viewport's top-left corner.
+pub const CLICKABLE: &str = r#"(() => {
+  const selector = "a[href], button, input, select, textarea, summary, [onclick], [role=button], [role=link], [tabindex]";
+  const out = [];
+  for (const element of document.querySelectorAll(selector)) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 &&
+        rect.top < innerHeight && rect.left < innerWidth) {
+      out.push(rect.left, rect.top, rect.width, rect.height);
+    }
+  }
+  return out;
+})()"#;
+
+/// Leaves whatever input holds the focus, so that keys reach omotty's commands again.
+pub const BLUR: &str = "document.activeElement && document.activeElement.blur()";
+
+/// Whether the focus is in an element the page made editable, which Servo does not report as it does inputs.
+pub const EDITABLE_FOCUSED: &str =
+    "!!(document.activeElement && document.activeElement.isContentEditable)";
+
+/// Finds every occurrence of `text`, ignoring case, and selects the first.
+pub fn find(text: &str) -> String {
+    format!(
+        r#"(() => {{
+  const needle = {needle}.toLowerCase();
+  const matches = [];
+  if (needle !== "" && document.body) {{
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {{
+      const haystack = node.data.toLowerCase();
+      for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) {{
+        matches.push([node, at]);
+      }}
+    }}
+  }}
+  window.__omottyFind = {{
+    matches,
+    current: -1,
+    step(direction) {{
+      if (this.matches.length === 0) return;
+      this.current = (this.current + direction + this.matches.length) % this.matches.length;
+      const [node, at] = this.matches[this.current];
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + needle.length);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      node.parentElement && node.parentElement.scrollIntoView({{ block: "center" }});
+    }},
+  }};
+  window.__omottyFind.step(1);
+  return matches.length;
+}})()"#,
+        needle = string_literal(text)
+    )
+}
+
+/// Selects the match `direction` steps from the current one, wrapping around.
+pub fn step(direction: i32) -> String {
+    format!("window.__omottyFind && window.__omottyFind.step({direction})")
+}
+
+/// The rectangles [`CLICKABLE`] answered with, in device pixels, given `scale` device pixels per CSS pixel.
+///
+/// Anything but a flat array of numbers finds nothing, and a trailing partial rectangle is dropped.
+pub fn clickable_rects(value: JSValue, scale: f32) -> Vec<Rect> {
+    let JSValue::Array(values) = value else {
+        return Vec::new();
+    };
+    let numbers: Vec<f64> = values
+        .into_iter()
+        .filter_map(|value| match value {
+            JSValue::Number(number) => Some(number * f64::from(scale)),
+            _ => None,
+        })
+        .collect();
+    numbers
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[left, top, width, height]| Rect {
+            left,
+            top,
+            width,
+            height,
+        })
+        .collect()
+}
+
+/// `text` as a JavaScript string literal, with every character that could end or escape it written as a `\u` escape.
+fn string_literal(text: &str) -> String {
+    let mut literal = String::from("\"");
+    for unit in text.encode_utf16() {
+        match char::from_u32(u32::from(unit)) {
+            Some(c) if c.is_alphanumeric() || c == ' ' => literal.push(c),
+            _ => literal.push_str(&format!("\\u{unit:04x}")),
+        }
+    }
+    literal.push('"');
+    literal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_words_stay_readable() {
+        assert_eq!(string_literal("click me"), "\"click me\"");
+    }
+
+    #[test]
+    fn quotes_backslashes_and_line_breaks_cannot_end_the_literal() {
+        assert_eq!(
+            string_literal("a\"b\\c\nd"),
+            "\"a\\u0022b\\u005cc\\u000ad\""
+        );
+    }
+
+    #[test]
+    fn characters_outside_the_basic_plane_are_written_as_surrogate_pairs() {
+        assert_eq!(string_literal("😀"), "\"\\ud83d\\ude00\"");
+    }
+
+    fn rect(left: f64, top: f64, width: f64, height: f64) -> Rect {
+        Rect {
+            left,
+            top,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn a_flat_array_becomes_rectangles_scaled_to_device_pixels() {
+        let value = JSValue::Array(
+            [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+                .into_iter()
+                .map(JSValue::Number)
+                .collect(),
+        );
+        assert_eq!(
+            clickable_rects(value, 2.0),
+            vec![rect(2.0, 4.0, 6.0, 8.0), rect(10.0, 12.0, 14.0, 16.0)]
+        );
+    }
+
+    #[test]
+    fn a_trailing_partial_rectangle_is_dropped() {
+        let value = JSValue::Array(
+            [1.0, 2.0, 3.0, 4.0, 5.0]
+                .into_iter()
+                .map(JSValue::Number)
+                .collect(),
+        );
+        assert_eq!(clickable_rects(value, 1.0), vec![rect(1.0, 2.0, 3.0, 4.0)]);
+    }
+
+    #[test]
+    fn anything_but_an_array_finds_nothing() {
+        assert_eq!(clickable_rects(JSValue::Null, 1.0), Vec::new());
+    }
+}
