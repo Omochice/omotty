@@ -9,6 +9,7 @@ felis-render-core = "0.4.0"
 felis-shaping = "0.3.0"
 felis-transport = "0.3.0"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
+gethostname = "1"
 omotty-core = { path = "crates/omotty-core" }
 pollster = "0.4"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros"] }

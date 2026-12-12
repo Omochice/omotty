@@ -12,6 +12,7 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 
 use crate::chord::chord;
 use crate::dashboard::{DashboardPane, Row};
+use crate::locality;
 use crate::pane_id::{PaneId, PaneIds};
 use crate::session::Start;
 use crate::terminal::{TerminalPane, TerminalSpawner};
@@ -102,7 +103,7 @@ impl StripView {
             dashboard: DashboardPane::default(),
             spawner,
             ids: PaneIds::default(),
-            here: Locality::current(),
+            here: locality::current(),
             offset: 0.0,
             destroying: Destroying::default(),
         };

@@ -6,6 +6,7 @@ mod dashboard;
 mod egui_fonts;
 mod gpu;
 mod image_textures;
+mod locality;
 mod look;
 mod pane_id;
 mod session;

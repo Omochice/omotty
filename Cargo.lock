@@ -1770,6 +1770,7 @@ dependencies = [
  "felis-shaping",
  "felis-transport",
  "fontdb",
+ "gethostname",
  "omotty-core",
  "pollster",
  "tokio",
@@ -1781,7 +1782,6 @@ dependencies = [
 name = "omotty-core"
 version = "0.1.0"
 dependencies = [
- "gethostname",
  "percent-encoding",
  "url",
 ]

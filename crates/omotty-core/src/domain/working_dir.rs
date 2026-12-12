@@ -21,16 +21,6 @@ pub struct Locality {
     pub host: String,
 }
 
-impl Locality {
-    /// The machine the app runs on now.
-    pub fn current() -> Self {
-        Self {
-            home: std::env::home_dir(),
-            host: gethostname::gethostname().to_string_lossy().into_owned(),
-        }
-    }
-}
-
 /// Turns the cwd a shell reported with OSC 7 into the text shown for it.
 ///
 /// Returns `None` when `cwd` is not a `file://` URL.
