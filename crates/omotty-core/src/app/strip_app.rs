@@ -39,8 +39,7 @@ pub enum Pane<V> {
         // Boxed because a terminal outweighs the dashboard marker many times over, and columns move on every insert and swap.
         view: Box<V>,
     },
-    /// The dashboard, whose state is kept apart from the column.
-    // The dashboard's state lives in `StripApp::dashboard`, so that the column only marks where it sits.
+    /// The dashboard, whose state is kept in `StripApp` so that the column only says where it sits.
     Dashboard,
 }
 
@@ -364,30 +363,26 @@ mod tests {
         app.panes_mut().1.unavailable().map(str::to_owned)
     }
 
+    fn starts(log: &RefCell<Log>) -> Vec<Start> {
+        log.borrow()
+            .opened
+            .iter()
+            .map(|(_, start)| *start)
+            .collect()
+    }
+
     #[test]
     fn with_no_parked_session_one_new_terminal_opens_beside_the_dashboard() {
         let (app, log) = app_with(&[]);
         assert_eq!(app.strip().len(), 2);
-        let opened: Vec<_> = log
-            .borrow()
-            .opened
-            .iter()
-            .map(|(_, start)| *start)
-            .collect();
-        assert_eq!(opened, vec![Start::Create]);
+        assert_eq!(starts(&log), vec![Start::Create]);
     }
 
     #[test]
     fn parked_sessions_are_attached_in_order() {
         let (app, log) = app_with(&[7, 9]);
         assert_eq!(app.strip().len(), 3);
-        let opened: Vec<_> = log
-            .borrow()
-            .opened
-            .iter()
-            .map(|(_, start)| *start)
-            .collect();
-        assert_eq!(opened, vec![Start::Attach(7), Start::Attach(9)]);
+        assert_eq!(starts(&log), vec![Start::Attach(7), Start::Attach(9)]);
     }
 
     #[test]
