@@ -3,7 +3,7 @@
 /// Names one column of the strip for as long as it exists.
 ///
 /// Session events carry it because the daemon's session id arrives only after the session is created, and an event may come before that.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PaneId(u64);
 
 /// Hands out a [`PaneId`] no earlier column was given.
