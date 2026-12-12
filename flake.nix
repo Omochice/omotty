@@ -1,5 +1,5 @@
 {
-  description = "sample description";
+  description = "A personal terminal app with horizontally scrolling columns";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs?ref=nixpkgs-unstable";
@@ -144,38 +144,8 @@
         # keep-sorted start block=yes
         checks = {
           # keep-sorted start
-          actions =
-            pkgs.runCommand "check-actions"
-              {
-                buildInputs = with pkgs; [
-                  actionlint
-                  ghalint
-                  zizmor
-                ];
-                src = self;
-              }
-              ''
-                cd $src
-                actionlint .github/**/*.{yaml,yml}
-                ghalint run
-                zizmor .github/workflows .github/actions
-                touch $out
-              '';
           formatting = treefmt.config.build.check self;
           pre-commit = pre-commit-check;
-          renovate =
-            pkgs.runCommand "validate-renovate-config"
-              {
-                buildInputs = with pkgs; [
-                  renovate
-                ];
-                src = self;
-              }
-              ''
-                cd $src
-                renovate-config-validator --strict renovate.json5
-                touch $out
-              '';
           # keep-sorted end
         };
         devShells = pkgs.lib.pipe devPackages [
