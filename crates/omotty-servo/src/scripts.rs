@@ -3,15 +3,25 @@
 use omotty_core::domain::geometry::Rect;
 use servo::JSValue;
 
-/// Lists what can be clicked in view, as `[left, top, width, height, ...]` in CSS pixels from the viewport's top-left corner.
+/// Lists the part in view of what can be clicked, as `[left, top, width, height, ...]` in CSS pixels from the viewport's top-left corner.
+///
+/// Each rectangle is cut to the viewport, so that its centre lies on the page.
 pub const CLICKABLE: &str = r#"(() => {
   const selector = "a[href], button, input, select, textarea, summary, [onclick], [role=button], [role=link], [tabindex]";
+  // Subtracting the clipped edges of a span that needs no clipping could round its size.
+  // Keeping the size as it came leaves a rectangle in full view exactly as the page reported it.
+  const clip = (start, size, limit) => {
+    const from = Math.max(start, 0);
+    const to = Math.min(start + size, limit);
+    return [from, from === start && to === start + size ? size : to - from];
+  };
   const out = [];
   for (const element of document.querySelectorAll(selector)) {
     const rect = element.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 &&
-        rect.top < innerHeight && rect.left < innerWidth) {
-      out.push(rect.left, rect.top, rect.width, rect.height);
+    const [left, width] = clip(rect.left, rect.width, innerWidth);
+    const [top, height] = clip(rect.top, rect.height, innerHeight);
+    if (width > 0 && height > 0) {
+      out.push(left, top, width, height);
     }
   }
   return out;
