@@ -3,6 +3,7 @@ coverage:
     - lcov.info
 comment:
   if: is_pull_request
+  updatePrevious: true
 summary:
   if: true
 report:
