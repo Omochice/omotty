@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::text::{CCursor, CCursorRange};
-use egui::{Color32, FontId, Rect, Stroke, StrokeKind, TextureId, pos2, vec2};
+use egui::{Color32, FontId, Rect, Stroke, StrokeKind, TextureId, Vec2, pos2, vec2};
 use omotty_core::app::page_control::{Overlay, PageControl, Purpose};
 use omotty_core::domain::hints::HintPicker;
 use omotty_core::domain::pane_id::PaneId;
@@ -129,6 +129,21 @@ impl PageViews {
         }
     }
 
+    /// The point of the page in `pane` nearest to `position`, in device pixels relative to the page's top-left corner, or nothing while the page is out of view.
+    ///
+    /// `position` is in device pixels of the window.
+    pub fn nearest_local(
+        &self,
+        pane: PaneId,
+        position: PhysicalPosition<f64>,
+    ) -> Option<PhysicalPosition<f64>> {
+        let rect_px = self.0.get(&pane)?.rect_px?;
+        Some(nearest_on_page(
+            rect_px.size(),
+            relative_to(rect_px, position),
+        ))
+    }
+
     /// `position`, in device pixels of the window, relative to the top-left corner of the page in `pane`, when it lies on the page.
     pub fn local(
         &self,
@@ -146,6 +161,17 @@ fn relative_to(rect_px: Rect, position: PhysicalPosition<f64>) -> PhysicalPositi
     PhysicalPosition::new(
         position.x - f64::from(rect_px.min.x),
         position.y - f64::from(rect_px.min.y),
+    )
+}
+
+/// `local`, relative to the top-left corner of a page `size` device pixels large, moved onto the page and at least one pixel inside its far edges.
+///
+/// The true position is not sent instead, because Servo drops a pointer event whose point hits nothing in the page, so a release off the page would never reach it.
+fn nearest_on_page(size: Vec2, local: PhysicalPosition<f64>) -> PhysicalPosition<f64> {
+    let last = |side: f32| (f64::from(side) - 1.0).max(0.0);
+    PhysicalPosition::new(
+        local.x.clamp(0.0, last(size.x)),
+        local.y.clamp(0.0, last(size.y)),
     )
 }
 
@@ -293,4 +319,39 @@ fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
         CCursor::new(text.chars().count()),
     )));
     state.store(ctx, id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_point_on_the_page_stays_where_it_is() {
+        let at = PhysicalPosition::new(120.5, 80.0);
+        assert_eq!(nearest_on_page(vec2(400.0, 300.0), at), at);
+    }
+
+    #[test]
+    fn a_point_left_of_or_above_the_page_moves_to_its_near_edges() {
+        assert_eq!(
+            nearest_on_page(vec2(400.0, 300.0), PhysicalPosition::new(-30.0, -5.0)),
+            PhysicalPosition::new(0.0, 0.0),
+        );
+    }
+
+    #[test]
+    fn a_point_right_of_or_below_the_page_moves_a_pixel_inside_its_far_edges() {
+        assert_eq!(
+            nearest_on_page(vec2(400.0, 300.0), PhysicalPosition::new(400.0, 950.0)),
+            PhysicalPosition::new(399.0, 299.0),
+        );
+    }
+
+    #[test]
+    fn a_page_without_area_keeps_the_point_at_its_corner() {
+        assert_eq!(
+            nearest_on_page(vec2(0.0, 0.0), PhysicalPosition::new(10.0, -10.0)),
+            PhysicalPosition::new(0.0, 0.0),
+        );
+    }
 }
