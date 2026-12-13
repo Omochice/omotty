@@ -61,17 +61,14 @@ impl PageViews {
                 Err(err) => eprintln!("omotty: show the page to wgpu: {err:#}"),
             }
         }
-        let gone: Vec<PaneId> = self
-            .0
-            .keys()
-            .filter(|pane| !live.contains(pane))
-            .copied()
-            .collect();
-        for pane in gone {
-            if let Some((_, id)) = self.0.remove(&pane).and_then(|view| view.texture) {
-                renderer.free_texture(&id);
+        self.0.retain(|pane, view| {
+            live.contains(pane) || {
+                if let Some((_, id)) = view.texture {
+                    renderer.free_texture(&id);
+                }
+                false
             }
-        }
+        });
     }
 
     /// Sizes `page` to `rect`, given in points, paints it there with whatever `control` has open over it, and reports what the prompt asks for.
