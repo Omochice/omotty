@@ -45,6 +45,28 @@ jobs:
 
       - run: nix flake check
 
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # octocov comments on the pull request and keeps the report of main as an artifact that later runs diff against.
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: $/.github/actions/setup-nix
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Only the crates without Servo, whose tests are the rules; the Metal code of the rest exists only on macOS.
+      - run: nix develop .#coverage -c cargo llvm-cov --locked -p omotty-core -p omotty-felis --remap-path-prefix --lcov --output-path lcov.info
+
+      - uses: k1LoW/octocov-action@a167dc0dee441b7ffc45e1b862ab55ec0d87f278 # v1.5.2
+
   status-check:
     timeout-minutes: 5
     runs-on: ubuntu-latest
@@ -52,6 +74,7 @@ jobs:
       # keep-sorted start
       - build
       - check
+      - coverage
       # keep-sorted end
     permissions: {}
     if: failure() || cancelled()
