@@ -424,7 +424,7 @@ mod tests {
     use crate::app::page_control::Overlay;
     use crate::app::workspace::APP_TITLE;
     use crate::domain::geometry::Point;
-    use crate::domain::key_stroke::KeyCode;
+    use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::pty_keys::{Key, KeyInput};
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
@@ -549,6 +549,7 @@ mod tests {
         KeyStroke {
             input,
             code: KeyCode(1),
+            position: Code::Unidentified,
             pressed: true,
             repeat: false,
         }

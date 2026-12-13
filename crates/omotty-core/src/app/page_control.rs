@@ -220,6 +220,7 @@ mod tests {
     use super::*;
     use crate::app::fake_page::{Call, FakePage, PageLog, PageState, rect, release};
     use crate::domain::geometry::Point;
+    use crate::domain::key_stroke::Code;
     use crate::domain::page_keys::Scroll;
     use crate::domain::pane_id::PaneIds;
     use crate::domain::pty_keys::KeyInput;
@@ -309,6 +310,7 @@ mod tests {
                 modifiers,
             },
             code: KeyCode(code),
+            position: Code::Unidentified,
             pressed: true,
             repeat: false,
         }
@@ -322,6 +324,7 @@ mod tests {
                 modifiers: Modifiers::default(),
             },
             code: KeyCode(1000),
+            position: Code::Unidentified,
             pressed: true,
             repeat: false,
         }

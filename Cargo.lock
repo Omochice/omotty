@@ -4661,6 +4661,7 @@ dependencies = [
 name = "omotty-core"
 version = "0.1.0"
 dependencies = [
+ "keyboard-types",
  "percent-encoding",
  "url",
 ]

@@ -2,10 +2,12 @@
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
-use omotty_core::domain::key_stroke::{KeyCode, KeyStroke};
+use omotty_core::domain::key_stroke::{Code, KeyCode, KeyStroke};
 use omotty_core::domain::pty_keys::{Key, KeyInput};
 use winit::event::KeyEvent;
-use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey, PhysicalKey};
+use winit::keyboard::{
+    Key as WinitKey, KeyCode as WinitKeyCode, ModifiersState, NamedKey, PhysicalKey,
+};
 use winit::platform::scancode::PhysicalKeyExtScancode as _;
 
 use crate::input::chord::modifiers;
@@ -15,6 +17,7 @@ pub fn key_stroke(event: &KeyEvent, state: ModifiersState) -> KeyStroke {
     KeyStroke {
         input: key_input(&event.logical_key, event.text.as_deref(), state),
         code: key_code(event.physical_key),
+        position: key_position(event.physical_key),
         pressed: event.state.is_pressed(),
         repeat: event.repeat,
     }
@@ -41,6 +44,50 @@ fn key_code(key: PhysicalKey) -> KeyCode {
         hasher.finish() as u32
     });
     KeyCode(code)
+}
+
+/// Matches `code` against the winit key codes named as their DOM codes are, then against the pairs named apart.
+macro_rules! dom_code {
+    ($code:expr; $($same:ident),* $(,)?; $($winit:ident => $dom:ident),* $(,)?) => {
+        match $code {
+            $(WinitKeyCode::$same => Code::$same,)*
+            $(WinitKeyCode::$winit => Code::$dom,)*
+            _ => Code::Unidentified,
+        }
+    };
+}
+
+/// Where `key` is on the keyboard, as the W3C UI Events `code` names it, or [`Code::Unidentified`] for a key with no such name.
+fn key_position(key: PhysicalKey) -> Code {
+    let PhysicalKey::Code(code) = key else {
+        return Code::Unidentified;
+    };
+    // winit's Meta, Hyper and Turbo stay unidentified rather than mapped.
+    // keyboard-types deprecates its codes for these legacy keys, and winit documents that its Meta is not the specification's Super.
+    dom_code!(code;
+        Backquote, Backslash, BracketLeft, BracketRight, Comma, Digit0, Digit1, Digit2, Digit3,
+        Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, Equal, IntlBackslash, IntlRo, IntlYen,
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO,
+        KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ, Minus, Period, Quote,
+        Semicolon, Slash, AltLeft, AltRight, Backspace, CapsLock, ContextMenu, ControlLeft,
+        ControlRight, Enter, ShiftLeft, ShiftRight, Space, Tab, Convert, KanaMode, Lang1, Lang2,
+        Lang3, Lang4, Lang5, NonConvert, Delete, End, Help, Home, Insert, PageDown, PageUp,
+        ArrowDown, ArrowLeft, ArrowRight, ArrowUp, NumLock, Numpad0, Numpad1, Numpad2, Numpad3,
+        Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9, NumpadAdd, NumpadBackspace,
+        NumpadClear, NumpadClearEntry, NumpadComma, NumpadDecimal, NumpadDivide, NumpadEnter,
+        NumpadEqual, NumpadHash, NumpadMemoryAdd, NumpadMemoryClear, NumpadMemoryRecall,
+        NumpadMemoryStore, NumpadMemorySubtract, NumpadMultiply, NumpadParenLeft,
+        NumpadParenRight, NumpadStar, NumpadSubtract, Escape, Fn, FnLock, PrintScreen,
+        ScrollLock, Pause, BrowserBack, BrowserFavorites, BrowserForward, BrowserHome,
+        BrowserRefresh, BrowserSearch, BrowserStop, Eject, LaunchApp1, LaunchApp2, LaunchMail,
+        MediaPlayPause, MediaSelect, MediaStop, MediaTrackNext, MediaTrackPrevious, Power, Sleep,
+        AudioVolumeDown, AudioVolumeMute, AudioVolumeUp, WakeUp, Abort, Resume, Suspend, Again,
+        Copy, Cut, Find, Open, Paste, Props, Select, Undo, Hiragana, Katakana, F1, F2, F3, F4, F5,
+        F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24,
+        F25, F26, F27, F28, F29, F30, F31, F32, F33, F34, F35;
+        SuperLeft => MetaLeft,
+        SuperRight => MetaRight,
+    )
 }
 
 fn pty_key(key: &WinitKey) -> Key {
@@ -71,7 +118,7 @@ fn pty_key(key: &WinitKey) -> Key {
 #[cfg(test)]
 mod tests {
     use omotty_core::domain::strip_keys::Modifiers;
-    use winit::keyboard::{KeyCode as WinitKeyCode, NativeKeyCode};
+    use winit::keyboard::NativeKeyCode;
 
     use super::*;
 
@@ -158,5 +205,33 @@ mod tests {
         let macos = PhysicalKey::Unidentified(NativeKeyCode::MacOS(0x7fff));
         assert_eq!(key_code(unidentified), key_code(unidentified));
         assert_ne!(key_code(unidentified), key_code(macos));
+    }
+
+    #[test]
+    fn a_key_is_placed_by_its_position_on_the_keyboard() {
+        let cases = [
+            (WinitKeyCode::KeyA, Code::KeyA),
+            (WinitKeyCode::Digit1, Code::Digit1),
+            (WinitKeyCode::Space, Code::Space),
+            (WinitKeyCode::ArrowLeft, Code::ArrowLeft),
+            (WinitKeyCode::SuperLeft, Code::MetaLeft),
+        ];
+        for (winit, expected) in cases {
+            assert_eq!(
+                key_position(PhysicalKey::Code(winit)),
+                expected,
+                "{winit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_without_a_dom_code_is_unidentified() {
+        let unnamed = PhysicalKey::Unidentified(NativeKeyCode::MacOS(0x7fff));
+        assert_eq!(key_position(unnamed), Code::Unidentified);
+        assert_eq!(
+            key_position(PhysicalKey::Code(WinitKeyCode::Meta)),
+            Code::Unidentified
+        );
     }
 }

@@ -2,6 +2,9 @@
 //!
 //! Kept apart from [`crate::domain::pty_keys`], which only knows presses and the bytes they write, because a release and a physical key matter to nothing a PTY receives.
 
+// Re-exported as `Url` is from the pages port, so that the binary and the adapters name a key's position through the core rather than each depending on the crate.
+pub use keyboard_types::Code;
+
 use crate::domain::pty_keys::KeyInput;
 
 /// Names a physical key for as long as the app runs, whatever the layout makes it type.
@@ -17,6 +20,8 @@ pub struct KeyStroke {
     pub input: KeyInput,
     /// The physical key, for matching a release to its press.
     pub code: KeyCode,
+    /// The key's position as the W3C UI Events `code` names it, whatever the layout makes it type.
+    pub position: Code,
     /// Whether the key went down rather than up.
     pub pressed: bool,
     /// Whether the press is the key repeating while held.
