@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, FontId, Rect, Stroke, StrokeKind, TextureId, pos2, vec2};
 use omotty_core::app::page_control::{Overlay, PageControl, Purpose};
 use omotty_core::domain::hints::HintPicker;
@@ -252,6 +253,7 @@ fn show_prompt(
                         );
                         if wants_focus {
                             response.request_focus();
+                            select_all(ui.ctx(), response.id, text);
                         } else if response.lost_focus() {
                             let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
                             outcome = Some(if entered {
@@ -264,4 +266,16 @@ fn show_prompt(
                 });
         });
     outcome
+}
+
+/// Selects the whole of `text` in the text field `id`, so that typing replaces it.
+///
+/// The field's state outlives the prompt, because both prompts of a page share the id across openings, so without this the caret would stay where the last prompt left it.
+fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(CCursorRange::two(
+        CCursor::new(0),
+        CCursor::new(text.chars().count()),
+    )));
+    state.store(ctx, id);
 }
