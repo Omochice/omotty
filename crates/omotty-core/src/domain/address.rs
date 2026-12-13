@@ -16,7 +16,7 @@ pub fn resolve(input: &str) -> Option<Url> {
     if input.chars().any(char::is_whitespace) {
         return search(input);
     }
-    let Ok(mut url) = Url::parse(&format!("https://{input}")) else {
+    let Ok(url) = Url::parse(&format!("https://{input}")) else {
         return search(input);
     };
     let local = match url.host() {
@@ -26,7 +26,8 @@ pub fn resolve(input: &str) -> Option<Url> {
         Some(Host::Ipv4(_) | Host::Ipv6(_)) => true,
     };
     if local {
-        url.set_scheme("http").ok()?;
+        // Switching the scheme of the https parse instead would lose a typed `:443`, which that parse already dropped as its default port.
+        return Url::parse(&format!("http://{input}")).ok();
     }
     Some(url)
 }
@@ -68,6 +69,18 @@ mod tests {
         assert_eq!(
             resolved("127.0.0.1:3000"),
             Some("http://127.0.0.1:3000/".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_local_address_keeps_the_port_https_would_have_implied() {
+        assert_eq!(
+            resolved("localhost:443"),
+            Some("http://localhost:443/".to_owned())
+        );
+        assert_eq!(
+            resolved("127.0.0.1:443"),
+            Some("http://127.0.0.1:443/".to_owned())
         );
     }
 
