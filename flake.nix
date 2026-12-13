@@ -242,17 +242,31 @@
           pre-commit = pre-commit-check;
           # keep-sorted end
         };
-        devShells = pkgs.lib.pipe devPackages [
-          (pkgs.lib.attrsets.mapAttrs (
-            name: buildInputs:
-            pkgs.mkShell {
-              buildInputs = buildInputs ++ pre-commit-check.enabledPackages;
-              nativeBuildInputs = craneArgs.nativeBuildInputs;
-              inherit (craneArgs) MOZJS_ARCHIVE;
-              inherit (pre-commit-check) shellHook;
-            }
-          ))
-        ];
+        devShells =
+          pkgs.lib.pipe devPackages [
+            (pkgs.lib.attrsets.mapAttrs (
+              name: buildInputs:
+              pkgs.mkShell {
+                buildInputs = buildInputs ++ pre-commit-check.enabledPackages;
+                nativeBuildInputs = craneArgs.nativeBuildInputs;
+                inherit (craneArgs) MOZJS_ARCHIVE;
+                inherit (pre-commit-check) shellHook;
+              }
+            ))
+          ]
+          // {
+            # Only what measuring the crates without Servo needs, so that the CI job fetches neither the SpiderMonkey archive nor the hooks.
+            coverage = pkgs.mkShell {
+              buildInputs = with pkgs; [
+                cargo
+                cargo-llvm-cov
+                rustc
+              ];
+              # cargo-llvm-cov looks for the LLVM tools in the Rust sysroot, which nixpkgs' rustc does not ship, so it is pointed at the LLVM rustc was built with.
+              LLVM_COV = "${pkgs.rustc.llvmPackages.llvm}/bin/llvm-cov";
+              LLVM_PROFDATA = "${pkgs.rustc.llvmPackages.llvm}/bin/llvm-profdata";
+            };
+          };
         formatter = treefmt.config.build.wrapper;
         packages.default = craneLib.buildPackage (
           craneArgs
