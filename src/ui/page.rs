@@ -72,7 +72,6 @@ impl PageViews {
     }
 
     /// Sizes `page` to `rect`, given in points, paints it there with whatever `control` has open over it, and reports what the prompt asks for.
-    #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &mut self,
         pane: PaneId,
@@ -81,9 +80,7 @@ impl PageViews {
         painter: &egui::Painter,
         rect: Rect,
         pixels_per_point: f32,
-        focused: bool,
     ) -> Option<PromptAction> {
-        page.set_focused(focused);
         let rect_px = device_rect(rect, pixels_per_point);
         page.resize(PhysicalSize::new(
             rect_px.width() as u32,
