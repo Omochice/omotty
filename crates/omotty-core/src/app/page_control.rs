@@ -47,8 +47,8 @@ pub enum Overlay {
 #[derive(Debug, Default)]
 pub struct PageControl {
     keys: PageKeys,
-    /// Keys whose press omotty kept from the page, so that their release is kept too.
-    held: HashSet<KeyCode>,
+    /// Keys whose press reached the page, so that only their release follows it there.
+    forwarded: HashSet<KeyCode>,
     overlay: Overlay,
     /// Whether `f` asked the page for its clickables and no answer has come, so that a late answer opens nothing.
     awaiting_clickables: bool,
@@ -57,20 +57,18 @@ pub struct PageControl {
 impl PageControl {
     /// Runs the command a key completes, or hands the key to `page` when it belongs there.
     ///
-    /// A release is kept from the page when its press was, so that the page never sees a key go up that it did not see go down.
+    /// A release reaches the page only when its press did, so that the page sees every key it saw go down go up, and no other.
     pub fn key(&mut self, page: &impl Page, stroke: &KeyStroke) {
         if !stroke.pressed {
-            if self.held.remove(&stroke.code) || matches!(self.overlay, Overlay::Prompt { .. }) {
-                return;
+            if self.forwarded.remove(&stroke.code) {
+                page.key(stroke);
             }
-            page.key(stroke);
             return;
         }
         match self.overlay {
             // The UI edits the prompt text from the same key events.
             Overlay::Prompt { .. } => return,
             Overlay::Hints { .. } => {
-                self.held.insert(stroke.code);
                 self.pick(page, stroke);
                 return;
             }
@@ -79,10 +77,9 @@ impl PageControl {
         let escape = stroke.input.key == Key::Escape;
         if page.editing() {
             if escape {
-                self.held.insert(stroke.code);
                 page.leave_editing();
             } else {
-                page.key(stroke);
+                self.forward(page, stroke);
             }
             return;
         }
@@ -95,19 +92,14 @@ impl PageControl {
                     self.keys.cancel();
                     self.awaiting_clickables = false;
                 }
-                page.key(stroke);
+                self.forward(page, stroke);
                 return;
             }
         };
         match self.keys.press(typed) {
-            KeyOutcome::Command(command) => {
-                self.held.insert(stroke.code);
-                self.run(page, command);
-            }
-            KeyOutcome::Pending => {
-                self.held.insert(stroke.code);
-            }
-            KeyOutcome::Unbound => page.key(stroke),
+            KeyOutcome::Command(command) => self.run(page, command),
+            KeyOutcome::Pending => {}
+            KeyOutcome::Unbound => self.forward(page, stroke),
         }
     }
 
@@ -161,6 +153,11 @@ impl PageControl {
     /// What is open over the page, for the UI to draw.
     pub fn overlay(&self) -> &Overlay {
         &self.overlay
+    }
+
+    fn forward(&mut self, page: &impl Page, stroke: &KeyStroke) {
+        self.forwarded.insert(stroke.code);
+        page.key(stroke);
     }
 
     fn run(&mut self, page: &impl Page, command: PageCommand) {
@@ -492,6 +489,38 @@ mod tests {
         rig.key(&x);
         rig.key(&release(&x));
         assert_eq!(rig.forwarded(), vec![x.clone(), release(&x)]);
+    }
+
+    #[test]
+    fn a_key_held_while_a_prompt_opens_still_reaches_the_page_going_up() {
+        let mut rig = rig();
+        let down = named(Key::ArrowDown);
+        rig.key(&down);
+        rig.key(&press("/"));
+        rig.key(&release(&down));
+        assert_eq!(rig.forwarded(), vec![down.clone(), release(&down)]);
+    }
+
+    #[test]
+    fn the_key_that_submits_the_prompt_sends_no_release_to_the_page() {
+        let mut rig = rig();
+        rig.key(&press("/"));
+        let enter = named(Key::Enter);
+        rig.key(&enter);
+        rig.control.submit(&rig.page);
+        rig.key(&release(&enter));
+        assert_eq!(rig.forwarded(), vec![]);
+    }
+
+    #[test]
+    fn the_key_that_dismisses_the_prompt_sends_no_release_to_the_page() {
+        let mut rig = rig();
+        rig.key(&press("/"));
+        let escape = named(Key::Escape);
+        rig.key(&escape);
+        rig.control.dismiss();
+        rig.key(&release(&escape));
+        assert_eq!(rig.forwarded(), vec![]);
     }
 
     #[test]
