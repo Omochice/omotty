@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::domain::geometry::Point;
+use crate::domain::geometry::{Point, Rect};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::PaneId;
 use crate::port::pages::{Page, Pages, Scroll, Url};
@@ -166,5 +166,23 @@ impl Pages for FakePages {
 
     fn close(&mut self, page: FakePage) {
         self.0.borrow_mut().closed.push(page.pane);
+    }
+}
+
+/// The release of the key `stroke` pressed.
+pub(crate) fn release(stroke: &KeyStroke) -> KeyStroke {
+    KeyStroke {
+        pressed: false,
+        ..stroke.clone()
+    }
+}
+
+/// A clickable target of a fixed size whose top-left corner is at `left`, `top`.
+pub(crate) fn rect(left: f64, top: f64) -> Rect {
+    Rect {
+        left,
+        top,
+        width: 10.0,
+        height: 20.0,
     }
 }

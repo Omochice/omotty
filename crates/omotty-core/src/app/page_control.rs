@@ -215,7 +215,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::app::fake_page::{Call, FakePage, PageLog, PageState};
+    use crate::app::fake_page::{Call, FakePage, PageLog, PageState, rect, release};
     use crate::domain::geometry::Point;
     use crate::domain::page_keys::Scroll;
     use crate::domain::pane_id::PaneIds;
@@ -310,22 +310,6 @@ mod tests {
             code: KeyCode(1000),
             pressed: true,
             repeat: false,
-        }
-    }
-
-    fn release(stroke: &KeyStroke) -> KeyStroke {
-        KeyStroke {
-            pressed: false,
-            ..stroke.clone()
-        }
-    }
-
-    fn rect(left: f64, top: f64) -> Rect {
-        Rect {
-            left,
-            top,
-            width: 10.0,
-            height: 20.0,
         }
     }
 
