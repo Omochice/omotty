@@ -96,11 +96,13 @@ impl WebPage {
 
     /// Renders the page into its surface when Servo has a new frame.
     pub fn prepare(&mut self) {
-        if !self.shared.frame_ready.replace(false) {
+        if !self.shared.frame_ready.get() {
             return;
         }
+        // The frame stays pending on failure without asking for another redraw, so a lasting failure does not spin the loop.
         match self.context.make_current() {
             Ok(()) => {
+                self.shared.frame_ready.set(false);
                 self.webview.paint();
                 self.context.present();
             }
