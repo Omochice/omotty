@@ -81,13 +81,6 @@ impl<V: Terminal, W: Page> Pane<V, W> {
             Self::Dashboard => None,
         }
     }
-
-    fn page_id(&self) -> Option<PaneId> {
-        match self {
-            Self::Page { id, .. } => Some(*id),
-            Self::Terminal { .. } | Self::Dashboard => None,
-        }
-    }
 }
 
 /// The workspace of one window, with the terminals and pages it opens and the dashboard listing the terminals.
@@ -152,8 +145,8 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
 
     /// Hands a key release to the focused pane when it is a page, which a script in it may listen for; no other pane wants releases.
     pub fn key_released(&mut self, stroke: &KeyStroke) {
-        if let Some(Pane::Page { view, control, .. }) = self.workspace.strip_mut().focused_mut() {
-            control.key(view.as_ref(), stroke);
+        if let Some((view, control)) = self.focused_page() {
+            control.key(view, stroke);
         }
     }
 
@@ -165,24 +158,22 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
 
     /// Acts on the prompt open over the focused page and closes it; nothing happens when no prompt is open.
     pub fn submit_prompt(&mut self) {
-        if let Some(Pane::Page { view, control, .. }) = self.workspace.strip_mut().focused_mut() {
-            control.submit(view.as_ref());
+        if let Some((view, control)) = self.focused_page() {
+            control.submit(view);
         }
     }
 
     /// Closes whatever is open over the focused page.
     pub fn dismiss_prompt(&mut self) {
-        if let Some(Pane::Page { control, .. }) = self.workspace.strip_mut().focused_mut() {
+        if let Some((_, control)) = self.focused_page() {
             control.dismiss();
         }
     }
 
     /// The text of the prompt open over the focused page, for the UI to edit in place.
     pub fn prompt_mut(&mut self) -> Option<&mut String> {
-        match self.workspace.strip_mut().focused_mut() {
-            Some(Pane::Page { control, .. }) => control.prompt_mut(),
-            _ => None,
-        }
+        self.focused_page()
+            .and_then(|(_, control)| control.prompt_mut())
     }
 
     /// Opens `url` in a new page column right of the focused one.
@@ -219,12 +210,15 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
                 Flow::Continue
             }
             AppEvent::Clickables { pane, targets } => {
-                let page = self
+                let control = self
                     .workspace
                     .strip_mut()
                     .items_mut()
-                    .find(|item| item.page_id() == Some(pane));
-                if let Some(Pane::Page { control, .. }) = page {
+                    .find_map(|item| match item {
+                        Pane::Page { id, control, .. } if *id == pane => Some(control),
+                        _ => None,
+                    });
+                if let Some(control) = control {
                     control.clickables(targets);
                 }
                 Flow::Continue
@@ -341,6 +335,13 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
                 .focus_where(|pane| pane.terminal_id() == Some(picked));
         }
         Ok(Flow::Continue)
+    }
+
+    fn focused_page(&mut self) -> Option<(&P::Page, &mut PageControl)> {
+        match self.workspace.strip_mut().focused_mut() {
+            Some(Pane::Page { view, control, .. }) => Some((&**view, control)),
+            _ => None,
+        }
     }
 
     /// Closes what is open over every page but the focused one, as a prompt or hints belong to the page being worked on.
