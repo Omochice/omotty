@@ -42,8 +42,19 @@
         # SpiderMonkey takes far longer to build than everything else, so mozjs_sys links the
         # archive it publishes for each release instead of the one its build script would download.
         mozjsArchive =
-          (pkgs.callPackage ./_sources/generated.nix { })
-          ."libmozjs-${pkgs.stdenv.hostPlatform.rust.rustcTarget}".src;
+          let
+            source =
+              (pkgs.callPackage ./_sources/generated.nix { })
+              ."libmozjs-${pkgs.stdenv.hostPlatform.rust.rustcTarget}";
+            lockedVersion =
+              (pkgs.lib.findSingle (package: package.name == "mozjs_sys") null null
+                (builtins.fromTOML (builtins.readFile ./Cargo.lock)).package
+              ).version;
+          in
+          # Evaluation fails here so that a lockfile update that skipped `nix run .#nvfetcher` cannot build against the archive of another release.
+          assert pkgs.lib.assertMsg (source.version == lockedVersion)
+            "_sources has the SpiderMonkey archive of mozjs_sys ${source.version}, but Cargo.lock pins ${lockedVersion}; run `nix run .#nvfetcher`";
+          source.src;
         # Only the Rust sources, so that editing the flake or docs does not rebuild the app.
         src = pkgs.lib.fileset.toSource {
           root = ./.;
