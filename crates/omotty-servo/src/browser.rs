@@ -1,6 +1,5 @@
 //! The one Servo of a window, started for the first page it is asked for.
 
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -77,12 +76,7 @@ impl Pages for Browser {
                 .map_err(|err| anyhow::anyhow!("{err:?}"))
                 .context("create the page's GL context")?,
         );
-        let shared = Shared {
-            frame_ready: Rc::new(Cell::new(false)),
-            title: Rc::new(RefCell::new(None)),
-            editing: Rc::new(Cell::new(None)),
-            editable_focused: Rc::new(Cell::new(false)),
-        };
+        let shared = Shared::default();
         let delegate = Delegate {
             events: Arc::clone(&self.events),
             shared: shared.clone(),
