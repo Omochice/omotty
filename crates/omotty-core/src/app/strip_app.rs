@@ -278,16 +278,8 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
     ///
     /// The pages close with their columns, before the engine behind them goes.
     pub fn into_terminals(self) -> T {
-        let Self {
-            workspace,
-            pages,
-            terminals,
-            ..
-        } = self;
         // Open sessions are not destroyed, so that quitting the app keeps them for a later attach, as closing a felis window does.
-        drop(workspace);
-        drop(pages);
-        terminals
+        self.terminals
     }
 
     /// Closes the column of the terminal named `pane`, whose session has ended.
