@@ -411,10 +411,10 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState};
+    use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState, rect, release};
     use crate::app::page_control::Overlay;
     use crate::app::workspace::APP_TITLE;
-    use crate::domain::geometry::{Point, Rect};
+    use crate::domain::geometry::Point;
     use crate::domain::key_stroke::KeyCode;
     use crate::domain::pty_keys::{Key, KeyInput};
     use crate::domain::strip_keys::Modifiers;
@@ -837,10 +837,7 @@ mod tests {
         let (mut app, log, pages) = app_with_pages(&[]);
         open_page(&mut app);
         let pressed = stroke(typed("x"));
-        let released = KeyStroke {
-            pressed: false,
-            ..pressed.clone()
-        };
+        let released = release(&pressed);
         app.key(Some(chord(Modifiers::default(), "x")), &pressed)
             .unwrap();
         app.key_released(&released);
@@ -856,10 +853,7 @@ mod tests {
         let (mut app, log, pages) = app_with_pages(&[]);
         open_page(&mut app);
         press(&mut app, ALT, "h");
-        app.key_released(&KeyStroke {
-            pressed: false,
-            ..stroke(typed("x"))
-        });
+        app.key_released(&release(&stroke(typed("x"))));
         assert!(pages.borrow().calls.is_empty());
         assert!(log.borrow().keys.is_empty());
     }
@@ -871,14 +865,6 @@ mod tests {
         open_page(&mut app);
         drop(app.into_terminals());
         assert_eq!(pages.borrow().dropped, vec!["page", "page", "pages"]);
-    }
-    fn rect(left: f64, top: f64) -> Rect {
-        Rect {
-            left,
-            top,
-            width: 10.0,
-            height: 20.0,
-        }
     }
 
     fn focused_hints_open(app: &App) -> bool {
@@ -905,10 +891,7 @@ mod tests {
         open_page(&mut app);
         let j = stroke(typed("j"));
         app.key(Some(chord(Modifiers::default(), "j")), &j).unwrap();
-        app.key_released(&KeyStroke {
-            pressed: false,
-            ..j
-        });
+        app.key_released(&release(&j));
         assert_eq!(pages.borrow().calls, vec![Call::Scroll(Scroll::StepDown)]);
     }
 
