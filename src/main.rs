@@ -268,12 +268,12 @@ impl ApplicationHandler<UserEvent> for App {
                 match key(&mut running.app, &event, running.modifiers) {
                     Ok(Flow::Continue) => running.window.request_redraw(),
                     Ok(Flow::Quit) => self.shut_down(event_loop),
-                    Err(OpenFailed::Terminal(err)) => {
-                        eprintln!("omotty: open a terminal: {err:#}");
-                        running.window.request_redraw();
-                    }
-                    Err(OpenFailed::Page(err)) => {
-                        eprintln!("omotty: open a page: {err:#}");
+                    Err(failed) => {
+                        let (noun, err) = match failed {
+                            OpenFailed::Terminal(err) => ("terminal", err),
+                            OpenFailed::Page(err) => ("page", err),
+                        };
+                        eprintln!("omotty: open a {noun}: {err:#}");
                         running.window.request_redraw();
                     }
                 }
