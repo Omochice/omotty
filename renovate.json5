@@ -1,0 +1,19 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "github>Omochice/personal-renovate-config#v3.1.0",
+  ],
+  cargo: {
+    // The SpiderMonkey archives in _sources follow the mozjs_sys that Cargo.lock pins, so they are fetched again whenever a crate is updated.
+    // Renovate does not track them as a dependency of their own, because the newest release of servo/mozjs is not the one the lockfile asks for.
+    postUpgradeTasks: {
+      commands: [
+        "nix run .#nvfetcher",
+      ],
+      fileFilters: [
+        "_sources/*",
+      ],
+      executionMode: "branch",
+    },
+  },
+}
