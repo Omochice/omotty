@@ -4,6 +4,7 @@ use crate::domain::geometry::Rect;
 use crate::domain::pane_id::PaneId;
 use crate::domain::program_status::StatusEvent;
 use crate::domain::working_dir::CwdChange;
+use crate::port::pages::ClickablesRequest;
 
 /// What wakes the app's event loop from another thread.
 #[derive(Debug)]
@@ -25,6 +26,8 @@ pub enum AppEvent {
     Clickables {
         /// The column of the page.
         pane: PaneId,
+        /// The request this answers.
+        request: ClickablesRequest,
         /// The clickable elements, in device pixels from the page's top-left corner.
         targets: Vec<Rect>,
     },

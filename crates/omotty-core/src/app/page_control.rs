@@ -10,7 +10,7 @@ use crate::domain::hints::{HintPicker, Pick};
 use crate::domain::key_stroke::{KeyCode, KeyStroke};
 use crate::domain::page_keys::{KeyOutcome, PageCommand, PageKeys};
 use crate::domain::pty_keys::Key;
-use crate::port::pages::Page;
+use crate::port::pages::{ClickablesRequest, Page};
 
 /// What a prompt over a page asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +50,10 @@ pub struct PageControl {
     /// Keys whose press reached the page, so that only their release follows it there.
     forwarded: HashSet<KeyCode>,
     overlay: Overlay,
-    /// Whether `f` asked the page for its clickables and no answer has come, so that a late answer opens nothing.
-    awaiting_clickables: bool,
+    /// The request for clickables `f` sent last, from which the next is numbered.
+    last_request: ClickablesRequest,
+    /// The request for clickables whose answer may still open hints, so that a late answer, or one to an earlier request, opens nothing.
+    awaited: Option<ClickablesRequest>,
 }
 
 impl PageControl {
@@ -90,7 +92,7 @@ impl PageControl {
             _ => {
                 if escape {
                     self.keys.cancel();
-                    self.awaiting_clickables = false;
+                    self.awaited = None;
                 }
                 self.forward(page, stroke);
                 return;
@@ -103,12 +105,15 @@ impl PageControl {
         }
     }
 
-    /// Labels `targets`, the page's answer to `f`, unless the answer is no longer wanted.
+    /// Labels `targets`, the page's answer to `request`, unless the answer is no longer wanted.
     ///
-    /// An answer is dropped once Escape, a focus change or something else opening over the page has moved on from the request.
-    pub fn clickables(&mut self, targets: Vec<Rect>) {
-        if !std::mem::take(&mut self.awaiting_clickables) || !matches!(self.overlay, Overlay::None)
-        {
+    /// Only the answer to the latest `f` is wanted, and not once Escape, a focus change or something else opening over the page has moved on from it.
+    pub fn clickables(&mut self, request: ClickablesRequest, targets: Vec<Rect>) {
+        if self.awaited != Some(request) {
+            return;
+        }
+        self.awaited = None;
+        if !matches!(self.overlay, Overlay::None) {
             return;
         }
         if !targets.is_empty() {
@@ -122,7 +127,7 @@ impl PageControl {
     /// Closes whatever is open over the page and forgets any answer still awaited.
     pub fn dismiss(&mut self) {
         self.overlay = Overlay::None;
-        self.awaiting_clickables = false;
+        self.awaited = None;
     }
 
     /// Acts on the prompt's text and closes it: loads the address or search typed, or finds the text on `page`.
@@ -181,8 +186,9 @@ impl PageControl {
             PageCommand::NextMatch => page.next_match(),
             PageCommand::PreviousMatch => page.previous_match(),
             PageCommand::Hints => {
-                self.awaiting_clickables = true;
-                page.find_clickables();
+                self.last_request = self.last_request.next();
+                self.awaited = Some(self.last_request);
+                page.find_clickables(self.last_request);
             }
         }
     }
@@ -271,6 +277,17 @@ mod tests {
                     _ => None,
                 })
                 .collect()
+        }
+
+        /// Every request for clickables the page received, in order.
+        fn requests(&self) -> Vec<ClickablesRequest> {
+            self.log.borrow().clickables_requests.clone()
+        }
+
+        /// Answers the latest request for clickables with `targets`.
+        fn answer(&mut self, targets: Vec<Rect>) {
+            let request = *self.requests().last().expect("no request to answer");
+            self.control.clickables(request, targets);
         }
 
         fn hints_open(&self) -> bool {
@@ -422,8 +439,7 @@ mod tests {
         let mut rig = rig();
         rig.key(&press("f"));
         assert_eq!(rig.calls(), vec![Call::FindClickables]);
-        rig.control
-            .clickables(vec![rect(0.0, 0.0), rect(100.0, 200.0), rect(300.0, 400.0)]);
+        rig.answer(vec![rect(0.0, 0.0), rect(100.0, 200.0), rect(300.0, 400.0)]);
         assert!(rig.hints_open());
         rig.type_text("s");
         assert_eq!(
@@ -440,7 +456,7 @@ mod tests {
     fn a_key_no_label_starts_with_closes_the_hints_without_a_click() {
         let mut rig = rig();
         rig.key(&press("f"));
-        rig.control.clickables(vec![rect(0.0, 0.0), rect(1.0, 1.0)]);
+        rig.answer(vec![rect(0.0, 0.0), rect(1.0, 1.0)]);
         rig.type_text("z");
         assert_eq!(rig.calls(), vec![Call::FindClickables]);
         assert!(!rig.hints_open());
@@ -450,7 +466,7 @@ mod tests {
     fn no_clickables_open_no_hints() {
         let mut rig = rig();
         rig.key(&press("f"));
-        rig.control.clickables(Vec::new());
+        rig.answer(Vec::new());
         assert!(!rig.hints_open());
         rig.key(&press("j"));
         assert_eq!(
@@ -464,18 +480,36 @@ mod tests {
         let mut rig = rig();
         rig.key(&press("f"));
         rig.key(&named(Key::Escape));
-        rig.control.clickables(vec![rect(0.0, 0.0)]);
+        rig.answer(vec![rect(0.0, 0.0)]);
         assert!(!rig.hints_open());
         rig.key(&press("f"));
         rig.control.dismiss();
-        rig.control.clickables(vec![rect(0.0, 0.0)]);
+        rig.answer(vec![rect(0.0, 0.0)]);
         assert!(!rig.hints_open());
     }
 
     #[test]
-    fn clickables_never_asked_for_open_nothing() {
+    fn only_the_answer_to_the_latest_request_opens_the_hints() {
         let mut rig = rig();
-        rig.control.clickables(vec![rect(0.0, 0.0)]);
+        rig.key(&press("f"));
+        rig.key(&named(Key::Escape));
+        rig.key(&press("f"));
+        let [first, latest] = rig.requests()[..] else {
+            panic!("expected two requests, got {:?}", rig.requests());
+        };
+        rig.control.clickables(first, vec![rect(0.0, 0.0)]);
+        assert!(!rig.hints_open());
+        rig.control.clickables(latest, vec![rect(0.0, 0.0)]);
+        assert!(rig.hints_open());
+    }
+
+    #[test]
+    fn clickables_never_asked_for_open_nothing() {
+        let mut other = rig();
+        other.key(&press("f"));
+        let mut rig = rig();
+        rig.control
+            .clickables(other.requests()[0], vec![rect(0.0, 0.0)]);
         assert!(!rig.hints_open());
     }
 
@@ -527,7 +561,7 @@ mod tests {
     fn the_release_of_a_hint_key_is_kept_from_the_page() {
         let mut rig = rig();
         rig.key(&press("f"));
-        rig.control.clickables(vec![rect(0.0, 0.0), rect(1.0, 1.0)]);
+        rig.answer(vec![rect(0.0, 0.0), rect(1.0, 1.0)]);
         let a = press("a");
         rig.key(&a);
         rig.key(&release(&a));
