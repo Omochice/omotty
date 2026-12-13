@@ -11,7 +11,7 @@ pub fn resolve(input: &str) -> Option<Url> {
         return None;
     }
     if input.contains("://") {
-        return Url::parse(input).ok();
+        return Url::parse(input).ok().or_else(|| search(input));
     }
     if input.chars().any(char::is_whitespace) {
         return search(input);
@@ -80,6 +80,14 @@ mod tests {
         assert_eq!(
             resolved("rust"),
             Some("https://duckduckgo.com/?q=rust".to_owned())
+        );
+    }
+
+    #[test]
+    fn text_quoting_an_address_inside_it_becomes_a_search() {
+        assert_eq!(
+            resolved("how https://example.com works"),
+            Some("https://duckduckgo.com/?q=how+https%3A%2F%2Fexample.com+works".to_owned())
         );
     }
 
