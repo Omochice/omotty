@@ -378,7 +378,11 @@ impl WebViewDelegate for Delegate {
     // A page can put the focus in an editable element as it loads, before any click or key would ask.
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         match status {
-            LoadStatus::Started => self.shared.editable_focused.set(false),
+            // Servo hides no control of a document that is gone, so an input method shown for the old document would otherwise be remembered forever.
+            LoadStatus::Started => {
+                self.shared.editing.set(None);
+                self.shared.editable_focused.set(false);
+            }
             LoadStatus::Complete => {
                 ask_editable_focused(&webview, self.shared.editable_focused.clone())
             }
