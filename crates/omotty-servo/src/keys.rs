@@ -14,6 +14,7 @@ pub fn keyboard_event(stroke: &KeyStroke) -> KeyboardEvent {
             KeyState::Up
         },
         key: dom_key(&stroke.input),
+        code: stroke.position,
         modifiers: dom_modifiers(stroke.input.modifiers),
         repeat: stroke.repeat,
         ..KeyboardEvent::default()
@@ -63,7 +64,7 @@ fn dom_modifiers(modifiers: Modifiers) -> DomModifiers {
 
 #[cfg(test)]
 mod tests {
-    use omotty_core::domain::key_stroke::KeyCode;
+    use omotty_core::domain::key_stroke::{Code, KeyCode};
 
     use super::*;
 
@@ -75,6 +76,7 @@ mod tests {
                 modifiers,
             },
             code: KeyCode(1),
+            position: Code::Unidentified,
             pressed,
             repeat: false,
         }
@@ -91,6 +93,20 @@ mod tests {
         assert_eq!(event.key, DomKey::Character("j".to_owned()));
         assert_eq!(event.state, KeyState::Down);
         assert!(event.modifiers.is_empty());
+    }
+
+    #[test]
+    fn the_key_keeps_its_position_whatever_it_types() {
+        let event = keyboard_event(&KeyStroke {
+            position: Code::KeyQ,
+            ..stroke(
+                Key::Character("a".to_owned()),
+                Some("a"),
+                Modifiers::default(),
+                true,
+            )
+        });
+        assert_eq!(event.code, Code::KeyQ);
     }
 
     #[test]

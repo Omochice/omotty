@@ -1,4 +1,5 @@
 [dependencies]
+keyboard-types = { version = "0.8.3", default-features = false }
 percent-encoding = "2"
 url = "2"
 
