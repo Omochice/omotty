@@ -1,20 +1,27 @@
 //! The Vim-like keys a page answers to while nothing on it takes text, in the manner of Surfingkeys.
 
+/// How far a page is asked to scroll, in steps the page sizes itself, because only it knows its height and its CSS pixel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scroll {
+    /// Down by one step, as `j` does.
+    StepDown,
+    /// Up by one step, as `k` does.
+    StepUp,
+    /// Down by half the page's height.
+    HalfPageDown,
+    /// Up by half the page's height.
+    HalfPageUp,
+    /// To the top.
+    Top,
+    /// To the bottom.
+    Bottom,
+}
+
 /// What a key sequence asks of a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageCommand {
-    /// Scrolls down by a step.
-    ScrollDown,
-    /// Scrolls up by a step.
-    ScrollUp,
-    /// Scrolls down by half the page's height.
-    HalfPageDown,
-    /// Scrolls up by half the page's height.
-    HalfPageUp,
-    /// Scrolls to the top.
-    Top,
-    /// Scrolls to the bottom.
-    Bottom,
+    /// Scrolls the page.
+    Scroll(Scroll),
     /// Goes back in history.
     Back,
     /// Goes forward in history.
@@ -34,12 +41,12 @@ pub enum PageCommand {
 }
 
 const BINDINGS: &[(&str, PageCommand)] = &[
-    ("j", PageCommand::ScrollDown),
-    ("k", PageCommand::ScrollUp),
-    ("d", PageCommand::HalfPageDown),
-    ("u", PageCommand::HalfPageUp),
-    ("gg", PageCommand::Top),
-    ("G", PageCommand::Bottom),
+    ("j", PageCommand::Scroll(Scroll::StepDown)),
+    ("k", PageCommand::Scroll(Scroll::StepUp)),
+    ("d", PageCommand::Scroll(Scroll::HalfPageDown)),
+    ("u", PageCommand::Scroll(Scroll::HalfPageUp)),
+    ("gg", PageCommand::Scroll(Scroll::Top)),
+    ("G", PageCommand::Scroll(Scroll::Bottom)),
     ("H", PageCommand::Back),
     ("L", PageCommand::Forward),
     ("r", PageCommand::Reload),
@@ -96,16 +103,22 @@ mod tests {
         let mut keys = PageKeys::default();
         assert_eq!(
             keys.press("j"),
-            KeyOutcome::Command(PageCommand::ScrollDown)
+            KeyOutcome::Command(PageCommand::Scroll(Scroll::StepDown))
         );
-        assert_eq!(keys.press("G"), KeyOutcome::Command(PageCommand::Bottom));
+        assert_eq!(
+            keys.press("G"),
+            KeyOutcome::Command(PageCommand::Scroll(Scroll::Bottom))
+        );
     }
 
     #[test]
     fn the_first_key_of_a_sequence_is_held_until_the_sequence_completes() {
         let mut keys = PageKeys::default();
         assert_eq!(keys.press("g"), KeyOutcome::Pending);
-        assert_eq!(keys.press("g"), KeyOutcome::Command(PageCommand::Top));
+        assert_eq!(
+            keys.press("g"),
+            KeyOutcome::Command(PageCommand::Scroll(Scroll::Top))
+        );
     }
 
     #[test]
@@ -115,7 +128,7 @@ mod tests {
         assert_eq!(keys.press("x"), KeyOutcome::Unbound);
         assert_eq!(
             keys.press("j"),
-            KeyOutcome::Command(PageCommand::ScrollDown)
+            KeyOutcome::Command(PageCommand::Scroll(Scroll::StepDown))
         );
     }
 
@@ -126,7 +139,7 @@ mod tests {
         keys.cancel();
         assert_eq!(
             keys.press("j"),
-            KeyOutcome::Command(PageCommand::ScrollDown)
+            KeyOutcome::Command(PageCommand::Scroll(Scroll::StepDown))
         );
     }
 
