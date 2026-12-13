@@ -50,7 +50,6 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      # octocov comments on the pull request and keeps the report of main as an artifact that later runs diff against.
       pull-requests: write
       actions: write
     steps:

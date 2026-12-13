@@ -255,7 +255,6 @@
             ))
           ]
           // {
-            # Only what measuring the crates without Servo needs, so that the CI job fetches neither the SpiderMonkey archive nor the hooks.
             coverage = pkgs.mkShell {
               buildInputs = with pkgs; [
                 cargo
