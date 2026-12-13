@@ -41,6 +41,11 @@ impl StripView {
         let columns = layout.columns.iter().zip(panes);
         let mut prompt_action = None;
         for (index, (placement, pane)) in columns.enumerate() {
+            let is_focused = index == focused;
+            // Told before the visibility check, because Servo keeps a page's focus until told otherwise and a page scrolled out of view is never painted.
+            if let Pane::Page { view, .. } = pane {
+                view.set_focused(is_focused);
+            }
             let outer = Rect::from_min_size(
                 pos2(area.left() + placement.x - self.offset, area.top() + GAP),
                 vec2(placement.width, height),
@@ -51,7 +56,6 @@ impl StripView {
                 }
                 continue;
             }
-            let is_focused = index == focused;
             let color = if is_focused {
                 FOCUSED_BORDER
             } else {
@@ -64,15 +68,9 @@ impl StripView {
                     view.paint(&painter, inner, pixels_per_point, is_focused);
                 }
                 Pane::Page { id, view, control } => {
-                    let action = self.pages.paint(
-                        *id,
-                        view,
-                        control,
-                        &painter,
-                        inner,
-                        pixels_per_point,
-                        is_focused,
-                    );
+                    let action =
+                        self.pages
+                            .paint(*id, view, control, &painter, inner, pixels_per_point);
                     prompt_action = action.or(prompt_action);
                 }
                 Pane::Dashboard => dashboard::paint(state, &painter, inner),
