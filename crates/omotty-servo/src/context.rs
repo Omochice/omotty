@@ -48,9 +48,16 @@ impl PageContext {
         };
         let descriptor = device.create_context_descriptor(&ContextAttributes { flags, version })?;
         let mut context = device.create_context(&descriptor, None)?;
-        let surface = new_surface(&device, &context, size)?;
-        bind(&device, &mut context, surface)?;
-        device.make_context_current(&context)?;
+        let ready = (|| {
+            let surface = new_surface(&device, &context, size)?;
+            bind(&device, &mut context, surface)?;
+            device.make_context_current(&context)
+        })();
+        if let Err(err) = ready {
+            // surfman panics when a context is dropped without being destroyed, so `?` would crash instead of returning the error.
+            let _ = device.destroy_context(&mut context);
+            return Err(err);
+        }
         // SAFETY: the context the functions belong to is current on this thread.
         let gleam = unsafe {
             match connection.gl_api() {
