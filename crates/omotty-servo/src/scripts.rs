@@ -34,16 +34,29 @@ pub const BLUR: &str = "document.activeElement && document.activeElement.blur()"
 pub const EDITABLE_FOCUSED: &str =
     "!!(document.activeElement && document.activeElement.isContentEditable)";
 
-/// Finds every occurrence of `text`, ignoring case, and selects the first.
+/// Finds every occurrence of `text` the page renders, ignoring case, and selects the first.
+///
+/// Text the page does not render, such as that of a script, a style sheet or a hidden element, is skipped, since selecting it would show nothing.
 pub fn find(text: &str) -> String {
     format!(
         r#"(() => {{
   const needle = {needle}.toLowerCase();
   const matches = [];
+  // Asking the text node itself through a Range would be simpler, but Servo gives text no client rects.
+  // An element shown with display: contents has none of its own either, so the box that decides is that of the nearest ancestor that makes one.
+  const rendered = (node) => {{
+    let element = node.parentElement;
+    while (element && getComputedStyle(element).getPropertyValue("display") === "contents") {{
+      element = element.parentElement;
+    }}
+    return element === null || element.getClientRects().length > 0;
+  }};
   if (needle !== "" && document.body) {{
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {{
       const haystack = node.data.toLowerCase();
+      // A filter on the walker would look up the style of every text node, where only those holding a match need it.
+      if (!haystack.includes(needle) || !rendered(node)) continue;
       for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) {{
         matches.push([node, at]);
       }}
