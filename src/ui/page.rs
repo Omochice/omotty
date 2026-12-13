@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::text::{CCursor, CCursorRange};
-use egui::{Color32, FontId, Rect, Stroke, StrokeKind, TextureId, Vec2, pos2, vec2};
+use egui::{Color32, FontId, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2, pos2, vec2};
 use omotty_core::app::page_control::{Overlay, PageControl, Purpose};
 use omotty_core::domain::hints::HintPicker;
 use omotty_core::domain::pane_id::PaneId;
@@ -36,6 +36,8 @@ struct PageView {
     prompt_shown: bool,
     /// Where the page was last painted, in device pixels of the window, or nothing while its column is out of view.
     rect_px: Option<Rect>,
+    /// Where the prompt over the page was last painted, in device pixels of the window, or nothing while no prompt is painted.
+    prompt_px: Option<Rect>,
 }
 
 impl PageViews {
@@ -88,6 +90,7 @@ impl PageViews {
         ));
         let view = self.0.entry(pane).or_default();
         view.rect_px = Some(rect_px);
+        view.prompt_px = None;
         if let Some((_, id)) = view.texture {
             // OpenGL writes rows bottom first, so the top of the page is at the bottom of the texture.
             let flipped = Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0));
@@ -107,7 +110,7 @@ impl PageViews {
                 let purpose = *purpose;
                 let wants_focus = !std::mem::replace(&mut view.prompt_shown, true);
                 let text = control.prompt_mut()?;
-                let action = show_prompt(
+                let shown = show_prompt(
                     egui::Id::unique(("page prompt", pane)),
                     painter.ctx(),
                     rect,
@@ -115,6 +118,8 @@ impl PageViews {
                     text,
                     wants_focus,
                 );
+                view.prompt_px = Some(device_rect(shown.response.rect, pixels_per_point));
+                let action = shown.inner;
                 // Reset here rather than left to the next paint without a prompt, because a key can reopen the prompt before that paint, and the new prompt would then never ask for the focus.
                 view.prompt_shown = action.is_none();
                 action
@@ -126,6 +131,7 @@ impl PageViews {
     pub fn hide(&mut self, pane: PaneId) {
         if let Some(view) = self.0.get_mut(&pane) {
             view.rect_px = None;
+            view.prompt_px = None;
         }
     }
 
@@ -144,15 +150,17 @@ impl PageViews {
         ))
     }
 
-    /// `position`, in device pixels of the window, relative to the top-left corner of the page in `pane`, when it lies on the page.
+    /// `position`, in device pixels of the window, relative to the top-left corner of the page in `pane`, when it lies on the page and off the prompt over it.
     pub fn local(
         &self,
         pane: PaneId,
         position: PhysicalPosition<f64>,
     ) -> Option<PhysicalPosition<f64>> {
-        let rect_px = self.0.get(&pane)?.rect_px?;
+        let view = self.0.get(&pane)?;
+        let rect_px = view.rect_px?;
         let at = pos2(position.x as f32, position.y as f32);
-        rect_px.contains(at).then(|| relative_to(rect_px, position))
+        view.takes_pointer_at(at)
+            .then(|| relative_to(rect_px, position))
     }
 }
 
@@ -176,6 +184,12 @@ fn nearest_on_page(size: Vec2, local: PhysicalPosition<f64>) -> PhysicalPosition
 }
 
 impl PageView {
+    /// Whether the pointer at `at`, in device pixels of the window, is on the page rather than off it or on the prompt that egui handles.
+    fn takes_pointer_at(&self, at: Pos2) -> bool {
+        self.rect_px.is_some_and(|page| page.contains(at))
+            && !self.prompt_px.is_some_and(|prompt| prompt.contains(at))
+    }
+
     fn follow(
         &mut self,
         generation: u64,
@@ -258,7 +272,7 @@ fn prompt_rect(purpose: Purpose, page: Rect) -> Rect {
     }
 }
 
-/// Shows the prompt editing `text` over the page painted at `rect`, and reports how it was left once it loses the focus.
+/// Shows the prompt editing `text` over the page painted at `rect`, and reports where it was shown and how it was left once it loses the focus.
 fn show_prompt(
     id: egui::Id,
     ctx: &egui::Context,
@@ -266,10 +280,10 @@ fn show_prompt(
     purpose: Purpose,
     text: &mut String,
     wants_focus: bool,
-) -> Option<PromptAction> {
+) -> egui::InnerResponse<Option<PromptAction>> {
     let bar = prompt_rect(purpose, rect);
     let mut outcome = None;
-    egui::Area::new(id)
+    let shown = egui::Area::new(id)
         // A fade would need frames the event loop does not draw unless something changes.
         .fade_in(false)
         .order(egui::Order::Foreground)
@@ -306,7 +320,7 @@ fn show_prompt(
                     });
                 });
         });
-    outcome
+    egui::InnerResponse::new(outcome, shown.response)
 }
 
 /// Selects the whole of `text` in the text field `id`, so that typing replaces it.
@@ -324,6 +338,43 @@ fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn page_with_prompt(prompt_px: Option<Rect>) -> PageView {
+        PageView {
+            rect_px: Some(Rect::from_min_max(pos2(100.0, 0.0), pos2(500.0, 400.0))),
+            prompt_px,
+            ..PageView::default()
+        }
+    }
+
+    fn prompt() -> Option<Rect> {
+        Some(Rect::from_min_max(pos2(140.0, 150.0), pos2(460.0, 180.0)))
+    }
+
+    #[test]
+    fn the_pointer_on_a_page_without_a_prompt_reaches_it() {
+        assert!(page_with_prompt(None).takes_pointer_at(pos2(300.0, 160.0)));
+    }
+
+    #[test]
+    fn the_pointer_beside_the_prompt_reaches_the_page() {
+        assert!(page_with_prompt(prompt()).takes_pointer_at(pos2(300.0, 300.0)));
+    }
+
+    #[test]
+    fn the_pointer_on_the_prompt_stays_off_the_page() {
+        assert!(!page_with_prompt(prompt()).takes_pointer_at(pos2(300.0, 160.0)));
+    }
+
+    #[test]
+    fn the_pointer_off_the_page_stays_off_it() {
+        assert!(!page_with_prompt(None).takes_pointer_at(pos2(50.0, 160.0)));
+    }
+
+    #[test]
+    fn a_page_out_of_view_takes_no_pointer() {
+        assert!(!PageView::default().takes_pointer_at(pos2(300.0, 160.0)));
+    }
 
     #[test]
     fn a_point_on_the_page_stays_where_it_is() {
