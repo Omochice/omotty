@@ -100,15 +100,6 @@ impl StripView {
         self.pages.prepare(pages, device, renderer);
     }
 
-    /// Follows the window to a display with another scale factor.
-    pub fn set_scale_factor(app: &mut StripApp<TerminalSpawner, Browser>, scale_factor: f64) {
-        for pane in app.panes_mut().0 {
-            if let Pane::Page { view, .. } = pane {
-                view.set_scale_factor(scale_factor);
-            }
-        }
-    }
-
     /// `position` is in device pixels of the window.
     pub fn pointer_moved(
         &mut self,
@@ -166,5 +157,14 @@ impl StripView {
             }
             Pane::Terminal { .. } | Pane::Dashboard => None,
         })
+    }
+}
+
+/// Follows the window to a display with another scale factor.
+pub fn set_scale_factor(app: &mut StripApp<TerminalSpawner, Browser>, scale_factor: f64) {
+    for pane in app.panes_mut().0 {
+        if let Pane::Page { view, .. } = pane {
+            view.set_scale_factor(scale_factor);
+        }
     }
 }

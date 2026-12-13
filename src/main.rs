@@ -29,7 +29,7 @@ use crate::input::chord::chord;
 use crate::input::key_input::key_stroke;
 use crate::ui::egui_fonts;
 use crate::ui::gpu::Gpu;
-use crate::ui::strip_view::StripView;
+use crate::ui::strip_view::{self, StripView};
 use crate::ui::terminal::TerminalSpawner;
 
 /// The page Alt+B opens.
@@ -250,7 +250,7 @@ impl ApplicationHandler<UserEvent> for App {
                     .app
                     .pages_mut()
                     .set_viewport(running.window.inner_size(), scale_factor);
-                StripView::set_scale_factor(&mut running.app, scale_factor);
+                strip_view::set_scale_factor(&mut running.app, scale_factor);
                 running.window.request_redraw();
             }
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
