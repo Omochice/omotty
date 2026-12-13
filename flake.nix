@@ -167,7 +167,6 @@
               # Through the rust shell rather than the hook's own cargo, because checking the workspace runs the build scripts of Servo's dependencies, which need the SpiderMonkey archive and bindgen's environment that only the shell sets.
               entry = "nix develop .#rust --command cargo clippy --workspace --all-targets -- -D warnings";
               files = "\\.rs$|Cargo\\.(toml|lock)$";
-              # Before a push rather than each commit, because a change to the dependencies makes the next run check Servo again for minutes.
               stages = [ "pre-push" ];
             };
             # Claude Code sets CLAUDECODE; humans are covered by the pre-push hook
