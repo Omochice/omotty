@@ -10,7 +10,7 @@ use crate::domain::hints::{HintPicker, Pick};
 use crate::domain::key_stroke::{KeyCode, KeyStroke};
 use crate::domain::page_keys::{KeyOutcome, PageCommand, PageKeys};
 use crate::domain::pty_keys::Key;
-use crate::port::pages::{Page, Scroll};
+use crate::port::pages::Page;
 
 /// What a prompt over a page asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,12 +165,7 @@ impl PageControl {
 
     fn run(&mut self, page: &impl Page, command: PageCommand) {
         match command {
-            PageCommand::ScrollDown => page.scroll(Scroll::StepDown),
-            PageCommand::ScrollUp => page.scroll(Scroll::StepUp),
-            PageCommand::HalfPageDown => page.scroll(Scroll::HalfPageDown),
-            PageCommand::HalfPageUp => page.scroll(Scroll::HalfPageUp),
-            PageCommand::Top => page.scroll(Scroll::Top),
-            PageCommand::Bottom => page.scroll(Scroll::Bottom),
+            PageCommand::Scroll(by) => page.scroll(by),
             PageCommand::Back => page.back(),
             PageCommand::Forward => page.forward(),
             PageCommand::Reload => page.reload(),
@@ -222,6 +217,7 @@ mod tests {
     use super::*;
     use crate::app::fake_page::{Call, FakePage, PageLog, PageState};
     use crate::domain::geometry::Point;
+    use crate::domain::page_keys::Scroll;
     use crate::domain::pane_id::PaneIds;
     use crate::domain::pty_keys::KeyInput;
     use crate::domain::strip_keys::Modifiers;

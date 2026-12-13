@@ -5,24 +5,8 @@ pub use url::Url;
 
 use crate::domain::geometry::Point;
 use crate::domain::key_stroke::KeyStroke;
+pub use crate::domain::page_keys::Scroll;
 use crate::domain::pane_id::PaneId;
-
-/// How far a page is asked to scroll, in steps the page sizes itself, because only it knows its height and its CSS pixel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scroll {
-    /// Down by one step, as `j` does.
-    StepDown,
-    /// Up by one step, as `k` does.
-    StepUp,
-    /// Down by half the page's height.
-    HalfPageDown,
-    /// Up by half the page's height.
-    HalfPageUp,
-    /// To the top.
-    Top,
-    /// To the bottom.
-    Bottom,
-}
 
 /// A web page shown in one column.
 ///
