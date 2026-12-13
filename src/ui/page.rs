@@ -137,13 +137,16 @@ impl PageViews {
     ) -> Option<PhysicalPosition<f64>> {
         let rect_px = self.0.get(&pane)?.rect_px?;
         let at = pos2(position.x as f32, position.y as f32);
-        rect_px.contains(at).then(|| {
-            PhysicalPosition::new(
-                position.x - f64::from(rect_px.min.x),
-                position.y - f64::from(rect_px.min.y),
-            )
-        })
+        rect_px.contains(at).then(|| relative_to(rect_px, position))
     }
+}
+
+/// `position` relative to the top-left corner of `rect_px`, both in device pixels of the window.
+fn relative_to(rect_px: Rect, position: PhysicalPosition<f64>) -> PhysicalPosition<f64> {
+    PhysicalPosition::new(
+        position.x - f64::from(rect_px.min.x),
+        position.y - f64::from(rect_px.min.y),
+    )
 }
 
 impl PageView {
