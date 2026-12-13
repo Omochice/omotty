@@ -159,8 +159,9 @@ impl WebPage {
     /// Resizes the page to `size`, in device pixels; an empty side is widened to one pixel, which Servo accepts.
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
         let size = PhysicalSize::new(size.width.max(1), size.height.max(1));
-        if size != self.size {
-            self.size = size;
+        self.size = size;
+        // Compared with the context rather than the last request, so a surface that could not be made is tried again.
+        if size != self.context.size() {
             // The webview resizes its rendering context itself.
             self.webview.resize(size);
         }

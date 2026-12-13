@@ -155,12 +155,27 @@ impl RenderingContext for PageContext {
         }
         let device = self.device.borrow();
         let mut context = self.context.borrow_mut();
+        // The replacement is made before the old surface goes, so a failure leaves the page a surface to paint into.
         let replaced = (|| {
-            if let Some(mut old) = device.unbind_surface_from_context(&mut context)? {
-                device.destroy_surface(&mut context, &mut old)?;
+            let mut surface = new_surface(&device, &context, size)?;
+            let old = match device.unbind_surface_from_context(&mut context) {
+                Ok(old) => old,
+                Err(err) => {
+                    let _ = device.destroy_surface(&mut context, &mut surface);
+                    return Err(err);
+                }
+            };
+            if let Err(err) = bind(&device, &mut context, surface) {
+                if let Some(old) = old {
+                    let _ = bind(&device, &mut context, old);
+                }
+                return Err(err);
             }
-            let surface = new_surface(&device, &context, size)?;
-            bind(&device, &mut context, surface)
+            if let Some(mut old) = old {
+                // The replacement is already bound, so failing to free the old one must not undo the resize.
+                let _ = device.destroy_surface(&mut context, &mut old);
+            }
+            Ok(())
         })();
         match replaced {
             Ok(()) => {
