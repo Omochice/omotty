@@ -71,11 +71,7 @@ impl Pages for Browser {
         });
         // Servo refuses an empty surface; the first paint resizes it to the column.
         let size = PhysicalSize::new((self.size.width / 2).max(1), self.size.height.max(1));
-        let context = Rc::new(
-            PageContext::new(size)
-                .map_err(|err| anyhow::anyhow!("{err:?}"))
-                .context("create the page's GL context")?,
-        );
+        let context = Rc::new(PageContext::new(size).context("create the page's GL context")?);
         let shared = Shared::default();
         let delegate = Delegate {
             events: Arc::clone(&self.events),

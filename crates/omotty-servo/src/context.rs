@@ -30,7 +30,11 @@ impl PageContext {
     /// # Errors
     ///
     /// Fails when no OpenGL context or surface of that size can be made.
-    pub fn new(size: PhysicalSize<u32>) -> Result<Self, Error> {
+    pub fn new(size: PhysicalSize<u32>) -> anyhow::Result<Self> {
+        Self::create(size).map_err(surfman_error)
+    }
+
+    fn create(size: PhysicalSize<u32>) -> Result<Self, Error> {
         let connection = Connection::new()?;
         let adapter = connection.create_adapter()?;
         let device = connection.create_device(&adapter)?;
@@ -84,6 +88,13 @@ impl PageContext {
     /// Fails when the surface cannot be detached from the context and put back.
     #[cfg(target_os = "macos")]
     pub fn io_surface(
+        &self,
+    ) -> anyhow::Result<objc2_core_foundation::CFRetained<objc2_io_surface::IOSurfaceRef>> {
+        self.native_surface().map_err(surfman_error)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn native_surface(
         &self,
     ) -> Result<objc2_core_foundation::CFRetained<objc2_io_surface::IOSurfaceRef>, Error> {
         let device = self.device.borrow();
@@ -176,6 +187,11 @@ impl RenderingContext for PageContext {
     fn connection(&self) -> Option<Connection> {
         Some(self.device.borrow().connection())
     }
+}
+
+// surfman's Error implements Debug but not std::error::Error, so neither `?` nor anyhow's Context can take it as it is.
+fn surfman_error(err: Error) -> anyhow::Error {
+    anyhow::anyhow!("{err:?}")
 }
 
 fn new_surface(

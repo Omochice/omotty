@@ -128,7 +128,6 @@ impl WebPage {
             let surface = self
                 .context
                 .io_surface()
-                .map_err(|err| anyhow::anyhow!("{err:?}"))
                 .context("get the page's IOSurface")?;
             let texture = crate::metal_import::texture_from_io_surface(
                 device,
