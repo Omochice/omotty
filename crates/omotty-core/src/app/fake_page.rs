@@ -37,6 +37,8 @@ pub(crate) struct PageState {
 #[derive(Debug, Default)]
 pub(crate) struct PageLog {
     pub calls: Vec<Call>,
+    /// Every key a page was handed, with the page it went to, which `calls` does not tell apart.
+    pub keys: Vec<(PaneId, KeyStroke)>,
     pub opened: Vec<(PaneId, Url)>,
     /// One per opened page, in order, for the test to answer through.
     pub states: Vec<Rc<PageState>>,
@@ -106,6 +108,7 @@ impl Page for FakePage {
 
     fn key(&self, stroke: &KeyStroke) {
         self.record(Call::Key(stroke.clone()));
+        self.log.borrow_mut().keys.push((self.pane, stroke.clone()));
     }
 
     fn click(&self, at: Point) {

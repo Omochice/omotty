@@ -143,10 +143,15 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
         flow
     }
 
-    /// Hands a key release to the focused pane when it is a page, which a script in it may listen for; no other pane wants releases.
+    /// Hands a key release to the page its press went to, which a script in it may listen for; no other pane wants releases.
+    ///
+    /// The focus may have moved since the press, so the release goes by where the press went rather than by where the focus is.
     pub fn key_released(&mut self, stroke: &KeyStroke) {
-        if let Some((view, control)) = self.focused_page() {
-            control.key(view, stroke);
+        // Each control is asked rather than a map from key to page kept here, so that a press is forgotten with the page that closes on it.
+        for pane in self.workspace.strip_mut().items_mut() {
+            if let Pane::Page { view, control, .. } = pane {
+                control.key(view.as_ref(), stroke);
+            }
         }
     }
 
@@ -856,6 +861,55 @@ mod tests {
         app.key_released(&release(&stroke(typed("x"))));
         assert!(pages.borrow().calls.is_empty());
         assert!(log.borrow().keys.is_empty());
+    }
+
+    /// The press of `input` on the physical key `code`, apart from the key every other stroke here is pressed on.
+    fn stroke_on(code: u32, input: KeyInput) -> KeyStroke {
+        KeyStroke {
+            code: KeyCode(code),
+            ..stroke(input)
+        }
+    }
+
+    #[test]
+    fn the_release_of_a_strip_chord_reaches_no_page() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let alt_b = stroke(KeyInput {
+            modifiers: ALT,
+            ..typed("b")
+        });
+        app.key(Some(chord(ALT, "b")), &alt_b).unwrap();
+        app.key_released(&release(&alt_b));
+        assert_eq!(pages.borrow().keys, vec![]);
+    }
+
+    #[test]
+    fn a_key_released_after_the_focus_moved_on_goes_up_on_the_page_it_went_down_on() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        open_page(&mut app);
+        press(&mut app, ALT, "h");
+        let (first, _) = pages.borrow().opened[0].clone();
+        let x = stroke_on(2, typed("x"));
+        app.key(Some(chord(Modifiers::default(), "x")), &x).unwrap();
+        press(&mut app, ALT, "l");
+        app.key_released(&release(&x));
+        assert_eq!(
+            pages.borrow().keys,
+            vec![(first, x.clone()), (first, release(&x))]
+        );
+    }
+
+    #[test]
+    fn a_key_whose_page_closed_before_it_went_up_reaches_no_other_page() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        open_page(&mut app);
+        let x = stroke_on(2, typed("x"));
+        app.key(Some(chord(Modifiers::default(), "x")), &x).unwrap();
+        press(&mut app, CMD, "w");
+        app.key_released(&release(&x));
+        assert_eq!(pages.borrow().keys.len(), 1);
     }
 
     #[test]
