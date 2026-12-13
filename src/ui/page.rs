@@ -217,7 +217,22 @@ fn caption(purpose: Purpose) -> &'static str {
     }
 }
 
-/// Shows the prompt editing `text` along the bottom of `rect`, and reports how it was left once it loses the focus.
+/// Where the prompt for `purpose` goes: the address bar floats two fifths of the way down the page like the Surfingkeys omnibar, the search bar lies along the bottom of the page like its find bar.
+fn prompt_rect(purpose: Purpose, page: Rect) -> Rect {
+    let height = 28.0;
+    match purpose {
+        Purpose::Address => Rect::from_center_size(
+            pos2(page.center().x, page.top() + page.height() * 0.4),
+            vec2(page.width() * 0.8, height),
+        ),
+        Purpose::Search => Rect::from_min_size(
+            pos2(page.left(), page.bottom() - height),
+            vec2(page.width(), height),
+        ),
+    }
+}
+
+/// Shows the prompt editing `text` over the page painted at `rect`, and reports how it was left once it loses the focus.
 fn show_prompt(
     id: egui::Id,
     ctx: &egui::Context,
@@ -226,19 +241,19 @@ fn show_prompt(
     text: &mut String,
     wants_focus: bool,
 ) -> Option<PromptAction> {
-    let height = 28.0;
+    let bar = prompt_rect(purpose, rect);
     let mut outcome = None;
     egui::Area::new(id)
         // A fade would need frames the event loop does not draw unless something changes.
         .fade_in(false)
         .order(egui::Order::Foreground)
-        .fixed_pos(pos2(rect.left(), rect.bottom() - height))
+        .fixed_pos(bar.min)
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(PROMPT_FILL)
                 .inner_margin(6.0)
                 .show(ui, |ui| {
-                    ui.set_width(rect.width() - 12.0);
+                    ui.set_width(bar.width() - 12.0);
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(caption(purpose))
