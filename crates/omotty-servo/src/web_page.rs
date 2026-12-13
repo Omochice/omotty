@@ -54,25 +54,22 @@ pub struct WebPage {
     pane: PaneId,
     events: Arc<dyn EventSink>,
     webview: WebView,
-    /// The text input that holds the focus, while one does.
-    editing: Rc<Cell<Option<EmbedderControlId>>>,
-    /// Whether an element the page made editable holds the focus, as last asked of the page.
-    editable_focused: Rc<Cell<bool>>,
+    shared: Shared,
     context: Rc<PageContext>,
     /// The texture wgpu reads the page from, and the surface generation it was made from.
     texture: Option<(u64, wgpu::Texture)>,
-    frame_ready: Rc<Cell<bool>>,
-    title: Rc<RefCell<Option<String>>>,
     size: PhysicalSize<u32>,
     focused: bool,
 }
 
 /// What a page shares with the delegate that Servo reports to.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Shared {
     pub frame_ready: Rc<Cell<bool>>,
     pub title: Rc<RefCell<Option<String>>>,
+    /// The text input that holds the focus, while one does.
     pub editing: Rc<Cell<Option<EmbedderControlId>>>,
+    /// Whether an element the page made editable holds the focus, as last asked of the page.
     pub editable_focused: Rc<Cell<bool>>,
 }
 
@@ -89,12 +86,9 @@ impl WebPage {
             pane,
             events,
             webview,
-            editing: shared.editing,
-            editable_focused: shared.editable_focused,
+            shared,
             context,
             texture: None,
-            frame_ready: shared.frame_ready,
-            title: shared.title,
             size,
             focused: false,
         }
@@ -102,7 +96,7 @@ impl WebPage {
 
     /// Renders the page into its surface when Servo has a new frame.
     pub fn prepare(&mut self) {
-        if !self.frame_ready.replace(false) {
+        if !self.shared.frame_ready.replace(false) {
             return;
         }
         match self.context.make_current() {
@@ -236,7 +230,7 @@ impl WebPage {
     // Asked after whatever may move the focus, because a script can only be asked, not listened to.
     // Asking before each key instead would hold every key back until the page answers.
     fn ask_editable_focused(&self) {
-        ask_editable_focused(&self.webview, self.editable_focused.clone());
+        ask_editable_focused(&self.webview, self.shared.editable_focused.clone());
     }
 
     /// Runs `script` in the page and hands its value to `done`, redrawing the window afterwards so that whatever `done` keeps is shown.
@@ -254,7 +248,7 @@ impl WebPage {
 
 impl Page for WebPage {
     fn title(&self) -> Option<String> {
-        self.title.borrow().clone()
+        self.shared.title.borrow().clone()
     }
 
     fn url(&self) -> Option<Url> {
@@ -345,11 +339,11 @@ impl Page for WebPage {
     }
 
     fn editing(&self) -> bool {
-        self.editing.get().is_some() || self.editable_focused.get()
+        self.shared.editing.get().is_some() || self.shared.editable_focused.get()
     }
 
     fn leave_editing(&self) {
-        self.editable_focused.set(false);
+        self.shared.editable_focused.set(false);
         self.evaluate(scripts::BLUR, |_| {});
     }
 }
