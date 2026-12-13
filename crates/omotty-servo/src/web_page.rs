@@ -12,7 +12,7 @@ use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
-use omotty_core::port::pages::{Page, Scroll, Url};
+use omotty_core::port::pages::{ClickablesRequest, Page, Scroll, Url};
 use servo::{
     DeviceVector2D, EmbedderControl, EmbedderControlId, InputEvent, JSValue, LoadStatus,
     MouseButtonAction, MouseButtonEvent, RenderingContext as _, WebView, WebViewDelegate,
@@ -313,14 +313,18 @@ impl Page for WebPage {
         self.mouse_button(false, Button::Left, position);
     }
 
-    fn find_clickables(&self) {
+    fn find_clickables(&self, request: ClickablesRequest) {
         let pane = self.pane;
         let events = Arc::clone(&self.events);
         // Read now rather than in the callback, which cannot borrow the webview.
         let scale = self.webview.device_pixels_per_css_pixel().get();
         self.evaluate(scripts::CLICKABLE, move |value| {
             let targets = scripts::clickable_rects(value, scale);
-            let _ = events.send(AppEvent::Clickables { pane, targets });
+            let _ = events.send(AppEvent::Clickables {
+                pane,
+                request,
+                targets,
+            });
         });
     }
 

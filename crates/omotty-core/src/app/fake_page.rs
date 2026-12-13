@@ -6,7 +6,7 @@ use std::rc::Rc;
 use crate::domain::geometry::{Point, Rect};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::PaneId;
-use crate::port::pages::{Page, Pages, Scroll, Url};
+use crate::port::pages::{ClickablesRequest, Page, Pages, Scroll, Url};
 
 /// One thing a fake page was asked to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +39,8 @@ pub(crate) struct PageLog {
     pub calls: Vec<Call>,
     /// Every key a page was handed, with the page it went to, which `calls` does not tell apart.
     pub keys: Vec<(PaneId, KeyStroke)>,
+    /// Every request for clickables a page was sent, in order, for the test to answer.
+    pub clickables_requests: Vec<ClickablesRequest>,
     pub opened: Vec<(PaneId, Url)>,
     /// One per opened page, in order, for the test to answer through.
     pub states: Vec<Rc<PageState>>,
@@ -115,8 +117,9 @@ impl Page for FakePage {
         self.record(Call::Click(at));
     }
 
-    fn find_clickables(&self) {
+    fn find_clickables(&self, request: ClickablesRequest) {
         self.record(Call::FindClickables);
+        self.log.borrow_mut().clickables_requests.push(request);
     }
 
     fn find(&self, text: &str) {

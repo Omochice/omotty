@@ -39,8 +39,8 @@ pub trait Page {
     /// Clicks with the primary button at `at`.
     fn click(&self, at: Point);
 
-    /// Asks the page where its clickable elements are; the answer arrives as [`crate::port::event::AppEvent::Clickables`].
-    fn find_clickables(&self);
+    /// Asks the page where its clickable elements are; the answer arrives as [`crate::port::event::AppEvent::Clickables`] carrying `request`.
+    fn find_clickables(&self, request: ClickablesRequest);
 
     /// Finds and selects the first match of `text` on the page.
     fn find(&self, text: &str);
@@ -56,6 +56,17 @@ pub trait Page {
 
     /// Takes the focus away from whatever on the page takes text.
     fn leave_editing(&self);
+}
+
+/// Which request for a page's clickables an answer belongs to, so that an answer to an earlier request can be told from the latest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClickablesRequest(u64);
+
+impl ClickablesRequest {
+    /// The request made after this one.
+    pub(crate) fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
 }
 
 /// Opens and closes the pages of a window.

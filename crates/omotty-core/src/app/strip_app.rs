@@ -214,7 +214,11 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
                 self.workspace.record_cwd(change, &self.here);
                 Flow::Continue
             }
-            AppEvent::Clickables { pane, targets } => {
+            AppEvent::Clickables {
+                pane,
+                request,
+                targets,
+            } => {
                 let control = self
                     .workspace
                     .strip_mut()
@@ -224,7 +228,7 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
                         _ => None,
                     });
                 if let Some(control) = control {
-                    control.clickables(targets);
+                    control.clickables(request, targets);
                 }
                 Flow::Continue
             }
@@ -424,7 +428,7 @@ mod tests {
     use crate::domain::pty_keys::{Key, KeyInput};
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
-    use crate::port::pages::Scroll;
+    use crate::port::pages::{ClickablesRequest, Scroll};
 
     /// What the fake terminals were asked to do, shared with the test that drives the app.
     #[derive(Default)]
@@ -928,12 +932,22 @@ mod tests {
         )
     }
 
+    /// The request for clickables the pages were sent last.
+    fn latest_request(pages: &RefCell<PageLog>) -> ClickablesRequest {
+        *pages
+            .borrow()
+            .clickables_requests
+            .last()
+            .expect("no request for clickables")
+    }
+
     /// Presses `f` on the focused page and answers it with one clickable, so that hints are open.
     fn open_hints(app: &mut App, pages: &RefCell<PageLog>) {
         let (pane, _) = pages.borrow().opened[0].clone();
         press(app, Modifiers::default(), "f");
         app.handle(AppEvent::Clickables {
             pane,
+            request: latest_request(pages),
             targets: vec![rect(0.0, 0.0)],
         });
         assert!(focused_hints_open(app));
@@ -991,6 +1005,7 @@ mod tests {
         press(&mut app, ALT, "h");
         app.handle(AppEvent::Clickables {
             pane,
+            request: latest_request(&pages),
             targets: vec![rect(0.0, 0.0)],
         });
         press(&mut app, ALT, "l");
@@ -1006,6 +1021,7 @@ mod tests {
         press(&mut app, CMD, "w");
         let flow = app.handle(AppEvent::Clickables {
             pane,
+            request: latest_request(&pages),
             targets: vec![rect(0.0, 0.0)],
         });
         assert_eq!(flow, Flow::Continue);
