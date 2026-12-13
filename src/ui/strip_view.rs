@@ -23,6 +23,7 @@ pub struct StripView {
     pages: PageViews,
     /// The pointer, in device pixels of the window.
     cursor: PhysicalPosition<f64>,
+    capture: PointerCapture,
 }
 
 impl StripView {
@@ -84,7 +85,7 @@ impl StripView {
         }
     }
 
-    /// Renders every page with a new frame and frees the textures of closed ones, before egui lays out the frame.
+    /// Renders every page with a new frame and frees the textures and the held buttons of closed ones, before egui lays out the frame.
     pub fn prepare_pages(
         &mut self,
         app: &mut StripApp<TerminalSpawner, Browser>,
@@ -96,8 +97,16 @@ impl StripView {
             Pane::Terminal { .. } | Pane::Dashboard => None,
         });
         self.pages.prepare(pages, device, renderer);
+        let strip = app.strip();
+        self.capture.retain(|pane| {
+            strip
+                .items()
+                .any(|item| matches!(item, Pane::Page { id, .. } if *id == pane))
+        });
     }
 
+    /// Moves the pointer over the page under it, or over the page a held button was pressed on wherever the pointer is.
+    ///
     /// `position` is in device pixels of the window.
     pub fn pointer_moved(
         &mut self,
@@ -105,16 +114,17 @@ impl StripView {
         position: PhysicalPosition<f64>,
     ) {
         self.cursor = position;
-        if let Some((_, page, local)) = self.page_under_cursor(app) {
+        if let Some((_, page, local)) = self.pointer_target(app) {
             page.mouse_move(local);
         }
     }
 
     /// A press on a page also focuses its column, as there is no other way to reach a page with the pointer.
     ///
+    /// A release goes to the page its press went to, wherever the pointer is, and to no page when its press reached none.
     /// Buttons other than the left, right and middle ones reach no page.
     pub fn mouse_button(
-        &self,
+        &mut self,
         app: &mut StripApp<TerminalSpawner, Browser>,
         pressed: bool,
         button: MouseButton,
@@ -125,11 +135,19 @@ impl StripView {
             MouseButton::Middle => Button::Middle,
             MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => return,
         };
-        let Some((pane, page, local)) = self.page_under_cursor(app) else {
+        let target = if pressed {
+            self.pointer_target(app)
+        } else {
+            self.capture
+                .release(button)
+                .and_then(|pane| self.captured_page(app, pane))
+        };
+        let Some((pane, page, local)) = target else {
             return;
         };
         page.mouse_button(pressed, button, local);
         if pressed {
+            self.capture.press(button, pane);
             app.focus_pane(pane);
         }
     }
@@ -145,6 +163,29 @@ impl StripView {
         }
     }
 
+    /// The page a held button was pressed on, or else the page under the pointer.
+    fn pointer_target<'a>(
+        &self,
+        app: &'a StripApp<TerminalSpawner, Browser>,
+    ) -> Option<(PaneId, &'a WebPage, PhysicalPosition<f64>)> {
+        match self.capture.holder() {
+            Some(pane) => self.captured_page(app, pane),
+            None => self.page_under_cursor(app),
+        }
+    }
+
+    fn captured_page<'a>(
+        &self,
+        app: &'a StripApp<TerminalSpawner, Browser>,
+        pane: PaneId,
+    ) -> Option<(PaneId, &'a WebPage, PhysicalPosition<f64>)> {
+        let page = app.strip().items().find_map(|item| match item {
+            Pane::Page { id, view, .. } if *id == pane => Some(view.as_ref()),
+            Pane::Page { .. } | Pane::Terminal { .. } | Pane::Dashboard => None,
+        })?;
+        Some((pane, page, self.pages.nearest_local(pane, self.cursor)?))
+    }
+
     fn page_under_cursor<'a>(
         &self,
         app: &'a StripApp<TerminalSpawner, Browser>,
@@ -158,11 +199,108 @@ impl StripView {
     }
 }
 
+/// Which page each held button was pressed on, so that the page keeps the pointer until the button is let go, as a browser captures it.
+#[derive(Debug, Default)]
+struct PointerCapture(Vec<(Button, PaneId)>);
+
+impl PointerCapture {
+    /// The page the earliest button still held was pressed on.
+    fn holder(&self) -> Option<PaneId> {
+        self.0.first().map(|&(_, pane)| pane)
+    }
+
+    fn press(&mut self, button: Button, pane: PaneId) {
+        match self.0.iter_mut().find(|(held, _)| *held == button) {
+            Some(entry) => entry.1 = pane,
+            None => self.0.push((button, pane)),
+        }
+    }
+
+    /// Lets go of `button` and names the page it was pressed on, if any.
+    fn release(&mut self, button: Button) -> Option<PaneId> {
+        let index = self.0.iter().position(|&(held, _)| held == button)?;
+        Some(self.0.remove(index).1)
+    }
+
+    /// Forgets the buttons pressed on pages for which `open` says no.
+    fn retain(&mut self, mut open: impl FnMut(PaneId) -> bool) {
+        self.0.retain(|&(_, pane)| open(pane));
+    }
+}
+
 /// Follows the window to a display with another scale factor.
 pub fn set_scale_factor(app: &mut StripApp<TerminalSpawner, Browser>, scale_factor: f64) {
     for pane in app.panes_mut().0 {
         if let Pane::Page { view, .. } = pane {
             view.set_scale_factor(scale_factor);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use omotty_core::domain::pane_id::PaneIds;
+
+    use super::*;
+
+    fn two_panes() -> (PaneId, PaneId) {
+        let mut ids = PaneIds::default();
+        (ids.allocate(), ids.allocate())
+    }
+
+    #[test]
+    fn nothing_holds_the_pointer_before_a_press() {
+        assert_eq!(PointerCapture::default().holder(), None);
+    }
+
+    #[test]
+    fn a_release_names_the_page_its_press_went_to_and_lets_go() {
+        let (page, _) = two_panes();
+        let mut capture = PointerCapture::default();
+        capture.press(Button::Left, page);
+        assert_eq!(capture.holder(), Some(page));
+        assert_eq!(capture.release(Button::Left), Some(page));
+        assert_eq!(capture.holder(), None);
+    }
+
+    #[test]
+    fn a_release_without_a_press_names_no_page() {
+        let (page, _) = two_panes();
+        let mut capture = PointerCapture::default();
+        capture.press(Button::Left, page);
+        assert_eq!(capture.release(Button::Right), None);
+        assert_eq!(capture.holder(), Some(page));
+    }
+
+    #[test]
+    fn the_earliest_button_still_held_decides_the_holder() {
+        let (first, second) = two_panes();
+        let mut capture = PointerCapture::default();
+        capture.press(Button::Left, first);
+        capture.press(Button::Middle, second);
+        assert_eq!(capture.holder(), Some(first));
+        capture.release(Button::Left);
+        assert_eq!(capture.holder(), Some(second));
+    }
+
+    #[test]
+    fn pressing_a_held_button_again_moves_it_to_the_new_page() {
+        let (first, second) = two_panes();
+        let mut capture = PointerCapture::default();
+        capture.press(Button::Left, first);
+        capture.press(Button::Left, second);
+        assert_eq!(capture.release(Button::Left), Some(second));
+        assert_eq!(capture.holder(), None);
+    }
+
+    #[test]
+    fn a_closed_page_holds_no_button() {
+        let (closed, open) = two_panes();
+        let mut capture = PointerCapture::default();
+        capture.press(Button::Left, closed);
+        capture.press(Button::Right, open);
+        capture.retain(|pane| pane == open);
+        assert_eq!(capture.release(Button::Left), None);
+        assert_eq!(capture.holder(), Some(open));
     }
 }
