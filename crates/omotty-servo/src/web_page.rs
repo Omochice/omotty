@@ -315,14 +315,10 @@ impl Page for WebPage {
         let events = Arc::clone(&self.events);
         // Read now rather than in the callback, which cannot borrow the webview.
         let scale = self.webview.device_pixels_per_css_pixel().get();
-        self.webview
-            .evaluate_javascript(scripts::CLICKABLE, move |result| match result {
-                Ok(value) => {
-                    let targets = scripts::clickable_rects(value, scale);
-                    let _ = events.send(AppEvent::Clickables { pane, targets });
-                }
-                Err(err) => eprintln!("omotty: find the clickables of the page: {err:?}"),
-            });
+        self.evaluate(scripts::CLICKABLE, move |value| {
+            let targets = scripts::clickable_rects(value, scale);
+            let _ = events.send(AppEvent::Clickables { pane, targets });
+        });
     }
 
     fn find(&self, text: &str) {
