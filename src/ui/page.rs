@@ -107,14 +107,17 @@ impl PageViews {
                 let purpose = *purpose;
                 let wants_focus = !std::mem::replace(&mut view.prompt_shown, true);
                 let text = control.prompt_mut()?;
-                show_prompt(
+                let action = show_prompt(
                     egui::Id::unique(("page prompt", pane)),
                     painter.ctx(),
                     rect,
                     purpose,
                     text,
                     wants_focus,
-                )
+                );
+                // Reset here rather than left to the next paint without a prompt, because a key can reopen the prompt before that paint, and the new prompt would then never ask for the focus.
+                view.prompt_shown = action.is_none();
+                action
             }
         }
     }
