@@ -211,7 +211,6 @@
           renovate = [
             pkgs.cargo
             pkgs.renovate
-            # cargo asks rustc for the host target before it resolves the lockfile.
             pkgs.rustc
           ];
           rust = with pkgs; [
