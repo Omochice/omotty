@@ -1,0 +1,13 @@
+# The version comes from Cargo.lock rather than from the releases of servo/mozjs, because the archive has to be the one built for the mozjs_sys the lockfile pins.
+
+[libmozjs-aarch64-apple-darwin]
+fetch.url = "https://github.com/servo/mozjs/releases/download/mozjs-sys-v$ver/libmozjs-aarch64-apple-darwin.tar.gz"
+src.cmd = '''perl -00 -ne 'print "$1\n" if /^name = "mozjs_sys"\nversion = "([^"]+)"/m' Cargo.lock'''
+
+[libmozjs-aarch64-unknown-linux-gnu]
+fetch.url = "https://github.com/servo/mozjs/releases/download/mozjs-sys-v$ver/libmozjs-aarch64-unknown-linux-gnu.tar.gz"
+src.cmd = '''perl -00 -ne 'print "$1\n" if /^name = "mozjs_sys"\nversion = "([^"]+)"/m' Cargo.lock'''
+
+[libmozjs-x86_64-unknown-linux-gnu]
+fetch.url = "https://github.com/servo/mozjs/releases/download/mozjs-sys-v$ver/libmozjs-x86_64-unknown-linux-gnu.tar.gz"
+src.cmd = '''perl -00 -ne 'print "$1\n" if /^name = "mozjs_sys"\nversion = "([^"]+)"/m' Cargo.lock'''

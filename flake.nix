@@ -43,21 +43,18 @@
         # archive it publishes for each release instead of the one its build script would download.
         mozjsArchive =
           let
-            version = "153.6.0-1";
-            hashes = {
-              # keep-sorted start
-              aarch64-apple-darwin = "sha256-7d43Dy27AtG/7/XiWINqVv6m+9eG5mp5M83vr1vjKH4=";
-              aarch64-unknown-linux-gnu = "sha256-aYCPzgKaN1EHmJL6HBA3dtjCnaY5WgPmP1+gOSWXgKY=";
-              x86_64-apple-darwin = "sha256-eTOR2iGkBEzBekAQ36xNIO9QQn/JyChxOl/7xzXZql8=";
-              x86_64-unknown-linux-gnu = "sha256-SwjUjpiDngWMZSPtED94dIdKz6V6HVTvk8rcIecWjzc=";
-              # keep-sorted end
-            };
-            target = pkgs.stdenv.hostPlatform.rust.rustcTarget;
+            source =
+              (pkgs.callPackage ./_sources/generated.nix { })
+              ."libmozjs-${pkgs.stdenv.hostPlatform.rust.rustcTarget}";
+            lockedVersion =
+              (pkgs.lib.findSingle (package: package.name == "mozjs_sys") null null
+                (builtins.fromTOML (builtins.readFile ./Cargo.lock)).package
+              ).version;
           in
-          pkgs.fetchurl {
-            url = "https://github.com/servo/mozjs/releases/download/mozjs-sys-v${version}/libmozjs-${target}.tar.gz";
-            hash = hashes.${target};
-          };
+          # Evaluation fails here so that a lockfile update that skipped `nix run .#nvfetcher` cannot build against the archive of another release.
+          assert pkgs.lib.assertMsg (source.version == lockedVersion)
+            "_sources has the SpiderMonkey archive of mozjs_sys ${source.version}, but Cargo.lock pins ${lockedVersion}; run `nix run .#nvfetcher`";
+          source.src;
         # Only the Rust sources, so that editing the flake or docs does not rebuild the app.
         src = pkgs.lib.fileset.toSource {
           root = ./.;
@@ -134,7 +131,9 @@
           in
           {
             projectRootFile = "flake.nix";
-            settings.global.excludes = [ ];
+            settings.global.excludes = [
+              "_sources/*"
+            ];
             settings.formatter.rumdl-format.options = [
               "--config"
               (toString rumdlConfig)
@@ -226,6 +225,23 @@
       in
       {
         # keep-sorted start block=yes
+        apps.nvfetcher = {
+          type = "app";
+          meta.description = "Fetch the SpiderMonkey archives of the mozjs_sys that Cargo.lock pins";
+          program = pkgs.lib.getExe (
+            pkgs.writeShellApplication {
+              name = "nvfetcher";
+              runtimeInputs = [
+                pkgs.nvfetcher
+                # nvfetcher.toml reads the version out of Cargo.lock with it.
+                pkgs.perl
+              ];
+              text = ''
+                nvfetcher "$@"
+              '';
+            }
+          );
+        };
         checks = {
           # keep-sorted start
           actions =
