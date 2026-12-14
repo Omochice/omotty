@@ -16,4 +16,13 @@
       executionMode: "branch",
     },
   },
+  packageRules: [
+    {
+      // A pull request per crate would run the macOS build, which compiles Servo, once for each of them and again for every one left open after another merges.
+      matchManagers: [
+        "cargo",
+      ],
+      groupName: "crates",
+    },
+  ],
 }
