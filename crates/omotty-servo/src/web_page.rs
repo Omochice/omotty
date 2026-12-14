@@ -14,9 +14,9 @@ use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::pages::{ClickablesRequest, Page, Scroll, Url};
 use servo::{
-    DeviceVector2D, EmbedderControl, EmbedderControlId, InputEvent, JSValue, LoadStatus,
-    MouseButtonAction, MouseButtonEvent, RenderingContext as _, WebView, WebViewDelegate,
-    WebViewVector, WheelDelta, WheelEvent, WheelMode,
+    ConsoleLogLevel, DeviceVector2D, EmbedderControl, EmbedderControlId, InputEvent, JSValue,
+    LoadStatus, MouseButtonAction, MouseButtonEvent, RenderingContext as _, WebView,
+    WebViewDelegate, WebViewVector, WheelDelta, WheelEvent, WheelMode,
 };
 
 use crate::context::PageContext;
@@ -407,5 +407,47 @@ impl WebViewDelegate for Delegate {
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
         *self.shared.title.borrow_mut() = title;
         let _ = self.events.send(AppEvent::Redraw);
+    }
+
+    fn show_console_message(&self, _: WebView, level: ConsoleLogLevel, message: String) {
+        if let Some(report) = console_report(&level, &message) {
+            eprintln!("{report}");
+        }
+    }
+}
+
+/// The line to print for what a page wrote to its console, or nothing for a level below an error.
+fn console_report(level: &ConsoleLogLevel, message: &str) -> Option<String> {
+    // A page writes the levels below an error while it works as intended.
+    // Printing them too would bury the one line that says why a page broke.
+    matches!(level, ConsoleLogLevel::Error)
+        .then(|| format!("omotty: a page logged an error: {message}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_a_page_logs_is_reported() {
+        assert_eq!(
+            console_report(&ConsoleLogLevel::Error, "x is undefined").as_deref(),
+            Some("omotty: a page logged an error: x is undefined")
+        );
+    }
+
+    #[test]
+    fn what_a_page_logs_below_an_error_is_not_reported() {
+        for level in [
+            ConsoleLogLevel::Log,
+            ConsoleLogLevel::Debug,
+            ConsoleLogLevel::Info,
+            ConsoleLogLevel::Warn,
+            ConsoleLogLevel::Trace,
+            ConsoleLogLevel::Dir,
+            ConsoleLogLevel::Table,
+        ] {
+            assert_eq!(console_report(&level, "ready"), None, "{level:?}");
+        }
     }
 }
