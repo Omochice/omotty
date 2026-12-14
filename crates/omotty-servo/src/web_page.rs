@@ -414,6 +414,13 @@ impl WebViewDelegate for Delegate {
             eprintln!("{report}");
         }
     }
+
+    fn notify_crashed(&self, _: WebView, reason: String, backtrace: Option<String>) {
+        eprintln!("omotty: a page crashed: {reason}");
+        if let Some(backtrace) = backtrace {
+            eprintln!("{backtrace}");
+        }
+    }
 }
 
 /// The line to print for what a page wrote to its console, or nothing for a level below an error.
