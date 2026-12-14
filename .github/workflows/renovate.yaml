@@ -48,7 +48,6 @@ jobs:
         env:
           # keep-sorted start
           LOG_LEVEL: debug
-          # Only the command that fetches the SpiderMonkey archives again after a crate update.
           RENOVATE_ALLOWED_COMMANDS: ^nix run \.#nvfetcher$
           # cargo and nix come from the dev shell, not from a containerbase image.
           RENOVATE_BINARY_SOURCE: global
