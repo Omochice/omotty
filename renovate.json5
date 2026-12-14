@@ -18,7 +18,7 @@
   },
   packageRules: [
     {
-      // A pull request per crate would run the macOS build, which compiles Servo, once for each of them and again for every one left open after another merges.
+      description: "Group the crates, because every pull request runs the macOS build that compiles Servo",
       matchManagers: [
         "cargo",
       ],
