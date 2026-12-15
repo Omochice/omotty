@@ -218,15 +218,15 @@ impl WebPage {
             Wheel::Pixels(x, y) => (x, y),
         };
         self.webview
-            .notify_input_event(InputEvent::Wheel(WheelEvent::new(
-                WheelDelta {
+            .notify_input_event(InputEvent::Wheel(WheelEvent {
+                delta: WheelDelta {
                     x,
                     y,
                     z: 0.0,
                     mode: WheelMode::DeltaPixel,
                 },
-                point(position),
-            )));
+                point: point(position),
+            }));
     }
 
     // Asked after whatever may move the focus, because a script can only be asked, not listened to.
