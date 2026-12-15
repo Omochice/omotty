@@ -23,5 +23,22 @@
       ],
       groupName: "crates",
     },
+    {
+      description: "Leave the crates whose types cross the API of Servo at the versions Servo depends on",
+      matchManagers: [
+        "cargo",
+      ],
+      matchPackageNames: [
+        "dpi",
+        "euclid",
+        "gleam",
+        "glow",
+        "keyboard-types",
+        "rustls",
+        "surfman",
+        "url",
+      ],
+      enabled: false,
+    },
   ],
 }
