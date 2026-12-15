@@ -1,0 +1,57 @@
+name: renovate
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "15 2,14 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    environment: renovate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - id: app-token
+        uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+        with:
+          private-key: ${{ secrets.RENOVATE_PRIVATE_KEY }}
+          client-id: ${{ vars.RENOVATE_CLIENT_ID }}
+          owner: ${{ github.repository_owner }}
+          repositories: |
+            omotty
+          permission-checks: write
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-statuses: write
+          permission-vulnerability-alerts: read
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: $/.github/actions/setup-nix
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - run: nix develop .#renovate --command renovate
+        env:
+          # keep-sorted start
+          LOG_LEVEL: debug
+          RENOVATE_ALLOWED_COMMANDS: ^nix run \.#nvfetcher$
+          # cargo and nix come from the dev shell, not from a containerbase image.
+          RENOVATE_BINARY_SOURCE: global
+          RENOVATE_PLATFORM: github
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_TOKEN: ${{ steps.app-token.outputs.token }}
+          # keep-sorted end

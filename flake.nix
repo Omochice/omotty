@@ -140,6 +140,10 @@
             ];
             programs = {
               # keep-sorted start block=yes
+              formatjson5 = {
+                enable = true;
+                indent = 2;
+              };
               keep-sorted.enable = true;
               nixfmt.enable = true;
               rumdl-format.enable = true;
@@ -207,6 +211,11 @@
             actionlint
             ghalint
             zizmor
+          ];
+          renovate = [
+            pkgs.cargo
+            pkgs.renovate
+            pkgs.rustc
           ];
           rust = with pkgs; [
             cargo
