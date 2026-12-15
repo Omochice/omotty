@@ -8,26 +8,26 @@
 {
   libmozjs-aarch64-apple-darwin = {
     pname = "libmozjs-aarch64-apple-darwin";
-    version = "153.6.0-1";
+    version = "153.8.0-0";
     src = fetchurl {
-      url = "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.6.0-1/libmozjs-aarch64-apple-darwin.tar.gz";
-      sha256 = "sha256-7d43Dy27AtG/7/XiWINqVv6m+9eG5mp5M83vr1vjKH4=";
+      url = "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.8.0-0/libmozjs-aarch64-apple-darwin.tar.gz";
+      sha256 = "sha256-ThGULWmb+kJYtovTPmUyw7QQo9QuikS6Qpkj8KfYKEI=";
     };
   };
   libmozjs-aarch64-unknown-linux-gnu = {
     pname = "libmozjs-aarch64-unknown-linux-gnu";
-    version = "153.6.0-1";
+    version = "153.8.0-0";
     src = fetchurl {
-      url = "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.6.0-1/libmozjs-aarch64-unknown-linux-gnu.tar.gz";
-      sha256 = "sha256-aYCPzgKaN1EHmJL6HBA3dtjCnaY5WgPmP1+gOSWXgKY=";
+      url = "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.8.0-0/libmozjs-aarch64-unknown-linux-gnu.tar.gz";
+      sha256 = "sha256-MkGTUO+txwFYlEhYsUycn/P/2xhTS0jThvShCCPCjxs=";
     };
   };
   libmozjs-x86_64-unknown-linux-gnu = {
     pname = "libmozjs-x86_64-unknown-linux-gnu";
-    version = "153.6.0-1";
+    version = "153.8.0-0";
     src = fetchurl {
-      url = "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.6.0-1/libmozjs-x86_64-unknown-linux-gnu.tar.gz";
-      sha256 = "sha256-SwjUjpiDngWMZSPtED94dIdKz6V6HVTvk8rcIecWjzc=";
+      url = "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.8.0-0/libmozjs-x86_64-unknown-linux-gnu.tar.gz";
+      sha256 = "sha256-If5tRqGAYYt7h+3BNTHcHJAmPrEcTx+S2FYNTMtCA2o=";
     };
   };
 }
