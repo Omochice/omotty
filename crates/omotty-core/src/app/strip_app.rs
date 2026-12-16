@@ -119,7 +119,7 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
             here,
         };
         if parked.is_empty() {
-            app.open_terminal(Start::Create)?;
+            app.open_terminal(Start::Create { cwd: None })?;
         }
         for &session in parked {
             app.open_terminal(Start::Attach(session))?;
@@ -374,7 +374,7 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
             StripAction::MoveRight => self.workspace.strip_mut().move_right(),
             StripAction::CycleWidth => self.workspace.strip_mut().cycle_width(),
             StripAction::Open => self
-                .open_terminal(Start::Create)
+                .open_terminal(Start::Create { cwd: None })
                 .map_err(OpenFailed::Terminal)?,
             StripAction::OpenPage => self
                 .open_page(self.home.clone())
@@ -579,7 +579,7 @@ mod tests {
         log.borrow()
             .opened
             .iter()
-            .map(|(_, start)| *start)
+            .map(|(_, start)| start.clone())
             .collect()
     }
 
@@ -587,7 +587,7 @@ mod tests {
     fn with_no_parked_session_one_new_terminal_opens_beside_the_dashboard() {
         let (app, log) = app_with(&[]);
         assert_eq!(app.strip().len(), 2);
-        assert_eq!(starts(&log), vec![Start::Create]);
+        assert_eq!(starts(&log), vec![Start::Create { cwd: None }]);
     }
 
     #[test]

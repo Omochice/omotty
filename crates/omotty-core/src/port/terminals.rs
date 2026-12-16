@@ -1,13 +1,18 @@
 //! How the app opens the terminals it shows, and what it asks of them.
 
+use std::path::PathBuf;
+
 use crate::domain::pane_id::PaneId;
 use crate::domain::pty_keys::KeyInput;
 
 /// Where a terminal gets its daemon session from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Start {
     /// A new session, tagged as omotty's.
-    Create,
+    Create {
+        /// The directory its shell starts in, or nothing for the directory the daemon runs in.
+        cwd: Option<PathBuf>,
+    },
     /// The existing session with this id.
     Attach(u128),
 }

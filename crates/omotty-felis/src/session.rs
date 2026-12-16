@@ -185,9 +185,12 @@ async fn run(
         .await
         .with_context(|| format!("connect to {}", socket.display()))?;
     match start {
-        Start::Create => {
+        Start::Create { cwd } => {
             let info = conn
                 .create_with(SpawnArgs {
+                    cwd: cwd
+                        .and_then(|dir| dir.into_os_string().into_string().ok())
+                        .unwrap_or_default(),
                     dims: Some(dims),
                     tags: vec![SESSION_TAG.to_owned()],
                     ..SpawnArgs::default()
