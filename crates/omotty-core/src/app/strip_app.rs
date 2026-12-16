@@ -1,5 +1,7 @@
 //! The strip of one window as the app runs it: key presses, daemon events, and opening and closing columns.
 
+use std::path::Path;
+
 use crate::app::dashboard::{Dashboard, Row};
 use crate::app::page_control::PageControl;
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
@@ -98,7 +100,7 @@ pub struct StripApp<T: Terminals, P: Pages> {
 impl<T: Terminals, P: Pages> StripApp<T, P> {
     /// Opens a strip holding the dashboard and, right of it, a column for each of the `parked` sessions, or one new terminal when there are none.
     ///
-    /// `home` is the page Alt+B opens; reported directories are shortened against `here`.
+    /// `home` is the page Alt+B opens; reported directories are shortened against `here`, whose home directory is where a new shell starts unless a terminal has focus.
     ///
     /// # Errors
     /// Fails when a terminal cannot be opened.
@@ -119,7 +121,7 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
             here,
         };
         if parked.is_empty() {
-            app.open_terminal(Start::Create { cwd: None })?;
+            app.open_new_terminal()?;
         }
         for &session in parked {
             app.open_terminal(Start::Attach(session))?;
@@ -373,15 +375,24 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
             StripAction::MoveLeft => self.workspace.strip_mut().move_left(),
             StripAction::MoveRight => self.workspace.strip_mut().move_right(),
             StripAction::CycleWidth => self.workspace.strip_mut().cycle_width(),
-            StripAction::Open => self
-                .open_terminal(Start::Create { cwd: None })
-                .map_err(OpenFailed::Terminal)?,
+            StripAction::Open => self.open_new_terminal().map_err(OpenFailed::Terminal)?,
             StripAction::OpenPage => self
                 .open_page(self.home.clone())
                 .map_err(OpenFailed::Page)?,
             StripAction::Close => return Ok(self.close_focused()),
         }
         Ok(Flow::Continue)
+    }
+
+    /// Opens a terminal on a new session whose shell starts where the shell of the focused terminal is.
+    fn open_new_terminal(&mut self) -> Result<(), T::Error> {
+        // Home rather than no directory, because a shell given none starts where the daemon runs, and that was seen to be `/`.
+        let cwd = self
+            .workspace
+            .focused_directory(Pane::facts)
+            .map(Path::to_path_buf)
+            .or_else(|| self.here.home.clone());
+        self.open_terminal(Start::Create { cwd })
     }
 
     fn open_terminal(&mut self, start: Start) -> Result<(), T::Error> {
@@ -417,6 +428,7 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::path::PathBuf;
     use std::rc::Rc;
 
     use super::*;
@@ -486,7 +498,7 @@ mod tests {
 
     fn here() -> Locality {
         Locality {
-            home: None,
+            home: Some(PathBuf::from("/home/me")),
             host: "box".to_owned(),
         }
     }
@@ -575,6 +587,25 @@ mod tests {
         app.panes_mut().1.unavailable().map(str::to_owned)
     }
 
+    fn create_in(directory: &str) -> Start {
+        Start::Create {
+            cwd: Some(PathBuf::from(directory)),
+        }
+    }
+
+    /// The start of the terminal opened last.
+    fn last_start(log: &RefCell<Log>) -> Option<Start> {
+        starts(log).pop()
+    }
+
+    fn report_cwd(app: &mut App, log: &RefCell<Log>, cwd: &str) {
+        log.borrow().sessions[0].set(Some(4));
+        app.handle(AppEvent::Cwd(CwdChange {
+            session: 4,
+            cwd: Some(cwd.to_owned()),
+        }));
+    }
+
     fn starts(log: &RefCell<Log>) -> Vec<Start> {
         log.borrow()
             .opened
@@ -587,7 +618,7 @@ mod tests {
     fn with_no_parked_session_one_new_terminal_opens_beside_the_dashboard() {
         let (app, log) = app_with(&[]);
         assert_eq!(app.strip().len(), 2);
-        assert_eq!(starts(&log), vec![Start::Create { cwd: None }]);
+        assert_eq!(starts(&log), vec![create_in("/home/me")]);
     }
 
     #[test]
@@ -751,6 +782,66 @@ mod tests {
 
     fn open_page(app: &mut App) {
         assert_eq!(press(app, ALT, "b"), Flow::Continue);
+    }
+
+    #[test]
+    fn a_new_terminal_starts_in_the_directory_the_focused_one_reported() {
+        let (mut app, log) = app_with(&[]);
+        report_cwd(&mut app, &log, "file://box/srv/my%20notes");
+        press(&mut app, ALT, "c");
+        assert_eq!(last_start(&log), Some(create_in("/srv/my notes")));
+    }
+
+    #[test]
+    fn a_new_terminal_starts_at_home_when_the_focused_one_reported_no_directory() {
+        let (mut app, log) = app_with(&[]);
+        press(&mut app, ALT, "c");
+        assert_eq!(last_start(&log), Some(create_in("/home/me")));
+    }
+
+    #[test]
+    fn a_new_terminal_starts_at_home_when_the_focused_one_is_on_another_host() {
+        let (mut app, log) = app_with(&[]);
+        report_cwd(&mut app, &log, "file://far/srv");
+        press(&mut app, ALT, "c");
+        assert_eq!(last_start(&log), Some(create_in("/home/me")));
+    }
+
+    #[test]
+    fn a_new_terminal_opened_from_the_dashboard_starts_at_home() {
+        let (mut app, log) = app_with(&[]);
+        report_cwd(&mut app, &log, "file://box/srv");
+        focus_dashboard(&mut app);
+        press(&mut app, ALT, "c");
+        assert_eq!(last_start(&log), Some(create_in("/home/me")));
+    }
+
+    #[test]
+    fn a_new_terminal_opened_from_a_page_starts_at_home() {
+        let (mut app, log) = app_with(&[]);
+        report_cwd(&mut app, &log, "file://box/srv");
+        open_page(&mut app);
+        press(&mut app, ALT, "c");
+        assert_eq!(last_start(&log), Some(create_in("/home/me")));
+    }
+
+    #[test]
+    fn with_no_home_known_a_new_terminal_names_no_directory() {
+        let log = Rc::new(RefCell::new(Log::default()));
+        let pages = Rc::new(RefCell::new(PageLog::default()));
+        let here = Locality {
+            home: None,
+            ..here()
+        };
+        let started = StripApp::start(
+            FakeTerminals(Rc::clone(&log)),
+            FakePages(pages),
+            home(),
+            here,
+            &[],
+        );
+        assert!(started.is_ok());
+        assert_eq!(last_start(&log), Some(Start::Create { cwd: None }));
     }
 
     fn page_states(pages: &RefCell<PageLog>) -> Vec<Rc<PageState>> {

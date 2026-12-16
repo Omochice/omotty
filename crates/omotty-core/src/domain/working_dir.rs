@@ -58,6 +58,16 @@ pub fn label(cwd: &str, here: &Locality) -> Option<String> {
     })
 }
 
+/// The directory on this machine that the cwd a shell reported with OSC 7 names.
+///
+/// Returns `None` when `cwd` is not a `file://` URL or names another host.
+pub fn local_path(cwd: &str, here: &Locality) -> Option<PathBuf> {
+    match locate(cwd, here)? {
+        Place::Here(path) => Some(path),
+        Place::Elsewhere { .. } => None,
+    }
+}
+
 fn under_home(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
@@ -149,5 +159,23 @@ mod tests {
     fn a_cwd_that_is_not_a_file_url_gives_nothing() {
         assert_eq!(label("/Users/chii/src", &here()), None);
         assert_eq!(label("https://chii-mac/Users/chii", &here()), None);
+    }
+
+    #[test]
+    fn a_directory_on_this_machine_gives_its_whole_path() {
+        assert_eq!(
+            local_path("file://chii-mac/Users/chii/my%20notes", &here()),
+            Some(PathBuf::from("/Users/chii/my notes"))
+        );
+    }
+
+    #[test]
+    fn a_directory_on_another_host_is_no_path_on_this_machine() {
+        assert_eq!(local_path("file://build-box/home/chii/src", &here()), None);
+    }
+
+    #[test]
+    fn a_cwd_that_is_not_a_file_url_is_no_path() {
+        assert_eq!(local_path("/Users/chii/src", &here()), None);
     }
 }
