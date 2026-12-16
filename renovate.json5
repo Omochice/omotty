@@ -40,5 +40,16 @@
       ],
       enabled: false,
     },
+    {
+      description: "Leave wgpu and winit at the versions egui-wgpu and egui-winit depend on, because omotty hands their values to egui",
+      matchManagers: [
+        "cargo",
+      ],
+      matchPackageNames: [
+        "wgpu",
+        "winit",
+      ],
+      enabled: false,
+    },
   ],
 }
