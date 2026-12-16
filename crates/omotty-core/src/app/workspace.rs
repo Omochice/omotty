@@ -47,7 +47,12 @@ pub enum CloseRequest {
 pub struct Workspace<P> {
     strip: Strip<P>,
     statuses: HashMap<u128, Vec<Record>>,
-    directories: HashMap<u128, String>,
+    directories: HashMap<u128, Directory>,
+}
+
+/// The directory a session reported.
+struct Directory {
+    label: String,
 }
 
 impl<P> Workspace<P> {
@@ -77,7 +82,12 @@ impl<P> Workspace<P> {
 
     /// Keeps the directory `change` reports, shortened against `here`, or forgets it when there is none to show.
     pub fn record_cwd(&mut self, change: CwdChange, here: &Locality) {
-        match change.cwd.and_then(|cwd| working_dir::label(&cwd, here)) {
+        let directory = change.cwd.and_then(|cwd| {
+            Some(Directory {
+                label: working_dir::label(&cwd, here)?,
+            })
+        });
+        match directory {
             Some(directory) => self.directories.insert(change.session, directory),
             None => self.directories.remove(&change.session),
         };
@@ -95,7 +105,7 @@ impl<P> Workspace<P> {
     /// The window title for the focused pane.
     pub fn title(&self, facts: impl Fn(&P) -> Facts) -> String {
         let title = match self.strip.focused().map(facts) {
-            Some(Facts::Terminal { session }) => self.directory(session).cloned(),
+            Some(Facts::Terminal { session }) => self.label(session).cloned(),
             Some(Facts::Page { title }) => title,
             Some(Facts::Dashboard) | None => None,
         };
@@ -112,7 +122,7 @@ impl<P> Workspace<P> {
                         status: session
                             .and_then(|id| self.statuses.get(&id))
                             .and_then(|records| summarize(records)),
-                        directory: self.directory(session).cloned(),
+                        directory: self.label(session).cloned(),
                     },
                     Facts::Dashboard | Facts::Page { .. } => return None,
                 };
@@ -131,8 +141,8 @@ impl<P> Workspace<P> {
         }
     }
 
-    fn directory(&self, session: Option<u128>) -> Option<&String> {
-        session.and_then(|id| self.directories.get(&id))
+    fn label(&self, session: Option<u128>) -> Option<&String> {
+        Some(&self.directories.get(&session?)?.label)
     }
 }
 
