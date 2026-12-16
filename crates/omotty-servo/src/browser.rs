@@ -8,7 +8,7 @@ use dpi::PhysicalSize;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::pages::{Pages, Url};
-use servo::{RenderingContext, Servo, ServoBuilder, WebViewBuilder};
+use servo::{Preferences, RenderingContext, Servo, ServoBuilder, WebViewBuilder};
 
 use crate::context::PageContext;
 use crate::web_page::{Delegate, Shared, WebPage};
@@ -64,6 +64,13 @@ impl Pages for Browser {
             // A second install fails only because a provider is already in place, which is what is needed.
             let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let servo = ServoBuilder::default()
+                .preferences(Preferences {
+                    // A script of GitHub stops at the first of these two that is missing, and the parts of a page it loads later never arrive.
+                    // The other experimental preferences stay off, because each turns on an implementation Servo calls partial and no page was seen to need one.
+                    dom_adoptedstylesheet_enabled: true,
+                    dom_intersection_observer_enabled: true,
+                    ..Preferences::default()
+                })
                 .event_loop_waker(Box::new(Waker(Arc::clone(waker))))
                 .build();
             servo.setup_logging();
