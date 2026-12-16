@@ -17,11 +17,16 @@
   },
   packageRules: [
     {
-      description: "Group the crates, because every pull request runs the macOS build that compiles Servo",
+      description: "Group the crates of egui, because omotty does not compile unless all three are the same version",
       matchManagers: [
         "cargo",
       ],
-      groupName: "crates",
+      matchPackageNames: [
+        "egui",
+        "egui-wgpu",
+        "egui-winit",
+      ],
+      groupName: "egui",
     },
     {
       description: "Leave the crates whose types cross the API of Servo at the versions Servo depends on",
