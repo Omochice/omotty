@@ -55,18 +55,32 @@ pub struct Summary {
     pub msg: Option<String>,
 }
 
-/// The status to show for a session holding `records`, or `None` when none of them has a known state.
-pub fn summarize(records: &[Record]) -> Option<Summary> {
-    let (state, record) = records
-        .iter()
-        .filter_map(|record| Some((parse_state(&record.state)?, record)))
-        .max_by_key(|(state, _)| *state)?;
-    Some(Summary {
-        state,
-        app: app_of(record, records),
-        title: record.title.clone(),
-        msg: record.msg.clone(),
-    })
+/// Every record one session holds.
+#[derive(Debug, Default)]
+pub struct Reports {
+    records: Vec<Record>,
+}
+
+impl Reports {
+    /// Takes `records` as everything the session reports now.
+    pub fn replace(&mut self, records: Vec<Record>) {
+        self.records = records;
+    }
+
+    /// The status to show for the session, or `None` when none of its records has a known state.
+    pub fn summary(&self) -> Option<Summary> {
+        let (state, record) = self
+            .records
+            .iter()
+            .filter_map(|record| Some((parse_state(&record.state)?, record)))
+            .max_by_key(|(state, _)| *state)?;
+        Some(Summary {
+            state,
+            app: app_of(record, &self.records),
+            title: record.title.clone(),
+            msg: record.msg.clone(),
+        })
+    }
 }
 
 fn app_of(record: &Record, records: &[Record]) -> Option<String> {
@@ -108,8 +122,14 @@ mod tests {
         }
     }
 
+    fn reports(records: &[Record]) -> Reports {
+        let mut reports = Reports::default();
+        reports.replace(records.to_vec());
+        reports
+    }
+
     fn state_of(records: &[Record]) -> Option<State> {
-        summarize(records).map(|summary| summary.state)
+        reports(records).summary().map(|summary| summary.state)
     }
 
     #[test]
@@ -128,7 +148,7 @@ mod tests {
         build.app = Some("cargo".to_owned());
         let records = [root, build, record("build/test", "blocked")];
         assert_eq!(
-            summarize(&records).and_then(|summary| summary.app),
+            reports(&records).summary().and_then(|summary| summary.app),
             Some("cargo".to_owned())
         );
     }

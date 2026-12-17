@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::domain::program_status::{Record, Summary, summarize};
+use crate::domain::program_status::{Record, Reports, Summary};
 use crate::domain::strip::Strip;
 use crate::domain::working_dir::{self, CwdChange, Locality};
 
@@ -47,7 +47,7 @@ pub enum CloseRequest {
 /// Generic over the pane so the rules here hold without a window to draw in.
 pub struct Workspace<P> {
     strip: Strip<P>,
-    statuses: HashMap<u128, Vec<Record>>,
+    statuses: HashMap<u128, Reports>,
     directories: HashMap<u128, Directory>,
 }
 
@@ -80,7 +80,7 @@ impl<P> Workspace<P> {
 
     /// Keeps `records` as everything `session` reports now.
     pub fn record_status(&mut self, session: u128, records: Vec<Record>) {
-        self.statuses.insert(session, records);
+        self.statuses.entry(session).or_default().replace(records);
     }
 
     /// Keeps the directory `change` reports, shortened against `here`, or forgets it when there is none to show.
@@ -133,7 +133,7 @@ impl<P> Workspace<P> {
                     Facts::Terminal { session } => RowContent::Terminal {
                         status: session
                             .and_then(|id| self.statuses.get(&id))
-                            .and_then(|records| summarize(records)),
+                            .and_then(Reports::summary),
                         directory: self.label(session).cloned(),
                     },
                     Facts::Dashboard | Facts::Page { .. } => return None,
