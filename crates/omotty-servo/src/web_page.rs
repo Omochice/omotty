@@ -7,6 +7,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use dpi::{PhysicalPosition, PhysicalSize};
 use euclid::default::Vector2D;
+use omotty_core::domain::ad_hosts::is_ad_host;
 use omotty_core::domain::geometry::Point;
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
@@ -15,8 +16,9 @@ use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::pages::{ClickablesRequest, Page, Scroll, Url};
 use servo::{
     ConsoleLogLevel, DeviceVector2D, EmbedderControl, EmbedderControlId, InputEvent, JSValue,
-    LoadStatus, MouseButtonAction, MouseButtonEvent, RenderingContext as _, WebView,
-    WebViewDelegate, WebViewVector, WheelDelta, WheelEvent, WheelMode,
+    LoadStatus, MouseButtonAction, MouseButtonEvent, RenderingContext as _, WebResourceLoad,
+    WebResourceResponse, WebView, WebViewDelegate, WebViewVector, WheelDelta, WheelEvent,
+    WheelMode,
 };
 
 use crate::context::PageContext;
@@ -407,6 +409,25 @@ impl WebViewDelegate for Delegate {
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
         *self.shared.title.borrow_mut() = title;
         let _ = self.events.send(AppEvent::Redraw);
+    }
+
+    fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
+        let request = &load.request;
+        // The top-level document is loaded whatever its host, because opening its address or following a link to it is asking for it.
+        if request.is_for_main_frame || !request.url.host_str().is_some_and(is_ad_host) {
+            return;
+        }
+        let url = request.url.as_url().clone();
+        // Named by the Fetch standard's strings, because Servo does not export the type of a destination.
+        let is_frame = matches!(request.destination.as_str(), "iframe" | "frame");
+        let refused = load.intercept(WebResourceResponse::new(url));
+        if is_frame {
+            // Answered with an empty document rather than cancelled, because Servo waits for another load after a cancelled document and the page around the frame would never finish loading.
+            refused.finish();
+        } else {
+            // Cancelled rather than answered with an empty body, which a page would take for a load that worked.
+            refused.cancel();
+        }
     }
 
     fn show_console_message(&self, _: WebView, level: ConsoleLogLevel, message: String) {
