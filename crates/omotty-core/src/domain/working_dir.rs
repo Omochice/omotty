@@ -21,22 +21,50 @@ pub struct Locality {
     pub host: String,
 }
 
-/// Turns the cwd a shell reported with OSC 7 into the text shown for it.
-///
-/// Returns `None` when `cwd` is not a `file://` URL.
-pub fn label(cwd: &str, here: &Locality) -> Option<String> {
+/// Where the cwd a shell reported is.
+enum Place {
+    Here(PathBuf),
+    Elsewhere { host: String, path: String },
+}
+
+fn locate(cwd: &str, here: &Locality) -> Option<Place> {
     let url = Url::parse(cwd).ok().filter(|url| url.scheme() == "file")?;
     // Decoded by hand rather than with `Url::to_file_path`, which refuses a URL naming another host.
-    let path = percent_decode_str(url.path()).decode_utf8_lossy();
-    match url.host_str() {
+    let path = percent_decode_str(url.path())
+        .decode_utf8_lossy()
+        .into_owned();
+    Some(match url.host_str() {
         Some(host)
             if !host.is_empty()
                 && host != "localhost"
                 && !host.eq_ignore_ascii_case(&here.host) =>
         {
-            Some(format!("{host}:{path}"))
+            Place::Elsewhere {
+                host: host.to_owned(),
+                path,
+            }
         }
-        _ => Some(under_home(Path::new(path.as_ref()), here.home.as_deref())),
+        _ => Place::Here(PathBuf::from(path)),
+    })
+}
+
+/// Turns the cwd a shell reported with OSC 7 into the text shown for it.
+///
+/// Returns `None` when `cwd` is not a `file://` URL.
+pub fn label(cwd: &str, here: &Locality) -> Option<String> {
+    Some(match locate(cwd, here)? {
+        Place::Elsewhere { host, path } => format!("{host}:{path}"),
+        Place::Here(path) => under_home(&path, here.home.as_deref()),
+    })
+}
+
+/// The directory on this machine that the cwd a shell reported with OSC 7 names.
+///
+/// Returns `None` when `cwd` is not a `file://` URL or names another host.
+pub fn local_path(cwd: &str, here: &Locality) -> Option<PathBuf> {
+    match locate(cwd, here)? {
+        Place::Here(path) => Some(path),
+        Place::Elsewhere { .. } => None,
     }
 }
 
@@ -131,5 +159,23 @@ mod tests {
     fn a_cwd_that_is_not_a_file_url_gives_nothing() {
         assert_eq!(label("/Users/chii/src", &here()), None);
         assert_eq!(label("https://chii-mac/Users/chii", &here()), None);
+    }
+
+    #[test]
+    fn a_directory_on_this_machine_gives_its_whole_path() {
+        assert_eq!(
+            local_path("file://chii-mac/Users/chii/my%20notes", &here()),
+            Some(PathBuf::from("/Users/chii/my notes"))
+        );
+    }
+
+    #[test]
+    fn a_directory_on_another_host_is_no_path_on_this_machine() {
+        assert_eq!(local_path("file://build-box/home/chii/src", &here()), None);
+    }
+
+    #[test]
+    fn a_cwd_that_is_not_a_file_url_is_no_path() {
+        assert_eq!(local_path("/Users/chii/src", &here()), None);
     }
 }

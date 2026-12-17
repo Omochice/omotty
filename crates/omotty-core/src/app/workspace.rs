@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::domain::program_status::{Record, Summary, summarize};
 use crate::domain::strip::Strip;
@@ -47,7 +48,14 @@ pub enum CloseRequest {
 pub struct Workspace<P> {
     strip: Strip<P>,
     statuses: HashMap<u128, Vec<Record>>,
-    directories: HashMap<u128, String>,
+    directories: HashMap<u128, Directory>,
+}
+
+/// The directory a session reported.
+struct Directory {
+    label: String,
+    /// Where it is on this machine, or nothing when it is on another host.
+    local: Option<PathBuf>,
 }
 
 impl<P> Workspace<P> {
@@ -77,10 +85,24 @@ impl<P> Workspace<P> {
 
     /// Keeps the directory `change` reports, shortened against `here`, or forgets it when there is none to show.
     pub fn record_cwd(&mut self, change: CwdChange, here: &Locality) {
-        match change.cwd.and_then(|cwd| working_dir::label(&cwd, here)) {
+        let directory = change.cwd.and_then(|cwd| {
+            Some(Directory {
+                label: working_dir::label(&cwd, here)?,
+                local: working_dir::local_path(&cwd, here),
+            })
+        });
+        match directory {
             Some(directory) => self.directories.insert(change.session, directory),
             None => self.directories.remove(&change.session),
         };
+    }
+
+    /// The directory on this machine that the shell of the focused terminal reported.
+    pub fn focused_directory(&self, facts: impl Fn(&P) -> Facts) -> Option<&Path> {
+        let Some(Facts::Terminal { session }) = self.strip.focused().map(facts) else {
+            return None;
+        };
+        self.directories.get(&session?)?.local.as_deref()
     }
 
     /// Focuses the first pane matching `wanted`, telling whether there was one.
@@ -95,7 +117,7 @@ impl<P> Workspace<P> {
     /// The window title for the focused pane.
     pub fn title(&self, facts: impl Fn(&P) -> Facts) -> String {
         let title = match self.strip.focused().map(facts) {
-            Some(Facts::Terminal { session }) => self.directory(session).cloned(),
+            Some(Facts::Terminal { session }) => self.label(session).cloned(),
             Some(Facts::Page { title }) => title,
             Some(Facts::Dashboard) | None => None,
         };
@@ -112,7 +134,7 @@ impl<P> Workspace<P> {
                         status: session
                             .and_then(|id| self.statuses.get(&id))
                             .and_then(|records| summarize(records)),
-                        directory: self.directory(session).cloned(),
+                        directory: self.label(session).cloned(),
                     },
                     Facts::Dashboard | Facts::Page { .. } => return None,
                 };
@@ -131,15 +153,13 @@ impl<P> Workspace<P> {
         }
     }
 
-    fn directory(&self, session: Option<u128>) -> Option<&String> {
-        session.and_then(|id| self.directories.get(&id))
+    fn label(&self, session: Option<u128>) -> Option<&String> {
+        Some(&self.directories.get(&session?)?.label)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
     use crate::domain::program_status::State;
 
@@ -187,6 +207,32 @@ mod tests {
         let mut workspace = workspace(&[TestPane::Terminal(Some(1))]);
         workspace.record_cwd(cwd(1, "file://box/home/me/src"), &here());
         assert_eq!(workspace.title(facts), "~/src");
+    }
+
+    #[test]
+    fn the_focused_terminal_gives_the_directory_its_shell_reported() {
+        let mut workspace = workspace(&[TestPane::Terminal(Some(1))]);
+        workspace.record_cwd(cwd(1, "file://box/home/me/src"), &here());
+        assert_eq!(
+            workspace.focused_directory(facts),
+            Some(Path::new("/home/me/src"))
+        );
+    }
+
+    #[test]
+    fn a_focused_pane_that_is_no_terminal_gives_no_directory() {
+        let mut workspace = workspace(&[TestPane::Terminal(Some(1)), TestPane::Page(None)]);
+        workspace.record_cwd(cwd(1, "file://box/home/me/src"), &here());
+        assert_eq!(workspace.focused_directory(facts), None);
+        workspace.strip_mut().focus(0);
+        assert_eq!(workspace.focused_directory(facts), None);
+    }
+
+    #[test]
+    fn a_terminal_whose_shell_is_on_another_host_gives_no_directory() {
+        let mut workspace = workspace(&[TestPane::Terminal(Some(1))]);
+        workspace.record_cwd(cwd(1, "file://far/srv"), &here());
+        assert_eq!(workspace.focused_directory(facts), None);
     }
 
     #[test]
