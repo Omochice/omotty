@@ -83,6 +83,13 @@ impl<P> Workspace<P> {
         self.statuses.entry(session).or_default().replace(records);
     }
 
+    /// Notes that the user has looked at `session`, so that what it finished until now is no longer shown.
+    pub fn see_status(&mut self, session: u128) {
+        if let Some(reports) = self.statuses.get_mut(&session) {
+            reports.see();
+        }
+    }
+
     /// Keeps the directory `change` reports, shortened against `here`, or forgets it when there is none to show.
     pub fn record_cwd(&mut self, change: CwdChange, here: &Locality) {
         let directory = change.cwd.and_then(|cwd| {
