@@ -11,6 +11,11 @@ impl RowSelection {
         Some(self.index.min(last))
     }
 
+    /// Selects the row at `index`.
+    pub fn select(&mut self, index: usize) {
+        self.index = index;
+    }
+
     /// Selects the next row of a list of `len` rows, staying put at the last.
     pub fn down(&mut self, len: usize) {
         if let Some(index) = self.index(len) {

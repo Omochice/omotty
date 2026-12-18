@@ -25,9 +25,17 @@ pub struct Dashboard {
 }
 
 impl Dashboard {
-    /// Replaces the rows.
-    pub fn set_rows(&mut self, rows: Vec<Row>) {
+    /// Replaces the rows, listing the terminals that wait on the user first and otherwise keeping the order given.
+    ///
+    /// The selection stays on the column it was on while that column is still listed.
+    pub fn set_rows(&mut self, mut rows: Vec<Row>) {
+        rows.sort_by_key(|row| place(&row.content));
+        let selected = self.selected().map(|index| self.rows[index].key);
         self.rows = rows;
+        let moved_to = selected.and_then(|key| self.rows.iter().position(|row| row.key == key));
+        if let Some(index) = moved_to {
+            self.selection.select(index);
+        }
     }
 
     /// Notes why program status no longer arrives.
@@ -65,6 +73,22 @@ impl Dashboard {
     /// Why program status no longer arrives, once it has stopped.
     pub fn unavailable(&self) -> Option<&str> {
         self.unavailable.as_deref()
+    }
+}
+
+/// Where a row goes among the others, the lowest first.
+fn place(content: &RowContent) -> u8 {
+    let RowContent::Terminal { status, .. } = content;
+    // A finished terminal comes before a working one, although `State` orders the two the other way.
+    // That order picks the one record a session is shown with, where work still under way says more than a part that finished.
+    // Among sessions, the one with a result to read is the one to open next.
+    match status.as_ref().map(|status| status.state) {
+        Some(State::Blocked) => 0,
+        Some(State::Error) => 1,
+        Some(State::Done) => 2,
+        Some(State::Working) => 3,
+        Some(State::Idle) => 4,
+        None => 5,
     }
 }
 
@@ -134,19 +158,85 @@ mod tests {
         }
     }
 
+    fn row_in(key: PaneId, state: Option<State>) -> Row {
+        Row {
+            key,
+            content: RowContent::Terminal {
+                status: state.map(|state| Summary {
+                    state,
+                    app: None,
+                    title: None,
+                    msg: None,
+                }),
+                directory: None,
+            },
+        }
+    }
+
+    fn keys_of(dashboard: &Dashboard) -> Vec<PaneId> {
+        dashboard.rows().iter().map(|row| row.key).collect()
+    }
+
+    #[test]
+    fn terminals_that_wait_on_the_user_are_listed_first() {
+        let mut ids = PaneIds::default();
+        let [silent, idle, working, done, error, blocked] = std::array::from_fn(|_| ids.allocate());
+        let mut dashboard = Dashboard::default();
+        dashboard.set_rows(vec![
+            row_in(silent, None),
+            row_in(idle, Some(State::Idle)),
+            row_in(working, Some(State::Working)),
+            row_in(done, Some(State::Done)),
+            row_in(error, Some(State::Error)),
+            row_in(blocked, Some(State::Blocked)),
+        ]);
+        assert_eq!(
+            keys_of(&dashboard),
+            vec![blocked, error, done, working, idle, silent]
+        );
+    }
+
+    #[test]
+    fn terminals_in_the_same_state_keep_the_order_of_their_columns() {
+        let mut ids = PaneIds::default();
+        let [first, second, third] = std::array::from_fn(|_| ids.allocate());
+        let mut dashboard = Dashboard::default();
+        dashboard.set_rows(vec![
+            row_in(first, Some(State::Working)),
+            row_in(second, Some(State::Blocked)),
+            row_in(third, Some(State::Working)),
+        ]);
+        assert_eq!(keys_of(&dashboard), vec![second, first, third]);
+    }
+
+    #[test]
+    fn the_selection_follows_a_terminal_whose_state_moves_its_row() {
+        let mut ids = PaneIds::default();
+        let [first, second] = std::array::from_fn(|_| ids.allocate());
+        let mut dashboard = dashboard_of(&[first, second]);
+        dashboard.set_rows(vec![
+            row_in(first, None),
+            row_in(second, Some(State::Blocked)),
+        ]);
+        assert_eq!(keys_of(&dashboard), vec![second, first]);
+        assert_eq!(dashboard.key(plain("enter")), Some(first));
+    }
+
+    fn rows_of(keys: &[PaneId]) -> Vec<Row> {
+        keys.iter()
+            .map(|&key| Row {
+                key,
+                content: RowContent::Terminal {
+                    status: None,
+                    directory: None,
+                },
+            })
+            .collect()
+    }
+
     fn dashboard_of(keys: &[PaneId]) -> Dashboard {
         let mut dashboard = Dashboard::default();
-        dashboard.set_rows(
-            keys.iter()
-                .map(|&key| Row {
-                    key,
-                    content: RowContent::Terminal {
-                        status: None,
-                        directory: None,
-                    },
-                })
-                .collect(),
-        );
+        dashboard.set_rows(rows_of(keys));
         dashboard
     }
 
@@ -159,6 +249,27 @@ mod tests {
         assert_eq!(dashboard.key(plain("j")), None);
         assert_eq!(dashboard.key(plain("k")), None);
         assert_eq!(dashboard.key(plain("enter")), Some(keys[1]));
+    }
+
+    #[test]
+    fn the_selection_stays_on_its_terminal_when_the_rows_change() {
+        let mut ids = PaneIds::default();
+        let [first, second, third, opened] = std::array::from_fn(|_| ids.allocate());
+        let mut dashboard = dashboard_of(&[first, second, third]);
+        dashboard.key(plain("j"));
+        dashboard.set_rows(rows_of(&[opened, first, second, third]));
+        assert_eq!(dashboard.selected(), Some(2));
+        assert_eq!(dashboard.key(plain("enter")), Some(second));
+    }
+
+    #[test]
+    fn the_selection_keeps_its_place_when_its_terminal_is_gone() {
+        let mut ids = PaneIds::default();
+        let [first, second, third] = std::array::from_fn(|_| ids.allocate());
+        let mut dashboard = dashboard_of(&[first, second, third]);
+        dashboard.key(plain("j"));
+        dashboard.set_rows(rows_of(&[first, third]));
+        assert_eq!(dashboard.key(plain("enter")), Some(third));
     }
 
     #[test]
