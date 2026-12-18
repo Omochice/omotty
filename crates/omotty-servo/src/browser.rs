@@ -21,7 +21,31 @@ pub struct Browser {
     size: PhysicalSize<u32>,
     scale_factor: f64,
     // Started on demand, because Servo is slow to start and many windows never show a page.
-    servo: Option<Servo>,
+    engine: Option<Engine>,
+}
+
+/// The window's one Servo.
+struct Engine {
+    servo: Servo,
+}
+
+impl Engine {
+    fn start(waker: &Arc<dyn Fn() + Send + Sync>) -> Self {
+        // A second install fails only because a provider is already in place, which is what is needed.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let servo = ServoBuilder::default()
+            .preferences(Preferences {
+                // A script of GitHub stops at the first of these two that is missing, and the parts of a page it loads later never arrive.
+                // The other experimental preferences stay off, because each turns on an implementation Servo calls partial and no page was seen to need one.
+                dom_adoptedstylesheet_enabled: true,
+                dom_intersection_observer_enabled: true,
+                ..Preferences::default()
+            })
+            .event_loop_waker(Box::new(Waker(Arc::clone(waker))))
+            .build();
+        servo.setup_logging();
+        Self { servo }
+    }
 }
 
 impl Browser {
@@ -32,7 +56,7 @@ impl Browser {
             waker,
             size: PhysicalSize::new(1, 1),
             scale_factor: 1.0,
-            servo: None,
+            engine: None,
         }
     }
 
@@ -44,8 +68,8 @@ impl Browser {
 
     /// Runs the work Servo asked to be woken for.
     pub fn spin(&self) {
-        if let Some(servo) = &self.servo {
-            servo.spin_event_loop();
+        if let Some(engine) = &self.engine {
+            engine.servo.spin_event_loop();
         }
     }
 }
@@ -60,22 +84,7 @@ impl Pages for Browser {
     /// Fails when the page's OpenGL context cannot be made.
     fn open(&mut self, pane: PaneId, url: Url) -> anyhow::Result<WebPage> {
         let waker = &self.waker;
-        let servo = self.servo.get_or_insert_with(|| {
-            // A second install fails only because a provider is already in place, which is what is needed.
-            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-            let servo = ServoBuilder::default()
-                .preferences(Preferences {
-                    // A script of GitHub stops at the first of these two that is missing, and the parts of a page it loads later never arrive.
-                    // The other experimental preferences stay off, because each turns on an implementation Servo calls partial and no page was seen to need one.
-                    dom_adoptedstylesheet_enabled: true,
-                    dom_intersection_observer_enabled: true,
-                    ..Preferences::default()
-                })
-                .event_loop_waker(Box::new(Waker(Arc::clone(waker))))
-                .build();
-            servo.setup_logging();
-            servo
-        });
+        let engine = self.engine.get_or_insert_with(|| Engine::start(waker));
         // Servo refuses an empty surface; the first paint resizes it to the column.
         let size = PhysicalSize::new((self.size.width / 2).max(1), self.size.height.max(1));
         let context = Rc::new(PageContext::new(size).context("create the page's GL context")?);
@@ -84,11 +93,14 @@ impl Pages for Browser {
             events: Arc::clone(&self.events),
             shared: shared.clone(),
         };
-        let webview = WebViewBuilder::new(servo, Rc::clone(&context) as Rc<dyn RenderingContext>)
-            .url(url)
-            .hidpi_scale_factor(euclid::Scale::new(self.scale_factor as f32))
-            .delegate(Rc::new(delegate))
-            .build();
+        let webview = WebViewBuilder::new(
+            &engine.servo,
+            Rc::clone(&context) as Rc<dyn RenderingContext>,
+        )
+        .url(url)
+        .hidpi_scale_factor(euclid::Scale::new(self.scale_factor as f32))
+        .delegate(Rc::new(delegate))
+        .build();
         Ok(WebPage::new(
             pane,
             Arc::clone(&self.events),
