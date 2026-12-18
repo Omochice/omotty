@@ -12,7 +12,7 @@ gethostname = "1"
 omotty-core = { path = "crates/omotty-core" }
 omotty-felis = { path = "crates/omotty-felis" }
 omotty-servo = { path = "crates/omotty-servo" }
-pollster = "0.4"
+pollster = "1.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros"] }
 wgpu = "30"
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
