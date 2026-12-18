@@ -8,6 +8,7 @@ mod keys;
 #[cfg(target_os = "macos")]
 mod metal_import;
 mod scripts;
+mod user_content;
 mod web_page;
 
 pub use browser::Browser;

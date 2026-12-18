@@ -8,9 +8,12 @@ use dpi::PhysicalSize;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::pages::{Pages, Url};
-use servo::{Preferences, RenderingContext, Servo, ServoBuilder, WebViewBuilder};
+use servo::{
+    Preferences, RenderingContext, Servo, ServoBuilder, UserContentManager, WebViewBuilder,
+};
 
 use crate::context::PageContext;
+use crate::user_content::user_content;
 use crate::web_page::{Delegate, Shared, WebPage};
 
 /// Opens pages, starting the window's one Servo for the first of them.
@@ -24,9 +27,10 @@ pub struct Browser {
     engine: Option<Engine>,
 }
 
-/// The window's one Servo.
+/// The window's one Servo and what every page of it is shown with.
 struct Engine {
     servo: Servo,
+    content: Rc<UserContentManager>,
 }
 
 impl Engine {
@@ -44,7 +48,8 @@ impl Engine {
             .event_loop_waker(Box::new(Waker(Arc::clone(waker))))
             .build();
         servo.setup_logging();
-        Self { servo }
+        let content = user_content(&servo);
+        Self { servo, content }
     }
 }
 
@@ -100,6 +105,7 @@ impl Pages for Browser {
         .url(url)
         .hidpi_scale_factor(euclid::Scale::new(self.scale_factor as f32))
         .delegate(Rc::new(delegate))
+        .user_content_manager(Rc::clone(&engine.content))
         .build();
         Ok(WebPage::new(
             pane,
