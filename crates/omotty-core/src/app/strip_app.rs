@@ -8,6 +8,7 @@ use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::program_status::StatusEvent;
+use crate::domain::pty_keys::writes_to_pty;
 use crate::domain::strip::Strip;
 use crate::domain::strip_keys::{Chord, StripAction, strip_action};
 use crate::domain::working_dir::Locality;
@@ -321,9 +322,12 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
         if let Some(action) = chord.and_then(strip_action) {
             return self.apply(action);
         }
+        let mut typed_into = None;
         let picked = match self.workspace.strip_mut().focused_mut() {
             Some(Pane::Terminal { view, .. }) => {
                 view.key(&stroke.input);
+                // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.
+                typed_into = view.session().filter(|_| writes_to_pty(&stroke.input));
                 None
             }
             Some(Pane::Page { view, control, .. }) => {
@@ -333,6 +337,10 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
             Some(Pane::Dashboard) => chord.and_then(|chord| self.dashboard.key(chord)),
             None => None,
         };
+        // A key typed into a terminal rather than focus landing on it, because focus also passes over a terminal on the way to another and rests on one the user has walked away from.
+        if let Some(session) = typed_into {
+            self.workspace.see_status(session);
+        }
         if let Some(picked) = picked {
             self.workspace
                 .focus_where(|pane| pane.terminal_id() == Some(picked));
@@ -435,8 +443,10 @@ mod tests {
     use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState, rect, release};
     use crate::app::page_control::Overlay;
     use crate::app::workspace::APP_TITLE;
+    use crate::app::workspace::RowContent;
     use crate::domain::geometry::Point;
     use crate::domain::key_stroke::{Code, KeyCode};
+    use crate::domain::program_status::{Record, State};
     use crate::domain::pty_keys::{Key, KeyInput};
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
@@ -753,6 +763,60 @@ mod tests {
         press(&mut app, ALT, "h");
         press(&mut app, Modifiers::default(), "b");
         assert_eq!(log.borrow().keys, vec![typed("a")]);
+    }
+
+    /// Reports `state` for the session of the terminal opened first.
+    fn report_status(app: &mut App, log: &RefCell<Log>, state: &str) {
+        log.borrow().sessions[0].set(Some(4));
+        app.handle(AppEvent::Status(StatusEvent::Changed {
+            session: 4,
+            records: vec![Record {
+                id: String::new(),
+                state: state.to_owned(),
+                app: None,
+                title: None,
+                msg: None,
+            }],
+        }));
+    }
+
+    /// The state the dashboard shows for the terminal opened first.
+    fn shown_state(app: &mut App) -> Option<State> {
+        app.list_columns_on_the_dashboard();
+        let RowContent::Terminal { status, .. } = &app.panes_mut().1.rows()[0].content;
+        status.as_ref().map(|status| status.state)
+    }
+
+    #[test]
+    fn a_key_typed_into_a_terminal_takes_what_it_finished_off_the_dashboard() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        assert_eq!(shown_state(&mut app), Some(State::Done));
+        press(&mut app, Modifiers::default(), "a");
+        assert_eq!(shown_state(&mut app), None);
+    }
+
+    #[test]
+    fn a_modifier_pressed_alone_leaves_what_a_terminal_finished_on_the_dashboard() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        let alt = KeyInput {
+            key: Key::Alt,
+            text: None,
+            modifiers: ALT,
+        };
+        app.key(None, &stroke(alt))
+            .unwrap_or_else(|_| panic!("a modifier opens nothing"));
+        assert_eq!(shown_state(&mut app), Some(State::Done));
+    }
+
+    #[test]
+    fn passing_over_a_terminal_leaves_what_it_finished_on_the_dashboard() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        press(&mut app, ALT, "h");
+        press(&mut app, ALT, "l");
+        assert_eq!(shown_state(&mut app), Some(State::Done));
     }
 
     #[test]

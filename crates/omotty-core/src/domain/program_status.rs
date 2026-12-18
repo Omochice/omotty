@@ -55,18 +55,55 @@ pub struct Summary {
     pub msg: Option<String>,
 }
 
-/// The status to show for a session holding `records`, or `None` when none of them has a known state.
-pub fn summarize(records: &[Record]) -> Option<Summary> {
-    let (state, record) = records
-        .iter()
-        .filter_map(|record| Some((parse_state(&record.state)?, record)))
-        .max_by_key(|(state, _)| *state)?;
-    Some(Summary {
-        state,
-        app: app_of(record, records),
-        title: record.title.clone(),
-        msg: record.msg.clone(),
-    })
+/// Every record one session holds, and which of the finished ones the user has already looked at.
+#[derive(Debug, Default)]
+pub struct Reports {
+    records: Vec<Record>,
+    // Kept whole rather than by id, so that a record reported anew with other content counts as not seen.
+    seen: Vec<Record>,
+}
+
+impl Reports {
+    /// Takes `records` as everything the session reports now.
+    ///
+    /// A record the user has seen stays seen while other records of the session change.
+    pub fn replace(&mut self, records: Vec<Record>) {
+        // The daemon announces every report, so the same records arriving again mean a program said the same thing once more.
+        // A record carries nothing that tells a second finish from the first, and hiding the second would lose news.
+        if records == self.records {
+            self.seen.clear();
+        } else {
+            self.seen.retain(|seen| records.contains(seen));
+        }
+        self.records = records;
+    }
+
+    /// Notes that the user has looked at the session, so that what finished until now is no longer shown.
+    pub fn see(&mut self) {
+        // The daemon keeps a finished record until the program replaces it, as OSC 7501 leaves it to the terminal to say when the user has seen one.
+        self.seen = self
+            .records
+            .iter()
+            .filter(|record| matches!(parse_state(&record.state), Some(State::Done | State::Error)))
+            .cloned()
+            .collect();
+    }
+
+    /// The status to show for the session, or `None` when none of its records has a known state and is still to be seen.
+    pub fn summary(&self) -> Option<Summary> {
+        let (state, record) = self
+            .records
+            .iter()
+            .filter(|record| !self.seen.contains(record))
+            .filter_map(|record| Some((parse_state(&record.state)?, record)))
+            .max_by_key(|(state, _)| *state)?;
+        Some(Summary {
+            state,
+            app: app_of(record, &self.records),
+            title: record.title.clone(),
+            msg: record.msg.clone(),
+        })
+    }
 }
 
 fn app_of(record: &Record, records: &[Record]) -> Option<String> {
@@ -108,8 +145,79 @@ mod tests {
         }
     }
 
+    fn reports(records: &[Record]) -> Reports {
+        let mut reports = Reports::default();
+        reports.replace(records.to_vec());
+        reports
+    }
+
     fn state_of(records: &[Record]) -> Option<State> {
-        summarize(records).map(|summary| summary.state)
+        reports(records).summary().map(|summary| summary.state)
+    }
+
+    #[test]
+    fn a_finished_record_the_user_has_seen_is_no_longer_shown() {
+        for finished in ["done", "error"] {
+            let mut reports = reports(&[record("", finished)]);
+            reports.see();
+            assert_eq!(reports.summary(), None, "{finished}");
+        }
+    }
+
+    #[test]
+    fn seeing_a_session_hides_nothing_that_is_still_going_on() {
+        for ongoing in ["idle", "working", "blocked"] {
+            let mut reports = reports(&[record("", ongoing)]);
+            reports.see();
+            assert!(reports.summary().is_some(), "{ongoing}");
+        }
+    }
+
+    #[test]
+    fn a_seen_record_stays_hidden_while_other_records_change() {
+        let mut reports = reports(&[record("a", "done"), record("b", "working")]);
+        reports.see();
+        reports.replace(vec![record("a", "done"), record("b", "idle")]);
+        assert_eq!(
+            reports.summary().map(|summary| summary.state),
+            Some(State::Idle)
+        );
+    }
+
+    #[test]
+    fn a_finish_reported_again_in_the_same_words_is_shown_again() {
+        let mut reports = reports(&[record("", "done")]);
+        reports.see();
+        reports.replace(vec![record("", "done")]);
+        assert_eq!(
+            reports.summary().map(|summary| summary.state),
+            Some(State::Done)
+        );
+    }
+
+    #[test]
+    fn work_that_finishes_again_is_shown_again() {
+        let mut reports = reports(&[record("", "done")]);
+        reports.see();
+        reports.replace(vec![record("", "working")]);
+        reports.replace(vec![record("", "done")]);
+        assert_eq!(
+            reports.summary().map(|summary| summary.state),
+            Some(State::Done)
+        );
+    }
+
+    #[test]
+    fn a_seen_record_still_lends_its_app_to_the_records_under_it() {
+        let mut root = record("", "done");
+        root.app = Some("claude".to_owned());
+        let mut reports = reports(&[root.clone()]);
+        reports.see();
+        reports.replace(vec![root, record("ask", "blocked")]);
+        assert_eq!(
+            reports.summary().and_then(|summary| summary.app),
+            Some("claude".to_owned())
+        );
     }
 
     #[test]
@@ -128,7 +236,7 @@ mod tests {
         build.app = Some("cargo".to_owned());
         let records = [root, build, record("build/test", "blocked")];
         assert_eq!(
-            summarize(&records).and_then(|summary| summary.app),
+            reports(&records).summary().and_then(|summary| summary.app),
             Some("cargo".to_owned())
         );
     }

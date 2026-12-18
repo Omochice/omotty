@@ -93,9 +93,30 @@ pub fn key_bytes(input: &KeyInput, application_cursor: bool) -> Option<Vec<u8>> 
     }
 }
 
+/// Whether `input` writes anything into the PTY, which the press of a modifier key alone does not.
+pub fn writes_to_pty(input: &KeyInput) -> bool {
+    // The cursor keys a terminal asked for change the bytes of an arrow, not whether it sends any.
+    key_bytes(input, false).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_modifier_pressed_alone_writes_nothing() {
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        assert!(!writes_to_pty(&press(Key::Alt, None, alt)));
+        assert!(writes_to_pty(&plain(Key::ArrowUp)));
+        assert!(writes_to_pty(&press(
+            Key::Character("a".to_owned()),
+            Some("a"),
+            Modifiers::default()
+        )));
+    }
 
     const CONTROL: Modifiers = Modifiers {
         control: true,
