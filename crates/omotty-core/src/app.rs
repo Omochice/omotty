@@ -4,6 +4,8 @@
 
 pub mod dashboard;
 #[cfg(test)]
+mod fake_clipboard;
+#[cfg(test)]
 mod fake_page;
 pub mod page_control;
 pub mod strip_app;

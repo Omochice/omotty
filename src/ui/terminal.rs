@@ -13,10 +13,13 @@ use felis_render_core::glyphs::{
 use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
+use omotty_core::domain::copy_mode::{CopyMode, RowSpan};
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::pty_keys::{KeyInput, key_bytes};
+use omotty_core::domain::screen_text::ScreenText;
 use omotty_core::port::terminals::{Start, Terminal, Terminals};
 use omotty_felis::daemon::Daemon;
+use omotty_felis::screen_text::screen_text;
 use omotty_felis::session::Session;
 
 use crate::look::Look;
@@ -27,6 +30,8 @@ pub struct TerminalPane {
     session: Session,
     picture: Picture,
     grid: Option<(u16, u16)>,
+    /// Whether the picture is held as it was when frozen rather than rebuilt from the screen.
+    frozen: bool,
 }
 
 /// What a terminal draws, built from its screen and kept until it is built again.
@@ -103,6 +108,7 @@ impl Terminals for TerminalSpawner {
                 image_textures: ImageTextures::new(self.egui.clone(), max_side),
             },
             grid: None,
+            frozen: false,
         })
     }
 
@@ -123,21 +129,44 @@ impl Terminal for TerminalPane {
             self.session.send_bytes(bytes);
         }
     }
+
+    // The picture is rebuilt here, from the same lock as the text, rather than kept from the last frame, so that output arriving since that frame cannot make the two differ.
+    fn freeze(&mut self) -> ScreenText {
+        let shadow = self.session.shadow();
+        let text = screen_text(shadow.screen());
+        // Without the terminal's own cursor, as copy mode draws its own.
+        self.picture.rebuild(shadow, self.session.images(), false);
+        self.frozen = true;
+        text
+    }
+
+    fn unfreeze(&mut self) {
+        self.frozen = false;
+    }
 }
 
 impl TerminalPane {
-    /// Lays the terminal out in `rect`, given in points, and paints it.
+    /// Lays the terminal out in `rect`, given in points, and paints it with the cursor and selection of `copy_mode` over it.
+    ///
+    /// A frozen terminal paints the picture it froze on, whatever its screen and `rect` have become since.
     pub fn paint(
         &mut self,
         painter: &egui::Painter,
         rect: Rect,
         pixels_per_point: f32,
         focused: bool,
+        copy_mode: Option<&CopyMode>,
     ) {
         self.follow_pane_size(rect.size() * pixels_per_point);
-        self.picture
-            .rebuild(self.session.shadow(), self.session.images(), focused);
+        if !self.frozen {
+            self.picture
+                .rebuild(self.session.shadow(), self.session.images(), focused);
+        }
         self.picture.draw(painter, rect, pixels_per_point);
+        if let Some(copy_mode) = copy_mode {
+            self.picture
+                .draw_copy_mode(painter, rect, pixels_per_point, copy_mode);
+        }
     }
 
     fn follow_pane_size(&mut self, size_px: egui::Vec2) {
@@ -293,6 +322,38 @@ impl Picture {
         }
     }
 
+    /// Shades the cells `copy_mode` selected and the one its cursor is on, over the picture drawn into `rect`.
+    fn draw_copy_mode(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        pixels_per_point: f32,
+        copy_mode: &CopyMode,
+    ) {
+        let origin_px = (rect.min.to_vec2() * pixels_per_point).round();
+        let metrics = self.index.cell_metrics();
+        let (cell_w, cell_h) = (metrics.width as f32, metrics.height as f32);
+        let to_points = |span: RowSpan| {
+            let min_px = origin_px + vec2(span.first as f32 * cell_w, span.row as f32 * cell_h);
+            let cells = (span.last + 1).saturating_sub(span.first) as f32;
+            Rect::from_min_size(
+                (min_px / pixels_per_point).to_pos2(),
+                vec2(cells * cell_w, cell_h) / pixels_per_point,
+            )
+        };
+        // Translucent rather than swapping the colors of the cells, as a frozen picture can no longer be painted again with other colors.
+        let [r, g, b, _] = self.theme.fg;
+        let selection = linear([r, g, b, SELECTION_ALPHA]);
+        let [r, g, b, _] = self.theme.cursor.unwrap_or(self.theme.fg);
+        let cursor = linear([r, g, b, CURSOR_ALPHA]);
+        let mut overlay = Mesh::default();
+        for span in copy_mode.selection() {
+            overlay.add_colored_rect(to_points(span), selection);
+        }
+        overlay.add_colored_rect(to_points(copy_mode.cursor()), cursor);
+        painter.with_clip_rect(rect).add(Shape::mesh(overlay));
+    }
+
     fn image_meshes<'a>(
         &'a self,
         draws: &'a [ImageDraw],
@@ -307,6 +368,12 @@ impl Picture {
         })
     }
 }
+
+/// How opaque the shade over the cells selected in copy mode is.
+const SELECTION_ALPHA: f32 = 0.3;
+
+/// How opaque the copy-mode cursor is, which leaves the character under it readable.
+const CURSOR_ALPHA: f32 = 0.5;
 
 /// felis-render-core works in linear RGBA, egui's vertices in gamma-encoded sRGB.
 fn linear([r, g, b, a]: [f32; 4]) -> Color32 {

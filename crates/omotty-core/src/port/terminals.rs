@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::domain::pane_id::PaneId;
 use crate::domain::pty_keys::KeyInput;
+use crate::domain::screen_text::ScreenText;
 
 /// Where a terminal gets its daemon session from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,14 @@ pub trait Terminal {
 
     /// Writes the bytes a key press stands for into the PTY.
     fn key(&self, input: &KeyInput);
+
+    /// Keeps showing the screen as it is now, until [`Self::unfreeze`], and hands over its text.
+    ///
+    /// The text is of the very picture held, so that what is picked out of it is what the user sees.
+    fn freeze(&mut self) -> ScreenText;
+
+    /// Goes back to showing the screen as programs change it.
+    fn unfreeze(&mut self);
 }
 
 /// Opens and ends the terminals of a window.

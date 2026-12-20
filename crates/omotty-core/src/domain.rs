@@ -4,6 +4,7 @@
 
 pub mod ad_hosts;
 pub mod address;
+pub mod copy_mode;
 pub mod display_text;
 pub mod geometry;
 pub mod hints;
@@ -14,6 +15,7 @@ pub mod parked_sessions;
 pub mod program_status;
 pub mod pty_keys;
 pub mod row_selection;
+pub mod screen_text;
 pub mod strip;
 pub mod strip_keys;
 pub mod working_dir;

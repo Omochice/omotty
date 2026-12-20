@@ -8,12 +8,13 @@ use omotty_servo::{Browser, Button, WebPage, Wheel};
 use winit::dpi::PhysicalPosition;
 use winit::event::{MouseButton, MouseScrollDelta};
 
+use crate::system_clipboard::SystemClipboard;
 use crate::ui::dashboard;
 use crate::ui::page::{PageViews, PromptAction};
 use crate::ui::terminal::TerminalSpawner;
 
 /// The app of one window with the adapters the binary runs it on.
-pub type WindowApp = StripApp<TerminalSpawner, Browser>;
+pub type WindowApp = StripApp<TerminalSpawner, Browser, SystemClipboard>;
 
 const BORDER: f32 = 2.0;
 const FOCUSED_BORDER: Color32 = Color32::from_rgb(0x4c, 0x8b, 0xf5);
@@ -68,8 +69,14 @@ impl StripView {
             painter.rect_stroke(outer, 0.0, Stroke::new(BORDER, color), StrokeKind::Inside);
             let inner = outer.shrink(BORDER);
             match pane {
-                Pane::Terminal { view, .. } => {
-                    view.paint(&painter, inner, pixels_per_point, is_focused);
+                Pane::Terminal { view, control, .. } => {
+                    view.paint(
+                        &painter,
+                        inner,
+                        pixels_per_point,
+                        is_focused,
+                        control.copy_mode(),
+                    );
                 }
                 Pane::Page { id, view, control } => {
                     let action =
