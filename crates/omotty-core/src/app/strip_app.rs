@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::app::dashboard::{Dashboard, Row};
 use crate::app::page_control::PageControl;
+use crate::app::terminal_control::TerminalControl;
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
@@ -43,6 +44,8 @@ pub enum Pane<V, W> {
         /// The terminal itself.
         // Boxed because a terminal outweighs the dashboard marker many times over, and columns move on every insert and swap.
         view: Box<V>,
+        /// What omotty keeps of the terminal apart from it.
+        control: TerminalControl,
     },
     /// A web page.
     Page {
@@ -406,7 +409,11 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
     fn open_terminal(&mut self, start: Start) -> Result<(), T::Error> {
         let id = self.ids.allocate();
         let view = Box::new(self.terminals.open(id, start)?);
-        self.workspace.strip_mut().open(Pane::Terminal { id, view });
+        self.workspace.strip_mut().open(Pane::Terminal {
+            id,
+            view,
+            control: TerminalControl::default(),
+        });
         Ok(())
     }
 
