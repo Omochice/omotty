@@ -12,6 +12,9 @@ use crate::ui::dashboard;
 use crate::ui::page::{PageViews, PromptAction};
 use crate::ui::terminal::TerminalSpawner;
 
+/// The app of one window with the adapters the binary runs it on.
+pub type WindowApp = StripApp<TerminalSpawner, Browser>;
+
 const BORDER: f32 = 2.0;
 const FOCUSED_BORDER: Color32 = Color32::from_rgb(0x4c, 0x8b, 0xf5);
 const BORDER_COLOR: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
@@ -28,7 +31,7 @@ pub struct StripView {
 
 impl StripView {
     /// Lays the columns of `app` out across `ui`'s whole area and paints every one in view.
-    pub fn paint(&mut self, app: &mut StripApp<TerminalSpawner, Browser>, ui: &egui::Ui) {
+    pub fn paint(&mut self, app: &mut WindowApp, ui: &egui::Ui) {
         app.list_columns_on_the_dashboard();
         let area = ui.max_rect();
         let painter = ui.painter().with_clip_rect(area);
@@ -88,7 +91,7 @@ impl StripView {
     /// Renders every page with a new frame and frees the textures and the held buttons of closed ones, before egui lays out the frame.
     pub fn prepare_pages(
         &mut self,
-        app: &mut StripApp<TerminalSpawner, Browser>,
+        app: &mut WindowApp,
         device: &wgpu::Device,
         renderer: &mut egui_wgpu::Renderer,
     ) {
@@ -108,11 +111,7 @@ impl StripView {
     /// Moves the pointer over the page under it, or over the page a held button was pressed on wherever the pointer is.
     ///
     /// `position` is in device pixels of the window.
-    pub fn pointer_moved(
-        &mut self,
-        app: &StripApp<TerminalSpawner, Browser>,
-        position: PhysicalPosition<f64>,
-    ) {
+    pub fn pointer_moved(&mut self, app: &WindowApp, position: PhysicalPosition<f64>) {
         self.cursor = position;
         if let Some((_, page, local)) = self.pointer_target(app) {
             page.mouse_move(local);
@@ -123,12 +122,7 @@ impl StripView {
     ///
     /// A release goes to the page its press went to, wherever the pointer is, and to no page when its press reached none.
     /// Buttons other than the left, right and middle ones reach no page.
-    pub fn mouse_button(
-        &mut self,
-        app: &mut StripApp<TerminalSpawner, Browser>,
-        pressed: bool,
-        button: MouseButton,
-    ) {
+    pub fn mouse_button(&mut self, app: &mut WindowApp, pressed: bool, button: MouseButton) {
         let button = match button {
             MouseButton::Left => Button::Left,
             MouseButton::Right => Button::Right,
@@ -153,7 +147,7 @@ impl StripView {
     }
 
     /// Scrolls the page under the pointer.
-    pub fn wheel(&self, app: &StripApp<TerminalSpawner, Browser>, delta: MouseScrollDelta) {
+    pub fn wheel(&self, app: &WindowApp, delta: MouseScrollDelta) {
         let delta = match delta {
             MouseScrollDelta::LineDelta(x, y) => Wheel::Lines(x, y),
             MouseScrollDelta::PixelDelta(p) => Wheel::Pixels(p.x, p.y),
@@ -166,7 +160,7 @@ impl StripView {
     /// The page a held button was pressed on, or else the page under the pointer.
     fn pointer_target<'a>(
         &self,
-        app: &'a StripApp<TerminalSpawner, Browser>,
+        app: &'a WindowApp,
     ) -> Option<(PaneId, &'a WebPage, PhysicalPosition<f64>)> {
         match self.capture.holder() {
             Some(pane) => self.captured_page(app, pane),
@@ -176,7 +170,7 @@ impl StripView {
 
     fn captured_page<'a>(
         &self,
-        app: &'a StripApp<TerminalSpawner, Browser>,
+        app: &'a WindowApp,
         pane: PaneId,
     ) -> Option<(PaneId, &'a WebPage, PhysicalPosition<f64>)> {
         let page = app.strip().items().find_map(|item| match item {
@@ -188,7 +182,7 @@ impl StripView {
 
     fn page_under_cursor<'a>(
         &self,
-        app: &'a StripApp<TerminalSpawner, Browser>,
+        app: &'a WindowApp,
     ) -> Option<(PaneId, &'a WebPage, PhysicalPosition<f64>)> {
         app.strip().items().find_map(|pane| match pane {
             Pane::Page { id, view, .. } => {
@@ -229,7 +223,7 @@ impl PointerCapture {
 }
 
 /// Follows the window to a display with another scale factor.
-pub fn set_scale_factor(app: &mut StripApp<TerminalSpawner, Browser>, scale_factor: f64) {
+pub fn set_scale_factor(app: &mut WindowApp, scale_factor: f64) {
     for pane in app.panes_mut().0 {
         if let Pane::Page { view, .. } = pane {
             view.set_scale_factor(scale_factor);

@@ -9,7 +9,7 @@ mod ui;
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use omotty_core::app::strip_app::{Flow, OpenFailed, StripApp};
+use omotty_core::app::strip_app::{Flow, KeyFailed, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::pages::Url;
@@ -29,7 +29,7 @@ use crate::input::chord::chord;
 use crate::input::key_input::key_stroke;
 use crate::ui::egui_fonts;
 use crate::ui::gpu::Gpu;
-use crate::ui::strip_view::{self, StripView};
+use crate::ui::strip_view::{self, StripView, WindowApp};
 use crate::ui::terminal::TerminalSpawner;
 
 /// The page Alt+B opens.
@@ -82,7 +82,7 @@ struct Running {
     gpu: Gpu,
     egui: egui::Context,
     egui_input: egui_winit::State,
-    app: StripApp<TerminalSpawner, Browser>,
+    app: WindowApp,
     strip: StripView,
     modifiers: ModifiersState,
     title: String,
@@ -173,10 +173,10 @@ fn window_attributes() -> WindowAttributes {
 /// # Errors
 /// Fails when the press asks for a column that cannot be opened.
 fn key(
-    app: &mut StripApp<TerminalSpawner, Browser>,
+    app: &mut WindowApp,
     event: &KeyEvent,
     modifiers: ModifiersState,
-) -> Result<Flow, OpenFailed<anyhow::Error, anyhow::Error>> {
+) -> Result<Flow, KeyFailed<anyhow::Error, anyhow::Error>> {
     let stroke = key_stroke(event, modifiers);
     if !stroke.pressed {
         app.key_released(&stroke);
@@ -270,8 +270,8 @@ impl ApplicationHandler<UserEvent> for App {
                     Ok(Flow::Quit) => self.shut_down(event_loop),
                     Err(failed) => {
                         let (noun, err) = match failed {
-                            OpenFailed::Terminal(err) => ("terminal", err),
-                            OpenFailed::Page(err) => ("page", err),
+                            KeyFailed::Terminal(err) => ("terminal", err),
+                            KeyFailed::Page(err) => ("page", err),
                         };
                         eprintln!("omotty: open a {noun}: {err:#}");
                         running.window.request_redraw();

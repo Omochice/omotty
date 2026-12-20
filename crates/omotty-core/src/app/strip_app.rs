@@ -26,9 +26,9 @@ pub enum Flow {
     Quit,
 }
 
-/// Why a key press that asked for a new column opened none.
+/// Why a key press did not do what it asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpenFailed<TE, PE> {
+pub enum KeyFailed<TE, PE> {
     /// A terminal could not be opened.
     Terminal(TE),
     /// A page could not be opened.
@@ -143,7 +143,7 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
         &mut self,
         chord: Option<Chord<'_>>,
         stroke: &KeyStroke,
-    ) -> Result<Flow, OpenFailed<T::Error, P::Error>> {
+    ) -> Result<Flow, KeyFailed<T::Error, P::Error>> {
         let flow = self.press(chord, stroke);
         self.dismiss_overlays_off_focus();
         flow
@@ -321,7 +321,7 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
         &mut self,
         chord: Option<Chord<'_>>,
         stroke: &KeyStroke,
-    ) -> Result<Flow, OpenFailed<T::Error, P::Error>> {
+    ) -> Result<Flow, KeyFailed<T::Error, P::Error>> {
         if let Some(action) = chord.and_then(strip_action) {
             return self.apply(action);
         }
@@ -379,17 +379,15 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
         }
     }
 
-    fn apply(&mut self, action: StripAction) -> Result<Flow, OpenFailed<T::Error, P::Error>> {
+    fn apply(&mut self, action: StripAction) -> Result<Flow, KeyFailed<T::Error, P::Error>> {
         match action {
             StripAction::FocusLeft => self.workspace.strip_mut().focus_left(),
             StripAction::FocusRight => self.workspace.strip_mut().focus_right(),
             StripAction::MoveLeft => self.workspace.strip_mut().move_left(),
             StripAction::MoveRight => self.workspace.strip_mut().move_right(),
             StripAction::CycleWidth => self.workspace.strip_mut().cycle_width(),
-            StripAction::Open => self.open_new_terminal().map_err(OpenFailed::Terminal)?,
-            StripAction::OpenPage => self
-                .open_page(self.home.clone())
-                .map_err(OpenFailed::Page)?,
+            StripAction::Open => self.open_new_terminal().map_err(KeyFailed::Terminal)?,
+            StripAction::OpenPage => self.open_page(self.home.clone()).map_err(KeyFailed::Page)?,
             StripAction::Close => return Ok(self.close_focused()),
         }
         Ok(Flow::Continue)
@@ -745,7 +743,7 @@ mod tests {
         };
         assert_eq!(
             app.key(Some(chord(ALT, "c")), &stroke(input)).err(),
-            Some(OpenFailed::Terminal(Refused))
+            Some(KeyFailed::Terminal(Refused))
         );
         assert_eq!(app.strip().len(), 2);
         assert_eq!(press(&mut app, ALT, "c"), Flow::Continue);
@@ -957,7 +955,7 @@ mod tests {
         };
         assert_eq!(
             app.key(Some(chord(ALT, "b")), &stroke(input)).err(),
-            Some(OpenFailed::Page(NoPage))
+            Some(KeyFailed::Page(NoPage))
         );
         assert_eq!(app.strip().len(), 2);
         assert_eq!(app.strip().focused_index(), 1);
