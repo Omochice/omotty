@@ -1,10 +1,11 @@
 use std::num::NonZeroU32;
+use std::sync::MutexGuard;
 
 use anyhow::Context as _;
 use egui::{
     Color32, ColorImage, Mesh, Rect, Rgba, Shape, TextureHandle, TextureOptions, pos2, vec2,
 };
-use felis_client_core::{ImageDraw, ImageLayout};
+use felis_client_core::{ImageDraw, ImageLayout, ImageShadow, ShadowScreen};
 use felis_render_core::display_list::{AtlasKind, RowPaint};
 use felis_render_core::glyphs::{
     AtlasView as _, GLYPH_ATLAS_SIDE, GlyphIndex, GridWalker, ShapeFrame, color_atlas_side,
@@ -24,6 +25,12 @@ use crate::ui::image_textures::{ImageTextures, source_uv};
 /// One felis session drawn through felis-render-core's cell painter into egui meshes.
 pub struct TerminalPane {
     session: Session,
+    picture: Picture,
+    grid: Option<(u16, u16)>,
+}
+
+/// What a terminal draws, built from its screen and kept until it is built again.
+struct Picture {
     index: GlyphIndex,
     walker: GridWalker,
     shaper: Shaper,
@@ -34,7 +41,6 @@ pub struct TerminalPane {
     color: TextureHandle,
     image_layout: ImageLayout,
     image_textures: ImageTextures,
-    grid: Option<(u16, u16)>,
 }
 
 /// What every terminal of a window starts from.
@@ -84,16 +90,18 @@ impl Terminals for TerminalSpawner {
         );
         Ok(TerminalPane {
             session: self.daemon.session(pane, start, 24, 80),
-            index,
-            walker: GridWalker::default(),
-            shaper: Shaper::new(),
-            shape_frame: ShapeFrame::empty(),
-            theme: ResolvedTheme::new(&self.look.theme()),
-            paint: RowPaint::default(),
-            mono,
-            color,
-            image_layout: ImageLayout::new(),
-            image_textures: ImageTextures::new(self.egui.clone(), max_side),
+            picture: Picture {
+                index,
+                walker: GridWalker::default(),
+                shaper: Shaper::new(),
+                shape_frame: ShapeFrame::empty(),
+                theme: ResolvedTheme::new(&self.look.theme()),
+                paint: RowPaint::default(),
+                mono,
+                color,
+                image_layout: ImageLayout::new(),
+                image_textures: ImageTextures::new(self.egui.clone(), max_side),
+            },
             grid: None,
         })
     }
@@ -126,11 +134,35 @@ impl TerminalPane {
         pixels_per_point: f32,
         focused: bool,
     ) {
-        let origin_px = (rect.min.to_vec2() * pixels_per_point).round();
-        let size_px = rect.size() * pixels_per_point;
-        self.follow_pane_size(size_px);
+        self.follow_pane_size(rect.size() * pixels_per_point);
+        self.picture
+            .rebuild(self.session.shadow(), self.session.images(), focused);
+        self.picture.draw(painter, rect, pixels_per_point);
+    }
 
-        let mut shadow = self.session.shadow();
+    fn follow_pane_size(&mut self, size_px: egui::Vec2) {
+        let metrics = self.picture.index.cell_metrics();
+        let fit = |extent: f32, cell: u32| ((extent / cell.max(1) as f32).floor() as u16).max(1);
+        let grid = (
+            fit(size_px.y, metrics.height),
+            fit(size_px.x, metrics.width),
+        );
+        if self.grid != Some(grid) {
+            self.grid = Some(grid);
+            self.session
+                .resize(grid.0, grid.1, size_px.x as u32, size_px.y as u32);
+        }
+    }
+}
+
+impl Picture {
+    /// Builds the picture from the screen in `shadow` and the images in `images`, uploading the glyphs it needs.
+    fn rebuild(
+        &mut self,
+        mut shadow: MutexGuard<'_, ShadowScreen>,
+        images: MutexGuard<'_, ImageShadow>,
+        cursor_visible: bool,
+    ) {
         self.walker.walk(
             &mut self.index,
             shadow.screen(),
@@ -189,12 +221,11 @@ impl TerminalPane {
             &self.index,
             &self.shape_frame,
         )
-        .with_cursor_visible(focused)
+        .with_cursor_visible(cursor_visible)
         .with_viewport(shadow.viewport(), shadow.viewport_max())
         .with_reverse_video(shadow.reverse_video())
         .extend_screen(&mut self.paint);
         let metrics = self.index.cell_metrics();
-        let images = self.session.images();
         images.layout_into(
             &mut self.image_layout,
             shadow.screen(),
@@ -205,8 +236,11 @@ impl TerminalPane {
         drop(shadow);
         self.image_textures
             .sync(&images, self.image_layout.live_images());
-        drop(images);
+    }
 
+    /// Paints the picture last built into `rect`, given in points.
+    fn draw(&self, painter: &egui::Painter, rect: Rect, pixels_per_point: f32) {
+        let origin_px = (rect.min.to_vec2() * pixels_per_point).round();
         let painter = painter.with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, linear(self.theme.bg));
         let origin = (origin_px / pixels_per_point).to_pos2();
@@ -271,20 +305,6 @@ impl TerminalPane {
             mesh.add_rect_with_uv(to_points([x, y], [w, h]), source_uv(draw), Color32::WHITE);
             Some(mesh)
         })
-    }
-
-    fn follow_pane_size(&mut self, size_px: egui::Vec2) {
-        let metrics = self.index.cell_metrics();
-        let fit = |extent: f32, cell: u32| ((extent / cell.max(1) as f32).floor() as u16).max(1);
-        let grid = (
-            fit(size_px.y, metrics.height),
-            fit(size_px.x, metrics.width),
-        );
-        if self.grid != Some(grid) {
-            self.grid = Some(grid);
-            self.session
-                .resize(grid.0, grid.1, size_px.x as u32, size_px.y as u32);
-        }
     }
 }
 
