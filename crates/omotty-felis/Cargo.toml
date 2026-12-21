@@ -7,7 +7,7 @@ omotty-core = { path = "../omotty-core" }
 tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
-tokio = { version = "=1.54.2", features = ["rt-multi-thread"] }
+tokio = { version = "=1.55.0", features = ["rt-multi-thread"] }
 
 [package]
 name = "omotty-felis"
