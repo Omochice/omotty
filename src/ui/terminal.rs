@@ -135,7 +135,8 @@ impl Terminal for TerminalPane {
         let shadow = self.session.shadow();
         let text = screen_text(shadow.screen());
         // Without the terminal's own cursor, as copy mode draws its own.
-        self.picture.rebuild(shadow, self.session.images(), false);
+        self.picture
+            .rebuild(shadow, || self.session.images(), false);
         self.frozen = true;
         text
     }
@@ -160,7 +161,7 @@ impl TerminalPane {
         self.follow_pane_size(rect.size() * pixels_per_point);
         if !self.frozen {
             self.picture
-                .rebuild(self.session.shadow(), self.session.images(), focused);
+                .rebuild(self.session.shadow(), || self.session.images(), focused);
         }
         self.picture.draw(painter, rect, pixels_per_point);
         if let Some(copy_mode) = copy_mode {
@@ -185,11 +186,12 @@ impl TerminalPane {
 }
 
 impl Picture {
-    /// Builds the picture from the screen in `shadow` and the images in `images`, uploading the glyphs it needs.
-    fn rebuild(
+    /// Builds the picture from the screen in `shadow` and the images `images` locks, uploading the glyphs it needs.
+    // The images are locked only once the glyphs are done rather than handed over locked, as the session writes arriving image data under that lock and would wait out the shaping and the uploads.
+    fn rebuild<'a>(
         &mut self,
         mut shadow: MutexGuard<'_, ShadowScreen>,
-        images: MutexGuard<'_, ImageShadow>,
+        images: impl FnOnce() -> MutexGuard<'a, ImageShadow>,
         cursor_visible: bool,
     ) {
         self.walker.walk(
@@ -255,6 +257,7 @@ impl Picture {
         .with_reverse_video(shadow.reverse_video())
         .extend_screen(&mut self.paint);
         let metrics = self.index.cell_metrics();
+        let images = images();
         images.layout_into(
             &mut self.image_layout,
             shadow.screen(),
