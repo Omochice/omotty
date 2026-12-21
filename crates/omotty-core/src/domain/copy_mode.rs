@@ -23,6 +23,10 @@ pub enum Motion {
     PreviousWord,
     /// To the end of this word or the next, as `e` moves.
     WordEnd,
+    /// Half the screen's rows down, as Ctrl+D moves.
+    HalfScreenDown,
+    /// Half the screen's rows up, as Ctrl+U moves.
+    HalfScreenUp,
 }
 
 /// How a selection grows from where it started to the cursor.
@@ -157,6 +161,11 @@ impl CopyMode {
             Motion::NextWord => self.land(self.next_word()),
             Motion::PreviousWord => self.land(self.previous_word()),
             Motion::WordEnd => self.land(self.word_end()),
+            Motion::HalfScreenDown => {
+                let last = self.text.rows.len().saturating_sub(1);
+                self.go_to_row((row + self.half_screen()).min(last));
+            }
+            Motion::HalfScreenUp => self.go_to_row(row.saturating_sub(self.half_screen())),
         }
     }
 
@@ -236,6 +245,11 @@ impl CopyMode {
             self.cursor = at;
             self.want = Want::Column(at.col);
         }
+    }
+
+    /// Half the rows of the screen, and one row where the screen is too short to halve, so the keys still move.
+    fn half_screen(&self) -> usize {
+        (self.text.rows.len() / 2).max(1)
     }
 
     fn go_to_row(&mut self, row: usize) {
@@ -454,6 +468,8 @@ mod tests {
             NextWord,
             PreviousWord,
             WordEnd,
+            HalfScreenDown,
+            HalfScreenUp,
         ] {
             mode.go(motion);
         }
@@ -493,6 +509,37 @@ mod tests {
             vec![at(1, 2), at(2, 2), at(2, 2)]
         );
         assert_eq!(trail(&text, at(1, 1), Up, 2), vec![at(0, 1), at(0, 1)]);
+    }
+
+    #[test]
+    fn d_and_u_go_half_the_screen_down_and_up_keeping_the_column_and_stop_at_the_last_and_first_rows()
+     {
+        let text = screen(
+            3,
+            &[
+                hard("abc"),
+                hard("d"),
+                hard("ghi"),
+                hard("jkl"),
+                hard("mno"),
+            ],
+        );
+        assert_eq!(
+            trail(&text, at(0, 2), HalfScreenDown, 3),
+            vec![at(2, 2), at(4, 2), at(4, 2)]
+        );
+        assert_eq!(
+            trail(&text, at(3, 1), HalfScreenUp, 2),
+            vec![at(1, 1), at(0, 1)]
+        );
+    }
+
+    #[test]
+    fn d_and_u_go_one_row_on_a_screen_too_short_to_halve() {
+        let text = screen(1, &[hard("a")]);
+        assert_eq!(trail(&text, at(0, 0), HalfScreenDown, 1), vec![at(0, 0)]);
+        let text = screen(1, &[hard("a"), hard("b")]);
+        assert_eq!(trail(&text, at(0, 0), HalfScreenDown, 1), vec![at(1, 0)]);
     }
 
     #[test]

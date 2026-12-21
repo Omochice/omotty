@@ -112,12 +112,14 @@ fn command(input: &KeyInput) -> Option<Command> {
     let modifiers = input.modifiers;
     let text = match &input.key {
         Key::Escape => return Some(Command::Leave),
-        Key::Character(text) if !(modifiers.control || modifiers.alt || modifiers.platform) => {
-            text.as_str()
-        }
+        Key::Character(text) if !(modifiers.alt || modifiers.platform) => text.as_str(),
         _ => return None,
     };
     let command = match text {
+        "d" => Command::Go(Motion::HalfScreenDown),
+        "u" => Command::Go(Motion::HalfScreenUp),
+        // Vim takes these two with Control, and a page takes them bare, so both are read; no other key is bound with Control.
+        _ if modifiers.control => return None,
         "h" => Command::Go(Motion::Left),
         "j" => Command::Go(Motion::Down),
         "k" => Command::Go(Motion::Up),
@@ -323,6 +325,29 @@ mod tests {
             rig.enter();
             rig.type_keys(key);
             assert_eq!(rig.cursor(), cursor_at(row, col), "{key}");
+        }
+    }
+
+    #[test]
+    fn d_and_u_move_the_cursor_half_the_screen_with_control_held_or_not() {
+        let control = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        for modifiers in [Modifiers::default(), control] {
+            let mut rig = rig(two_rows());
+            rig.enter();
+            let chord = |key| Some(Chord { modifiers, key });
+            assert_eq!(
+                rig.press(chord("u"), &typed("u", modifiers)),
+                Ok(Pressed::CopyMode)
+            );
+            assert_eq!(rig.cursor(), cursor_at(0, 1));
+            assert_eq!(
+                rig.press(chord("d"), &typed("d", modifiers)),
+                Ok(Pressed::CopyMode)
+            );
+            assert_eq!(rig.cursor(), cursor_at(1, 1));
         }
     }
 
