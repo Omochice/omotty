@@ -30,8 +30,6 @@ pub struct TerminalPane {
     session: Session,
     picture: Picture,
     grid: Option<(u16, u16)>,
-    /// Whether the picture is held as it was when frozen rather than rebuilt from the screen.
-    frozen: bool,
 }
 
 /// What a terminal draws, built from its screen and kept until it is built again.
@@ -108,7 +106,6 @@ impl Terminals for TerminalSpawner {
                 image_textures: ImageTextures::new(self.egui.clone(), max_side),
             },
             grid: None,
-            frozen: false,
         })
     }
 
@@ -131,25 +128,21 @@ impl Terminal for TerminalPane {
     }
 
     // The picture is rebuilt here, from the same lock as the text, rather than kept from the last frame, so that output arriving since that frame cannot make the two differ.
-    fn freeze(&mut self) -> ScreenText {
+    fn snapshot(&mut self) -> ScreenText {
         let shadow = self.session.shadow();
         let text = screen_text(shadow.screen());
         // Without the terminal's own cursor, as copy mode draws its own.
         self.picture
             .rebuild(shadow, || self.session.images(), false);
-        self.frozen = true;
         text
-    }
-
-    fn unfreeze(&mut self) {
-        self.frozen = false;
     }
 }
 
 impl TerminalPane {
     /// Lays the terminal out in `rect`, given in points, and paints it with the cursor and selection of `copy_mode` over it.
     ///
-    /// A frozen terminal paints the picture it froze on, whatever its screen and `rect` have become since.
+    /// Under a copy mode the terminal paints the picture its snapshot was taken of, whatever its screen has become since.
+    // Whether to hold the picture is read from `copy_mode` rather than kept as a flag here, as a flag would be a second copy of what the app already knows and could fall out of step with it.
     pub fn paint(
         &mut self,
         painter: &egui::Painter,
@@ -159,7 +152,7 @@ impl TerminalPane {
         copy_mode: Option<&CopyMode>,
     ) {
         self.follow_pane_size(rect.size() * pixels_per_point);
-        if !self.frozen {
+        if copy_mode.is_none() {
             self.picture
                 .rebuild(self.session.shadow(), || self.session.images(), focused);
         }
@@ -336,7 +329,7 @@ impl Picture {
                 [cells * cell_w, cell_h],
             )
         };
-        // Translucent rather than swapping the colors of the cells, as a frozen picture can no longer be painted again with other colors.
+        // Translucent rather than swapping the colors of the cells, as a picture held since the snapshot can no longer be painted again with other colors.
         let [r, g, b, _] = self.theme.fg;
         let selection = linear([r, g, b, SELECTION_ALPHA]);
         let [r, g, b, _] = self.theme.cursor.unwrap_or(self.theme.fg);

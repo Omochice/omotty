@@ -41,7 +41,7 @@ impl TerminalControl {
     ) -> Result<Pressed, C::Error> {
         let Some(copy_mode) = &mut self.copy_mode else {
             if chord == Some(ENTER) {
-                self.copy_mode = Some(CopyMode::new(terminal.freeze()));
+                self.copy_mode = Some(CopyMode::new(terminal.snapshot()));
                 return Ok(Pressed::EnteredCopyMode);
             }
             terminal.key(input);
@@ -55,20 +55,18 @@ impl TerminalControl {
                 let text = copy_mode.selected_text().filter(|text| !text.is_empty());
                 if let Some(text) = text {
                     clipboard.copy(&text)?;
-                    self.leave(terminal);
+                    self.leave();
                 }
             }
-            Some(CopyCommand::Leave) => self.leave(terminal),
+            Some(CopyCommand::Leave) => self.leave(),
             None => {}
         }
         Ok(Pressed::CopyMode)
     }
 
-    /// Leaves copy mode, letting `terminal` show its screen as it changes again; nothing happens when copy mode is off.
-    pub fn leave(&mut self, terminal: &mut impl Terminal) {
-        if self.copy_mode.take().is_some() {
-            terminal.unfreeze();
-        }
+    /// Leaves copy mode, or does nothing when it is off.
+    pub fn leave(&mut self) {
+        self.copy_mode = None;
     }
 
     /// Copy mode while it is on, for the UI to draw its cursor and selection.
@@ -94,7 +92,6 @@ mod tests {
     struct FakeTerminal {
         screen: ScreenText,
         keys: RefCell<Vec<KeyInput>>,
-        frozen: bool,
     }
 
     impl Terminal for FakeTerminal {
@@ -106,15 +103,8 @@ mod tests {
             self.keys.borrow_mut().push(input.clone());
         }
 
-        fn freeze(&mut self) -> ScreenText {
-            assert!(!self.frozen, "frozen twice");
-            self.frozen = true;
+        fn snapshot(&mut self) -> ScreenText {
             self.screen.clone()
-        }
-
-        fn unfreeze(&mut self) {
-            assert!(self.frozen, "unfrozen while not frozen");
-            self.frozen = false;
         }
     }
 
@@ -220,13 +210,12 @@ mod tests {
     }
 
     #[test]
-    fn a_key_goes_to_the_terminal_until_alt_q_starts_copy_mode_on_its_frozen_screen() {
+    fn a_key_goes_to_the_terminal_until_alt_q_starts_copy_mode_on_its_screen() {
         let mut rig = rig(two_rows());
         let a = typed("a", Modifiers::default());
         assert_eq!(rig.press(None, &a), Ok(Pressed::Terminal));
         assert_eq!(*rig.terminal.keys.borrow(), vec![a]);
         rig.enter();
-        assert!(rig.terminal.frozen);
         assert_eq!(rig.cursor(), cursor_at(1, 1));
     }
 
@@ -235,7 +224,7 @@ mod tests {
         let mut rig = rig(two_rows());
         let pressed = rig.press(None, &typed("q", ALT));
         assert_eq!(pressed, Ok(Pressed::Terminal));
-        assert!(!rig.terminal.frozen);
+        assert_eq!(rig.cursor(), None);
     }
 
     #[test]
@@ -308,13 +297,12 @@ mod tests {
     }
 
     #[test]
-    fn y_copies_the_selection_leaves_copy_mode_and_unfreezes_the_terminal() {
+    fn y_copies_the_selection_and_leaves_copy_mode() {
         let mut rig = rig(two_rows());
         rig.enter();
         rig.type_keys("0vey");
         assert_eq!(rig.copied(), vec!["baz".to_owned()]);
         assert_eq!(rig.cursor(), None);
-        assert!(!rig.terminal.frozen);
     }
 
     #[test]
@@ -331,7 +319,6 @@ mod tests {
         rig.enter();
         rig.type_keys("y");
         assert!(rig.copied().is_empty());
-        assert!(rig.terminal.frozen);
         assert_eq!(rig.cursor(), cursor_at(1, 1));
     }
 
@@ -341,7 +328,7 @@ mod tests {
         rig.enter();
         rig.type_keys("vly");
         assert!(rig.copied().is_empty());
-        assert!(rig.terminal.frozen);
+        assert!(rig.cursor().is_some());
     }
 
     #[test]
@@ -353,35 +340,32 @@ mod tests {
             assert_eq!(rig.press(None, &leave), Ok(Pressed::CopyMode));
             assert!(rig.copied().is_empty());
             assert_eq!(rig.cursor(), None);
-            assert!(!rig.terminal.frozen);
             let a = typed("a", Modifiers::default());
             assert_eq!(rig.press(None, &a), Ok(Pressed::Terminal));
         }
     }
 
     #[test]
-    fn a_selection_the_clipboard_refused_is_kept_frozen_in_copy_mode() {
+    fn a_selection_the_clipboard_refused_is_kept_in_copy_mode() {
         let mut rig = rig(two_rows());
         rig.enter();
         rig.type_keys("ve");
         rig.clipboard.borrow_mut().refuse_next = true;
         let y = typed("y", Modifiers::default());
         assert_eq!(rig.press(None, &y), Err(Unreachable));
-        assert!(rig.terminal.frozen);
         assert_eq!(rig.cursor(), cursor_at(1, 2));
         rig.type_keys("y");
         assert_eq!(rig.copied(), vec!["az".to_owned()]);
-        assert!(!rig.terminal.frozen);
+        assert_eq!(rig.cursor(), None);
     }
 
     #[test]
-    fn leaving_unfreezes_the_terminal_once_and_does_nothing_out_of_copy_mode() {
+    fn leaving_ends_copy_mode_and_does_nothing_out_of_it() {
         let mut rig = rig(two_rows());
-        rig.control.leave(&mut rig.terminal);
+        rig.control.leave();
         rig.enter();
-        rig.control.leave(&mut rig.terminal);
-        rig.control.leave(&mut rig.terminal);
-        assert!(!rig.terminal.frozen);
+        rig.control.leave();
+        rig.control.leave();
         assert_eq!(rig.cursor(), None);
     }
 }

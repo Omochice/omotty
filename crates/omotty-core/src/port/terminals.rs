@@ -26,13 +26,10 @@ pub trait Terminal {
     /// Writes the bytes a key press stands for into the PTY.
     fn key(&self, input: &KeyInput);
 
-    /// Keeps showing the screen as it is now, until [`Self::unfreeze`], and hands over its text.
+    /// The text on the screen as it is now, for a copy mode to move over.
     ///
-    /// The text is of the very picture held, so that what is picked out of it is what the user sees.
-    fn freeze(&mut self) -> ScreenText;
-
-    /// Goes back to showing the screen as programs change it.
-    fn unfreeze(&mut self);
+    /// The terminal keeps the picture of that very screen to show under the copy mode, so that what is picked out of the text is what the user sees.
+    fn snapshot(&mut self) -> ScreenText;
 }
 
 /// Opens and ends the terminals of a window.

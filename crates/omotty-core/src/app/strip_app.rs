@@ -377,7 +377,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             }
             match pane {
                 Pane::Page { control, .. } => control.dismiss(),
-                Pane::Terminal { view, control, .. } => control.leave(view.as_mut()),
+                Pane::Terminal { control, .. } => control.leave(),
                 Pane::Dashboard => {}
             }
         }
@@ -482,10 +482,8 @@ mod tests {
         destroyed: Vec<Option<u128>>,
         keys: Vec<KeyInput>,
         refuse_next_open: bool,
-        /// What every terminal shows when frozen.
+        /// What every terminal has on screen when its snapshot is taken.
         screen: ScreenText,
-        /// How many terminals are frozen.
-        frozen: usize,
     }
 
     struct FakeTerminal {
@@ -502,18 +500,8 @@ mod tests {
             self.log.borrow_mut().keys.push(input.clone());
         }
 
-        fn freeze(&mut self) -> ScreenText {
-            let mut log = self.log.borrow_mut();
-            log.frozen += 1;
-            log.screen.clone()
-        }
-
-        fn unfreeze(&mut self) {
-            let mut log = self.log.borrow_mut();
-            log.frozen = log
-                .frozen
-                .checked_sub(1)
-                .expect("unfrozen while not frozen");
+        fn snapshot(&mut self) -> ScreenText {
+            self.log.borrow().screen.clone()
         }
     }
 
@@ -1269,7 +1257,13 @@ mod tests {
     fn enter_copy_mode(app: &mut App, log: &RefCell<Log>) {
         log.borrow_mut().screen = screen(12, &[hard("hello world")]);
         press(app, ALT, "q");
-        assert_eq!(log.borrow().frozen, 1);
+        assert_eq!(in_copy_mode(app), 1);
+    }
+
+    /// How many terminals are in copy mode.
+    fn in_copy_mode(app: &App) -> usize {
+        let on = |pane: &&Pane<_, _>| matches!(pane, Pane::Terminal { control, .. } if control.copy_mode().is_some());
+        app.strip().items().filter(on).count()
     }
 
     #[test]
@@ -1281,7 +1275,7 @@ mod tests {
         }
         assert_eq!(clipboard.borrow().copied, vec!["world".to_owned()]);
         assert!(log.borrow().keys.is_empty());
-        assert_eq!(log.borrow().frozen, 0);
+        assert_eq!(in_copy_mode(&app), 0);
         press(&mut app, Modifiers::default(), "a");
         assert_eq!(log.borrow().keys, vec![typed("a")]);
     }
@@ -1300,7 +1294,7 @@ mod tests {
         enter_copy_mode(&mut app, &log);
         press(&mut app, ALT, "h");
         assert_eq!(app.strip().focused_index(), 0);
-        assert_eq!(log.borrow().frozen, 0);
+        assert_eq!(in_copy_mode(&app), 0);
         press(&mut app, ALT, "l");
         press(&mut app, Modifiers::default(), "a");
         assert_eq!(log.borrow().keys, vec![typed("a")]);
@@ -1314,7 +1308,7 @@ mod tests {
         enter_copy_mode(&mut app, &log);
         let (page, _) = pages.borrow().opened[0].clone();
         app.focus_pane(page);
-        assert_eq!(log.borrow().frozen, 0);
+        assert_eq!(in_copy_mode(&app), 0);
     }
 
     #[test]
@@ -1328,7 +1322,7 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_the_clipboard_refused_is_reported_with_the_terminal_still_frozen() {
+    fn a_selection_the_clipboard_refused_is_reported_with_copy_mode_still_on() {
         let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
         enter_copy_mode(&mut app, &log);
         press(&mut app, Modifiers::default(), "v");
@@ -1338,6 +1332,6 @@ mod tests {
             app.key(Some(chord(Modifiers::default(), "y")), &y).err(),
             Some(KeyFailed::Clipboard(Unreachable))
         );
-        assert_eq!(log.borrow().frozen, 1);
+        assert_eq!(in_copy_mode(&app), 1);
     }
 }
