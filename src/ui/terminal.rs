@@ -139,7 +139,7 @@ impl Terminal for TerminalPane {
 }
 
 impl TerminalPane {
-    /// Lays the terminal out in `rect`, given in points, and paints it with the cursor and selection of `copy_mode` over it.
+    /// Paints the terminal into `rect`, given in points and already fitted with [`Self::fit`], with the cursor and selection of `copy_mode` over it.
     ///
     /// Under a copy mode the terminal paints the picture its snapshot was taken of, whatever its screen has become since.
     // Whether to hold the picture is read from `copy_mode` rather than kept as a flag here, as a flag would be a second copy of what the app already knows and could fall out of step with it.
@@ -151,7 +151,6 @@ impl TerminalPane {
         focused: bool,
         copy_mode: Option<&CopyMode>,
     ) {
-        self.follow_pane_size(rect.size() * pixels_per_point);
         if copy_mode.is_none() {
             self.picture
                 .rebuild(self.session.shadow(), || self.session.images(), focused);
@@ -163,18 +162,24 @@ impl TerminalPane {
         }
     }
 
-    fn follow_pane_size(&mut self, size_px: egui::Vec2) {
+    /// Sizes the grid to the cells that fit `rect`, given in points, and tells the session when that changes it.
+    ///
+    /// Returns whether the grid changed, after which a picture held for a copy mode is of a screen the pane no longer has.
+    pub fn fit(&mut self, rect: Rect, pixels_per_point: f32) -> bool {
+        let size_px = rect.size() * pixels_per_point;
         let metrics = self.picture.index.cell_metrics();
         let fit = |extent: f32, cell: u32| ((extent / cell.max(1) as f32).floor() as u16).max(1);
         let grid = (
             fit(size_px.y, metrics.height),
             fit(size_px.x, metrics.width),
         );
-        if self.grid != Some(grid) {
+        let changed = self.grid != Some(grid);
+        if changed {
             self.grid = Some(grid);
             self.session
                 .resize(grid.0, grid.1, size_px.x as u32, size_px.y as u32);
         }
+        changed
     }
 }
 
