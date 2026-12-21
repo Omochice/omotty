@@ -32,20 +32,20 @@ enum Command {
     Leave,
 }
 
-// Held with the platform modifier, because a press holding it never writes to the PTY, so starting copy mode takes no key from the programs in the terminal.
+// Far from Ctrl+C on purpose: a chord a slip away from it would interrupt the program whose output was about to be copied.
 const ENTER: Chord<'static> = Chord {
     modifiers: Modifiers {
         control: false,
-        alt: false,
-        shift: true,
-        platform: true,
+        alt: true,
+        shift: false,
+        platform: false,
         function: false,
     },
-    key: "c",
+    key: "q",
 };
 
 impl TerminalControl {
-    /// Starts copy mode on Shift+Cmd+C, runs the copy-mode command a key stands for while it is on, and hands every other key to `terminal`.
+    /// Starts copy mode on Alt+Q, runs the copy-mode command a key stands for while it is on, and hands every other key to `terminal`.
     ///
     /// `chord` is the press read without the modifiers' effect on the key, and `input` the press as the keyboard layout produced it.
     /// While copy mode is on, no key reaches `terminal`.
@@ -179,11 +179,11 @@ mod tests {
         }
     }
 
-    const SHIFT_CMD: Modifiers = Modifiers {
+    const ALT: Modifiers = Modifiers {
         control: false,
-        alt: false,
-        shift: true,
-        platform: true,
+        alt: true,
+        shift: false,
+        platform: false,
         function: false,
     };
 
@@ -248,10 +248,10 @@ mod tests {
         fn enter(&mut self) {
             let pressed = self.press(
                 Some(Chord {
-                    modifiers: SHIFT_CMD,
-                    key: "c",
+                    modifiers: ALT,
+                    key: "q",
                 }),
-                &typed("C", SHIFT_CMD),
+                &typed("q", ALT),
             );
             assert_eq!(pressed, Ok(Pressed::EnteredCopyMode));
         }
@@ -289,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_goes_to_the_terminal_until_shift_cmd_c_starts_copy_mode_on_its_frozen_screen() {
+    fn a_key_goes_to_the_terminal_until_alt_q_starts_copy_mode_on_its_frozen_screen() {
         let mut rig = rig(two_rows());
         let a = typed("a", Modifiers::default());
         assert_eq!(rig.press(None, &a), Ok(Pressed::Terminal));
@@ -300,9 +300,9 @@ mod tests {
     }
 
     #[test]
-    fn shift_cmd_c_reached_without_its_chord_goes_to_the_terminal() {
+    fn alt_q_reached_without_its_chord_goes_to_the_terminal() {
         let mut rig = rig(two_rows());
-        let pressed = rig.press(None, &typed("C", SHIFT_CMD));
+        let pressed = rig.press(None, &typed("q", ALT));
         assert_eq!(pressed, Ok(Pressed::Terminal));
         assert!(!rig.terminal.frozen);
     }
@@ -362,7 +362,7 @@ mod tests {
         let keys = [
             typed("x", Modifiers::default()),
             typed("h", control),
-            typed("C", SHIFT_CMD),
+            typed("q", ALT),
             KeyInput {
                 key: Key::Enter,
                 text: Some("\r".to_owned()),

@@ -337,7 +337,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 typed_into = match pressed {
                     // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.
                     Pressed::Terminal => view.session().filter(|_| writes_to_pty(&stroke.input)),
-                    // Shift+Cmd+C writes nothing into the PTY, yet setting out to read the terminal says as much as typing into it.
+                    // Starting copy mode writes nothing into the PTY, yet setting out to read the terminal says as much as typing into it.
                     Pressed::EnteredCopyMode => view.session(),
                     Pressed::CopyMode => None,
                 };
@@ -1265,12 +1265,10 @@ mod tests {
         assert_eq!(pages.borrow().calls, vec![]);
     }
 
-    const SHIFT_CMD: Modifiers = Modifiers { shift: true, ..CMD };
-
     /// Starts copy mode on the focused terminal, which shows `hello world` with its cursor at the start.
     fn enter_copy_mode(app: &mut App, log: &RefCell<Log>) {
         log.borrow_mut().screen = screen(12, &[hard("hello world")]);
-        press(app, SHIFT_CMD, "c");
+        press(app, ALT, "q");
         assert_eq!(log.borrow().frozen, 1);
     }
 
