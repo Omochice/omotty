@@ -272,16 +272,9 @@ impl Picture {
 
     /// Paints the picture last built into `rect`, given in points.
     fn draw(&self, painter: &egui::Painter, rect: Rect, pixels_per_point: f32) {
-        let origin_px = (rect.min.to_vec2() * pixels_per_point).round();
         let painter = painter.with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, linear(self.theme.bg));
-        let origin = (origin_px / pixels_per_point).to_pos2();
-        let to_points = |[x, y]: [f32; 2], [w, h]: [f32; 2]| {
-            Rect::from_min_size(
-                origin + vec2(x, y) / pixels_per_point,
-                vec2(w, h) / pixels_per_point,
-            )
-        };
+        let to_points = to_points(rect, pixels_per_point);
 
         let mut backgrounds = Mesh::default();
         for r in &self.paint.rects {
@@ -333,15 +326,14 @@ impl Picture {
         pixels_per_point: f32,
         copy_mode: &CopyMode,
     ) {
-        let origin_px = (rect.min.to_vec2() * pixels_per_point).round();
         let metrics = self.index.cell_metrics();
         let (cell_w, cell_h) = (metrics.width as f32, metrics.height as f32);
+        let to_points = to_points(rect, pixels_per_point);
         let to_points = |span: RowSpan| {
-            let min_px = origin_px + vec2(span.first as f32 * cell_w, span.row as f32 * cell_h);
             let cells = (span.last + 1).saturating_sub(span.first) as f32;
-            Rect::from_min_size(
-                (min_px / pixels_per_point).to_pos2(),
-                vec2(cells * cell_w, cell_h) / pixels_per_point,
+            to_points(
+                [span.first as f32 * cell_w, span.row as f32 * cell_h],
+                [cells * cell_w, cell_h],
             )
         };
         // Translucent rather than swapping the colors of the cells, as a frozen picture can no longer be painted again with other colors.
@@ -379,6 +371,18 @@ const SELECTION_ALPHA: f32 = 0.3;
 const CURSOR_ALPHA: f32 = 0.5;
 
 /// felis-render-core works in linear RGBA, egui's vertices in gamma-encoded sRGB.
+/// Turns a place and a size in pixels from the corner of `rect` into points.
+// The corner is snapped to a whole pixel, as glyphs laid on a fraction of one blur.
+fn to_points(rect: Rect, pixels_per_point: f32) -> impl Fn([f32; 2], [f32; 2]) -> Rect {
+    let origin = ((rect.min.to_vec2() * pixels_per_point).round() / pixels_per_point).to_pos2();
+    move |[x, y], [w, h]| {
+        Rect::from_min_size(
+            origin + vec2(x, y) / pixels_per_point,
+            vec2(w, h) / pixels_per_point,
+        )
+    }
+}
+
 fn linear([r, g, b, a]: [f32; 4]) -> Color32 {
     Color32::from(Rgba::from_rgba_unmultiplied(r, g, b, a))
 }
