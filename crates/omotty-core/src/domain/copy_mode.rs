@@ -1,5 +1,7 @@
 //! A cursor moved over the text of a terminal's screen by Vim's motions, selecting text to copy.
 
+use std::iter::Peekable;
+
 use crate::domain::screen_text::{Position, ScreenText, TextCell};
 
 /// A move of the cursor, named after the Vim key that makes it.
@@ -96,11 +98,14 @@ enum Stop {
 
 impl Stop {
     /// Where the stop falls among the cells, the break after a row coming after all of them.
-    fn order(self) -> (usize, usize) {
+    fn order(self) -> Position {
         match self {
-            Self::Char(at) => (at.row, at.col),
-            Self::EmptyLine(row) => (row, 0),
-            Self::LineEnd(row) => (row, usize::MAX),
+            Self::Char(at) => at,
+            Self::EmptyLine(row) => Position { row, col: 0 },
+            Self::LineEnd(row) => Position {
+                row,
+                col: usize::MAX,
+            },
         }
     }
 
@@ -308,14 +313,7 @@ impl CopyMode {
             }
             last = stop.landing().or(last);
         }
-        if let Some(stop) = stops.next() {
-            let word = self.class(stop);
-            last = stop.landing();
-            while let Some(stop) = stops.next_if(|&stop| self.class(stop) == word) {
-                last = stop.landing();
-            }
-        }
-        last
+        self.run_end(&mut stops).or(last)
     }
 
     fn word_end(&self) -> Option<Position> {
@@ -329,12 +327,16 @@ impl CopyMode {
                 last = stop.landing().or(last);
             }
         }
-        if let Some(stop) = stops.next() {
-            let word = self.class(stop);
+        self.run_end(&mut stops).or(last)
+    }
+
+    /// Where the run of stops of one class that `stops` goes on with ends, or `None` when no stop is left.
+    fn run_end(&self, stops: &mut Peekable<impl Iterator<Item = Stop>>) -> Option<Position> {
+        let first = stops.next()?;
+        let word = self.class(first);
+        let mut last = first.landing();
+        while let Some(stop) = stops.next_if(|&stop| self.class(stop) == word) {
             last = stop.landing();
-            while let Some(stop) = stops.next_if(|&stop| self.class(stop) == word) {
-                last = stop.landing();
-            }
         }
         last
     }
@@ -348,19 +350,17 @@ impl CopyMode {
 
     /// The stops after the cursor, in reading order.
     fn stops_after(&self) -> impl Iterator<Item = Stop> + '_ {
-        let from = (self.cursor.row, self.cursor.col);
         (self.cursor.row..self.text.rows.len())
             .flat_map(|row| self.row_stops(row))
-            .skip_while(move |stop| stop.order() <= from)
+            .skip_while(move |stop| stop.order() <= self.cursor)
     }
 
     /// The stops before the cursor, nearest first.
     fn stops_before(&self) -> impl Iterator<Item = Stop> + '_ {
-        let from = (self.cursor.row, self.cursor.col);
         (0..=self.cursor.row)
             .rev()
             .flat_map(|row| self.row_stops(row).into_iter().rev())
-            .skip_while(move |stop| stop.order() >= from)
+            .skip_while(move |stop| stop.order() >= self.cursor)
     }
 
     /// The stops of `row` from the left.
