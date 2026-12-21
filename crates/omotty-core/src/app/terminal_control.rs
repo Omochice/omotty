@@ -51,7 +51,9 @@ impl TerminalControl {
             Some(CopyCommand::Go(motion)) => copy_mode.go(motion),
             Some(CopyCommand::Select(kind)) => copy_mode.toggle_selection(kind),
             Some(CopyCommand::Copy) => {
-                if let Some(text) = copy_mode.selected_text() {
+                // Blanks alone come out as no text, and copying that would only throw away what the clipboard holds.
+                let text = copy_mode.selected_text().filter(|text| !text.is_empty());
+                if let Some(text) = text {
                     clipboard.copy(&text)?;
                     self.leave(terminal);
                 }
@@ -331,6 +333,15 @@ mod tests {
         assert!(rig.copied().is_empty());
         assert!(rig.terminal.frozen);
         assert_eq!(rig.cursor(), cursor_at(1, 1));
+    }
+
+    #[test]
+    fn y_on_a_selection_of_blanks_alone_keeps_what_the_clipboard_holds() {
+        let mut rig = rig(screen(4, &[hard("")]));
+        rig.enter();
+        rig.type_keys("vly");
+        assert!(rig.copied().is_empty());
+        assert!(rig.terminal.frozen);
     }
 
     #[test]
