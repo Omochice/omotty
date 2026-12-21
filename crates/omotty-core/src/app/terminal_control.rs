@@ -1,8 +1,9 @@
 //! The keys omotty itself answers to on a terminal, ahead of the PTY.
 
-use crate::domain::copy_mode::{CopyMode, Motion, SelectionKind};
-use crate::domain::pty_keys::{Key, KeyInput};
-use crate::domain::strip_keys::{Chord, Modifiers};
+use crate::domain::copy_mode::CopyMode;
+use crate::domain::copy_mode_keys::{CopyCommand, ENTER, copy_command};
+use crate::domain::pty_keys::KeyInput;
+use crate::domain::strip_keys::Chord;
 use crate::port::clipboard::Clipboard;
 use crate::port::terminals::Terminal;
 
@@ -22,27 +23,6 @@ pub enum Pressed {
 pub struct TerminalControl {
     copy_mode: Option<CopyMode>,
 }
-
-/// What a key asks of copy mode.
-#[derive(Debug, Clone, Copy)]
-enum Command {
-    Go(Motion),
-    Select(SelectionKind),
-    Copy,
-    Leave,
-}
-
-// Far from Ctrl+C on purpose: a chord a slip away from it would interrupt the program whose output was about to be copied.
-const ENTER: Chord<'static> = Chord {
-    modifiers: Modifiers {
-        control: false,
-        alt: true,
-        shift: false,
-        platform: false,
-        function: false,
-    },
-    key: "q",
-};
 
 impl TerminalControl {
     /// Starts copy mode on Alt+Q, runs the copy-mode command a key stands for while it is on, and hands every other key to `terminal`.
@@ -67,27 +47,17 @@ impl TerminalControl {
             terminal.key(input);
             return Ok(Pressed::Terminal);
         };
-        let leave = match command(input) {
-            Some(Command::Go(motion)) => {
-                copy_mode.go(motion);
-                false
-            }
-            Some(Command::Select(kind)) => {
-                copy_mode.toggle_selection(kind);
-                false
-            }
-            Some(Command::Copy) => match copy_mode.selected_text() {
-                Some(text) => {
+        match copy_command(input) {
+            Some(CopyCommand::Go(motion)) => copy_mode.go(motion),
+            Some(CopyCommand::Select(kind)) => copy_mode.toggle_selection(kind),
+            Some(CopyCommand::Copy) => {
+                if let Some(text) = copy_mode.selected_text() {
                     clipboard.copy(&text)?;
-                    true
+                    self.leave(terminal);
                 }
-                None => false,
-            },
-            Some(Command::Leave) => true,
-            None => false,
-        };
-        if leave {
-            self.leave(terminal);
+            }
+            Some(CopyCommand::Leave) => self.leave(terminal),
+            None => {}
         }
         Ok(Pressed::CopyMode)
     }
@@ -105,39 +75,6 @@ impl TerminalControl {
     }
 }
 
-/// The command `input` stands for in copy mode, as Vim binds its keys.
-///
-/// Shift is let through, as it is what types `$` and `V`.
-fn command(input: &KeyInput) -> Option<Command> {
-    let modifiers = input.modifiers;
-    let text = match &input.key {
-        Key::Escape => return Some(Command::Leave),
-        Key::Character(text) if !(modifiers.alt || modifiers.platform) => text.as_str(),
-        _ => return None,
-    };
-    let command = match text {
-        "d" => Command::Go(Motion::HalfScreenDown),
-        "u" => Command::Go(Motion::HalfScreenUp),
-        // Vim takes these two with Control, and a page takes them bare, so both are read; no other key is bound with Control.
-        _ if modifiers.control => return None,
-        "h" => Command::Go(Motion::Left),
-        "j" => Command::Go(Motion::Down),
-        "k" => Command::Go(Motion::Up),
-        "l" => Command::Go(Motion::Right),
-        "0" => Command::Go(Motion::RowStart),
-        "$" => Command::Go(Motion::RowEnd),
-        "w" => Command::Go(Motion::NextWord),
-        "b" => Command::Go(Motion::PreviousWord),
-        "e" => Command::Go(Motion::WordEnd),
-        "v" => Command::Select(SelectionKind::Characters),
-        "V" => Command::Select(SelectionKind::Rows),
-        "y" => Command::Copy,
-        "q" => Command::Leave,
-        _ => return None,
-    };
-    Some(command)
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -149,7 +86,7 @@ mod tests {
     use crate::domain::pty_keys::Key;
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{at, hard, screen};
-    use crate::domain::strip_keys::Modifiers;
+    use crate::domain::strip_keys::{ALT, Modifiers};
 
     #[derive(Default)]
     struct FakeTerminal {
@@ -178,14 +115,6 @@ mod tests {
             self.frozen = false;
         }
     }
-
-    const ALT: Modifiers = Modifiers {
-        control: false,
-        alt: true,
-        shift: false,
-        platform: false,
-        function: false,
-    };
 
     struct Rig {
         control: TerminalControl,
