@@ -6,6 +6,10 @@
 //! ```toml
 //! home = "https://example.com/"
 //!
+//! # How many seconds a closed column can be brought back.
+//! # A closed terminal goes on unseen for as long, and with 0 it ends at once.
+//! bring-back-within = 60
+//!
 //! # Without these the window looks as the felis config says.
 //! [window]
 //! opacity = 0.9
@@ -33,6 +37,7 @@ use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::Path;
+use std::time::Duration;
 
 use omotty_core::domain::settings::{KeyPlace, Keys, Settings};
 use omotty_core::port::pages::Url;
@@ -145,6 +150,7 @@ impl<'a> Reader<'a> {
         for entry in self.entries(document) {
             match entry.key {
                 "home" => self.home(&entry, &mut loaded.settings),
+                "bring-back-within" => self.bring_back_within(&entry, &mut loaded.settings),
                 "keys" => {
                     if let Some(places) = self.table(&entry) {
                         self.keys(places, &mut loaded.settings.keys);
@@ -238,6 +244,21 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn bring_back_within(&mut self, entry: &Entry<'_>, settings: &mut Settings) {
+        // No more than a `u32` holds, as that many seconds from now is a time every clock can tell.
+        let seconds = entry
+            .value
+            .as_integer()
+            .and_then(|integer| integer.as_str().parse::<u32>().ok());
+        match seconds {
+            Some(seconds) => settings.bring_back_within = Duration::from_secs(seconds.into()),
+            None => self.report(
+                entry.line,
+                "bring-back-within is not a whole number of seconds".to_owned(),
+            ),
+        }
+    }
+
     /// Everything reported, from the top of the file to the bottom.
     fn problems(mut self) -> Vec<String> {
         self.found.sort_by_key(|&(line, _)| line);
@@ -297,6 +318,24 @@ mod tests {
             assert_eq!(
                 loaded.problems,
                 vec!["config.toml line 1: home is not an address such as \"https://example.com/\""]
+            );
+        }
+    }
+
+    #[test]
+    fn a_closed_column_can_be_brought_back_for_as_long_as_the_file_says() {
+        for (written, seconds) in [("0", 0), ("300", 300)] {
+            let loaded = parse(&format!("bring-back-within = {written}"));
+            let within = loaded.settings.bring_back_within;
+            assert_eq!(within, Duration::from_secs(seconds));
+            assert_eq!(loaded.problems, Vec::<String>::new());
+        }
+        for written in ["-1", "0.5", "\"60\"", "99999999999"] {
+            let loaded = parse(&format!("bring-back-within = {written}"));
+            assert_eq!(loaded.settings, Settings::default(), "{written}");
+            assert_eq!(
+                loaded.problems,
+                vec!["config.toml line 1: bring-back-within is not a whole number of seconds"]
             );
         }
     }

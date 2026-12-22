@@ -3,6 +3,7 @@
 //! Like the domain, nothing here may use egui, winit, felis or tokio.
 
 pub mod call;
+pub mod closed_columns;
 pub mod column_finder;
 pub mod copying;
 pub mod dashboard;

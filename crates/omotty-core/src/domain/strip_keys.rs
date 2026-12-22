@@ -57,6 +57,8 @@ pub enum StripAction {
     FocusPrevious,
     /// Asks for the prompt that finds a column by its name, or for it to go when it is open.
     FindColumn,
+    /// Asks for the column the user closed last.
+    BringBack,
 }
 
 /// The place of a column counted from the left, with the dashboard left out.
@@ -105,6 +107,7 @@ name_actions!(StripAction {
     FocusDashboard => "focus-dashboard",
     FocusPrevious => "focus-previous",
     FindColumn => "find-column",
+    BringBack => "bring-back",
 });
 
 /// The chords bound to strip actions unless the user says otherwise.
@@ -119,6 +122,7 @@ pub fn strip_bindings() -> Bindings<StripAction> {
         bound(ALT, "c", StripAction::Open),
         bound(ALT, "b", StripAction::OpenPage),
         bound(CMD, "w", StripAction::Close),
+        bound(CMD_SHIFT, "t", StripAction::BringBack),
         // A chord names its key without Shift, so the plus sign is on another key for each layout: the equals sign on American keyboards, where people leave Shift out too, and the semicolon on Japanese ones.
         bound(CMD, "=", LARGER),
         bound(CMD_SHIFT, "=", LARGER),
@@ -208,6 +212,12 @@ mod tests {
     fn alt_c_opens_and_cmd_w_closes_a_column() {
         assert_eq!(asked(keystroke("c", ALT)), Some(StripAction::Open));
         assert_eq!(asked(keystroke("w", CMD)), Some(StripAction::Close));
+    }
+
+    #[test]
+    fn shift_cmd_t_brings_a_closed_column_back() {
+        let asked = asked(keystroke("t", CMD_SHIFT));
+        assert_eq!(asked, Some(StripAction::BringBack));
     }
 
     #[test]

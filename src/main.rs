@@ -308,20 +308,25 @@ impl ApplicationHandler<UserEvent> for App {
         self.shut_down(event_loop);
     }
 
-    // The loop sleeps until something happens, so it has to be told when a notice is to go away or a held selection to scroll on.
+    // The loop sleeps until something happens, so it has to be told when a notice is to go away, a held selection to scroll on or a closed column can no longer be brought back.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(running) = &mut self.running else {
             return;
         };
         let now = Instant::now();
         let scrolled = running.strip.tick(&mut running.app, now);
-        let notice = running.app.notice_mut();
-        if notice.expire(now) || scrolled {
+        if running.app.notice_mut().expire(now) || scrolled {
             running.window.request_redraw();
         }
-        let until = notice.until().into_iter().chain(running.strip.until());
+        running.app.end_closed(now);
+        let wake = [
+            running.app.notice().until(),
+            running.app.closed_until(),
+            running.strip.until(),
+        ];
         event_loop.set_control_flow(
-            until
+            wake.into_iter()
+                .flatten()
                 .min()
                 .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
         );
