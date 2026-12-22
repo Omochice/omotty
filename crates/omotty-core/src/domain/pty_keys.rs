@@ -33,6 +33,10 @@ pub enum Key {
     PageDown,
     /// Forward Delete, which is Fn-Delete on macOS.
     Delete,
+    /// Insert, which Mac keyboards leave out.
+    Insert,
+    /// The function key of this number, counted from 1.
+    F(u8),
     /// The Shift key itself.
     Shift,
     /// The Control key itself.
