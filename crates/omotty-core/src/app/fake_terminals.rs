@@ -9,7 +9,7 @@ use crate::domain::links::Link;
 use crate::domain::pane_id::PaneId;
 use crate::domain::screen_text::ScreenText;
 use crate::domain::scroll::{PromptJump, Scroll};
-use crate::port::terminals::{History, PasteTooLong, Start, Terminal, Terminals};
+use crate::port::terminals::{History, Modes, PagerKey, PasteTooLong, Start, Terminal, Terminals};
 
 /// What the fake terminals were asked to do, shared with the test that drives the app.
 #[derive(Debug, Default)]
@@ -17,6 +17,8 @@ pub(crate) struct TerminalLog {
     pub opened: Vec<PaneId>,
     /// What the terminals were asked to do, with the terminal asked.
     pub calls: Vec<(PaneId, Call)>,
+    /// What the program in every terminal has made of it.
+    pub modes: Modes,
     /// What every terminal has on screen when its snapshot is taken.
     pub screen: ScreenText,
     /// What every terminal showed before and has on screen, for it to read.
@@ -27,6 +29,7 @@ pub(crate) struct TerminalLog {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Call {
     ScrollLines(i32),
+    PagerKey(PagerKey, u32),
 }
 
 pub(crate) struct FakeTerminal {
@@ -46,7 +49,15 @@ impl Terminal for FakeTerminal {
         self.session
     }
 
+    fn modes(&self) -> Modes {
+        self.log.borrow().modes
+    }
+
     fn key(&self, _: &KeyStroke) {}
+
+    fn press_pager_key(&self, key: PagerKey, times: u32) {
+        self.record(Call::PagerKey(key, times));
+    }
 
     fn paste(&self, _: String) -> Result<(), PasteTooLong> {
         Ok(())

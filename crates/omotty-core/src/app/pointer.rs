@@ -9,6 +9,7 @@ use crate::domain::click_streak::ClickStreak;
 use crate::domain::geometry::{Point, Rect};
 use crate::domain::pane_id::PaneId;
 use crate::domain::pointer::{HeldButtons, PointerButton};
+use crate::domain::strip_keys::Modifiers;
 use crate::domain::wheel::Turn;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Pages;
@@ -163,6 +164,7 @@ impl Pointer {
         &self,
         app: &mut StripApp<T, P, C>,
         turn: Turn,
+        modifiers: Modifiers,
     ) -> Outcome {
         if let Some(on_page) = self.under() {
             return Outcome::Page(on_page);
@@ -173,6 +175,7 @@ impl Pointer {
         let wheel = Wheel {
             turn,
             lines_per_notch: self.lines_per_notch,
+            shift: modifiers.shift,
             cell_height: grid.cell_height,
         };
         if app.wheel_on_terminal(pane, wheel) {
@@ -257,12 +260,12 @@ mod tests {
     use crate::domain::pane_id::PaneIds;
     use crate::domain::screen_text::tests::{hard, screen};
     use crate::domain::settings::Settings;
-    use crate::domain::strip_keys::{ALT, Chord, Modifiers};
+    use crate::domain::strip_keys::{ALT, Chord, SHIFT};
     use crate::domain::working_dir::Locality;
     use crate::port::desktop::Desktop;
     use crate::port::event::AppEvent;
     use crate::port::pages::Url;
-    use crate::port::terminals::{History, Lost, SessionEnd};
+    use crate::port::terminals::{History, Lost, Modes, PagerKey, SessionEnd};
     use PointerButton::{Left, Right};
 
     /// A strip of the dashboard, two terminals and a page, each 100 pixels wide and right of the one before, with the pointer over it.
@@ -273,6 +276,7 @@ mod tests {
         terminals: [PaneId; 2],
         page: PaneId,
         now: Instant,
+        modifiers: Modifiers,
     }
 
     /// The cells of a terminal whose text starts at `left`, two pixels below the top.
@@ -321,6 +325,7 @@ mod tests {
             terminals,
             page,
             now: Instant::now(),
+            modifiers: Modifiers::default(),
         };
         rig.app.list_columns_on_the_dashboard();
         rig.paint();
@@ -366,7 +371,7 @@ mod tests {
 
         fn wheel_at(&mut self, x: f64, turn: Turn) -> Outcome {
             self.pointer.moved(point(x, 50.0));
-            self.pointer.wheel(&mut self.app, turn)
+            self.pointer.wheel(&mut self.app, turn, self.modifiers)
         }
 
         /// Presses the key typing `text` with `modifiers`.
@@ -387,6 +392,12 @@ mod tests {
                 key: text,
             };
             assert_eq!(self.app.key(Some(chord), &stroke), Ok(Flow::Continue));
+        }
+
+        /// What the terminals were asked to do.
+        fn calls(&self) -> Vec<Call> {
+            let calls = &self.log.borrow().calls;
+            calls.iter().map(|(_, call)| call.clone()).collect()
         }
 
         /// What the terminal `index` is read with, if with anything.
@@ -523,6 +534,38 @@ mod tests {
         assert_eq!(rig.wheel_at(FIRST, Turn::Notches(1.0)), Outcome::Strip);
         assert_eq!(rig.copy_mode(0).map(CopyMode::top), Some(3));
         assert!(rig.log.borrow().calls.is_empty());
+    }
+
+    #[test]
+    fn a_program_on_the_alternate_screen_gets_a_key_for_every_notch_and_every_cell_swiped() {
+        let mut rig = rig();
+        rig.log.borrow_mut().modes.alternate_screen = true;
+        rig.wheel_at(FIRST, Turn::Notches(2.0));
+        rig.wheel_at(FIRST, Turn::Pixels(-25.0));
+        rig.modifiers = SHIFT;
+        rig.wheel_at(FIRST, Turn::Notches(1.0));
+        rig.wheel_at(FIRST, Turn::Notches(-1.0));
+        assert_eq!(
+            rig.calls(),
+            [
+                Call::PagerKey(PagerKey::LineUp, 2),
+                Call::PagerKey(PagerKey::LineDown, 1),
+                Call::PagerKey(PagerKey::PageUp, 1),
+                Call::PagerKey(PagerKey::PageDown, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn copy_mode_over_the_alternate_screen_keeps_the_wheel() {
+        let mut rig = rig();
+        copy_mode_on(&mut rig, 0);
+        rig.log.borrow_mut().modes = Modes {
+            alternate_screen: true,
+        };
+        rig.wheel_at(FIRST, Turn::Notches(1.0));
+        assert_eq!(rig.copy_mode(0).map(CopyMode::top), Some(3));
+        assert_eq!(rig.calls(), []);
     }
 
     #[test]

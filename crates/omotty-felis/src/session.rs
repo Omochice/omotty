@@ -16,12 +16,13 @@ use omotty_core::domain::screen_text::ScreenText;
 use omotty_core::domain::scroll::{PromptJump, Scroll};
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
-use omotty_core::port::terminals::{PasteTooLong, Start};
+use omotty_core::port::terminals::{PagerKey, PasteTooLong, Start};
 use tokio::sync::mpsc;
 
 use crate::history::History;
 use crate::key_event::{AltKey, key_event};
 use crate::link::{self, Mirror};
+use crate::pager_key::pager_key_event;
 use crate::viewport;
 
 /// One felis session attached over its own daemon connection.
@@ -113,6 +114,14 @@ impl Session {
     pub fn send_key(&self, stroke: &KeyStroke, alt: AltKey) {
         if let Some(event) = key_event(stroke, alt) {
             let _ = self.input.send(InputMsg::Key(event));
+        }
+    }
+
+    /// Has the daemon write the bytes of `key` into the session's PTY, `times` times.
+    // Encoded by the daemon for the same reason as the keys the user presses: `less` puts the arrow keys in a mode of their own and knows them by no other bytes.
+    pub fn press_pager_key(&self, key: PagerKey, times: u32) {
+        for _ in 0..times {
+            let _ = self.input.send(InputMsg::Key(pager_key_event(key)));
         }
     }
 

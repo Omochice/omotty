@@ -14,7 +14,9 @@ use omotty_core::domain::wheel::Turn;
 use omotty_servo::{Browser, Button, WebPage, Wheel};
 use winit::dpi::PhysicalPosition;
 use winit::event::{MouseButton, MouseScrollDelta};
+use winit::keyboard::ModifiersState;
 
+use crate::input::chord::modifiers as held;
 use crate::system_clipboard::SystemClipboard;
 use crate::ui::dashboard;
 use crate::ui::notice;
@@ -231,12 +233,17 @@ impl StripView {
 
     /// Scrolls the column under the pointer, telling whether the strip is to be painted anew.
     // A page asks for its own redraw once it has scrolled.
-    pub fn wheel(&self, app: &mut WindowApp, delta: MouseScrollDelta) -> bool {
+    pub fn wheel(
+        &self,
+        app: &mut WindowApp,
+        delta: MouseScrollDelta,
+        modifiers: ModifiersState,
+    ) -> bool {
         let (turn, of_page) = match delta {
             MouseScrollDelta::LineDelta(x, y) => (Turn::Notches(f64::from(y)), Wheel::Lines(x, y)),
             MouseScrollDelta::PixelDelta(p) => (Turn::Pixels(p.y), Wheel::Pixels(p.x, p.y)),
         };
-        match self.pointer.wheel(app, turn) {
+        match self.pointer.wheel(app, turn, held(modifiers)) {
             Outcome::Page(on_page) => {
                 tell(app, Some(on_page), |page, at| page.wheel(of_page, at));
                 false

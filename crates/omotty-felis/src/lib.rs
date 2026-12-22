@@ -9,6 +9,7 @@ pub mod history;
 pub mod key_event;
 mod link;
 pub mod marked_links;
+mod pager_key;
 pub mod screen_text;
 pub mod session;
 pub mod status_feed;

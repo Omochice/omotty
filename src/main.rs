@@ -381,7 +381,10 @@ impl ApplicationHandler<UserEvent> for App {
                 running.window.request_redraw();
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if running.strip.wheel(&mut running.app, delta) {
+                if running
+                    .strip
+                    .wheel(&mut running.app, delta, running.modifiers)
+                {
                     running.window.request_redraw();
                 }
             }

@@ -878,7 +878,7 @@ mod tests {
     use crate::port::column_request::Reply;
     use crate::port::notifier::Notification;
     use crate::port::pages::{ClickablesRequest, Scroll};
-    use crate::port::terminals::{Command, History, Lost, PasteTooLong};
+    use crate::port::terminals::{Command, History, Lost, Modes, PagerKey, PasteTooLong};
 
     /// What the fake terminals were asked to do, shared with the test that drives the app.
     #[derive(Default)]
@@ -921,6 +921,12 @@ mod tests {
         fn scroll(&self, scroll: Scroll) {
             self.log.borrow_mut().scrolled.push(scroll);
         }
+
+        fn modes(&self) -> Modes {
+            Modes::default()
+        }
+
+        fn press_pager_key(&self, _: PagerKey, _: u32) {}
 
         fn scroll_lines(&self, _lines: i32) {}
 

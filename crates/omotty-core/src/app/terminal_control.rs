@@ -252,7 +252,7 @@ mod tests {
     use crate::domain::screen_text::{RowSpan, ScreenText};
     use crate::domain::scroll::PromptJump;
     use crate::domain::strip_keys::{ALT, CMD, Modifiers};
-    use crate::port::terminals::History;
+    use crate::port::terminals::{History, Modes, PagerKey};
 
     #[derive(Default)]
     struct FakeTerminal {
@@ -287,6 +287,12 @@ mod tests {
         fn scroll(&self, scroll: Scroll) {
             self.scrolled.borrow_mut().push(scroll);
         }
+
+        fn modes(&self) -> Modes {
+            Modes::default()
+        }
+
+        fn press_pager_key(&self, _: PagerKey, _: u32) {}
 
         fn scroll_lines(&self, _: i32) {}
 

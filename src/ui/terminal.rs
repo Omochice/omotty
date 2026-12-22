@@ -24,7 +24,9 @@ use omotty_core::domain::links::Link;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::screen_text::{RowSpan, ScreenText};
 use omotty_core::domain::scroll::{PromptJump, Scroll};
-use omotty_core::port::terminals::{History, PasteTooLong, Start, Terminal, Terminals};
+use omotty_core::port::terminals::{
+    History, Modes, PagerKey, PasteTooLong, Start, Terminal, Terminals,
+};
 use omotty_felis::daemon::Daemon;
 use omotty_felis::history::History as Rows;
 use omotty_felis::key_event::AltKey;
@@ -185,6 +187,17 @@ impl Terminal for TerminalPane {
 
     fn key(&self, stroke: &KeyStroke) {
         self.session.send_key(stroke, self.alt);
+    }
+
+    fn modes(&self) -> Modes {
+        let shadow = self.session.shadow();
+        Modes {
+            alternate_screen: shadow.alt_screen(),
+        }
+    }
+
+    fn press_pager_key(&self, key: PagerKey, times: u32) {
+        self.session.press_pager_key(key, times);
     }
 
     fn paste(&self, text: String) -> Result<(), PasteTooLong> {
