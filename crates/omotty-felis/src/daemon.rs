@@ -63,9 +63,10 @@ impl Daemon {
     }
 
     /// Asks the daemon to end `session` and its shell, keeping the request for [`Self::wait_for_destroys`].
-    pub fn destroy(&mut self, session: &Session) {
+    pub fn destroy(&mut self, session: u128) {
         self.destroying.retain(|task| !task.is_finished());
-        self.destroying.extend(session.destroy());
+        self.destroying
+            .push(session::destroy(&self.runtime, session));
     }
 
     /// Waits for the destroy requests still under way, giving up once a second has passed.

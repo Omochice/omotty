@@ -610,7 +610,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             ..
         }) = self.workspace.strip_mut().items_mut().nth(index)
         {
-            self.terminals.destroy(view);
+            if let Some(session) = view.session() {
+                self.terminals.destroy(session);
+            }
             control.lose(Lost {
                 reason: "its command ended".to_owned(),
                 may_go_on: false,
@@ -962,7 +964,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         match closed {
             // A lost session is left alone: it is gone already, or another window may have taken it over.
             Pane::Terminal { control, .. } if control.lost().is_some() => {}
-            Pane::Terminal { view, .. } => self.terminals.destroy(&view),
+            Pane::Terminal { view, .. } => {
+                // One the daemon has not answered for yet cannot be named to it.
+                if let Some(session) = view.session() {
+                    self.terminals.destroy(session);
+                }
+            }
             Pane::Page { view, .. } => self.pages.close(*view),
             Pane::Dashboard => {}
         }
@@ -1009,7 +1016,7 @@ mod tests {
         sessions: Vec<Rc<Cell<Option<u128>>>>,
         /// One per opened terminal, in logical pixels.
         font_sizes: Vec<Rc<Cell<f32>>>,
-        destroyed: Vec<Option<u128>>,
+        destroyed: Vec<u128>,
         keys: Vec<KeyInput>,
         pasted: Vec<String>,
         scrolled: Vec<Scroll>,
@@ -1105,8 +1112,8 @@ mod tests {
             })
         }
 
-        fn destroy(&mut self, terminal: &FakeTerminal) {
-            self.0.borrow_mut().destroyed.push(terminal.session());
+        fn destroy(&mut self, session: u128) {
+            self.0.borrow_mut().destroyed.push(session);
         }
     }
 
@@ -1285,7 +1292,7 @@ mod tests {
         let (mut app, log) = app_with(&[]);
         log.borrow().sessions[0].set(Some(3));
         assert_eq!(press(&mut app, CMD, "w"), Flow::Continue);
-        assert_eq!(log.borrow().destroyed, vec![Some(3)]);
+        assert_eq!(log.borrow().destroyed, vec![3]);
         assert_eq!(app.strip().len(), 1);
         assert_eq!(press(&mut app, CMD, "w"), Flow::Quit);
     }
@@ -1308,7 +1315,7 @@ mod tests {
         let (pane, _) = log.borrow().opened[0];
         let flow = end_session(&mut app, pane, SessionEnd::Exited);
         assert_eq!(flow, Flow::Continue);
-        assert_eq!(log.borrow().destroyed, vec![Some(7)]);
+        assert_eq!(log.borrow().destroyed, vec![7]);
         assert_eq!(app.strip().len(), 2);
     }
 
@@ -1326,6 +1333,7 @@ mod tests {
     fn the_end_of_a_session_whose_column_is_already_gone_changes_nothing() {
         for end in [SessionEnd::Exited, lost(true)] {
             let (mut app, log) = app_with(&[]);
+            log.borrow().sessions[0].set(Some(3));
             let (pane, _) = log.borrow().opened[0];
             press(&mut app, CMD, "w");
             assert_eq!(end_session(&mut app, pane, end), Flow::Continue);
@@ -2475,7 +2483,7 @@ mod tests {
         let (pane, _) = log.borrow().opened[2].clone();
         end_session(&mut app, pane, SessionEnd::Exited);
         assert_eq!(app.strip().len(), 4);
-        assert_eq!(log.borrow().destroyed, vec![Some(6)]);
+        assert_eq!(log.borrow().destroyed, vec![6]);
         press(&mut app, ALT, "l");
         press(&mut app, CMD, "w");
         assert_eq!(app.strip().len(), 3);
@@ -2727,7 +2735,7 @@ mod tests {
         log.borrow().sessions[0].set(Some(3));
         enter_copy_mode(&mut app, &log);
         assert_eq!(press(&mut app, CMD, "w"), Flow::Continue);
-        assert_eq!(log.borrow().destroyed, vec![Some(3)]);
+        assert_eq!(log.borrow().destroyed, vec![3]);
         assert_eq!(app.strip().len(), 1);
     }
 

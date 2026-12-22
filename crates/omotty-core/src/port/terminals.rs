@@ -149,6 +149,8 @@ pub trait Terminal {
 }
 
 /// Opens and ends the terminals of a window.
+///
+/// Dropping a terminal leaves its session running, to be attached to again.
 pub trait Terminals {
     /// The terminals opened.
     type Terminal: Terminal;
@@ -166,6 +168,6 @@ pub trait Terminals {
         font_size: FontSize,
     ) -> Result<Self::Terminal, Self::Error>;
 
-    /// Ends the shell of `terminal`'s session, once its column has closed.
-    fn destroy(&mut self, terminal: &Self::Terminal);
+    /// Ends `session` and its shell.
+    fn destroy(&mut self, session: u128);
 }

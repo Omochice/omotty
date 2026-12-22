@@ -225,31 +225,29 @@ impl Session {
             },
         });
     }
+}
 
-    /// Asks the daemon to end the session and its shell.
-    ///
-    /// Dropping the connection is not enough, because the daemon keeps a detached session alive for a later attach.
-    /// A session the daemon has not created yet is left alone.
-    /// The returned task is what the caller waits on before the runtime goes away.
-    pub(crate) fn destroy(&self) -> Option<tokio::task::JoinHandle<()>> {
-        let &id = self.id.get()?;
-        Some(self.runtime.spawn(async move {
-            let result = async {
-                let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
-                let mut conn = connect_or_spawn_daemon(&socket, Offer::ops())
-                    .await
-                    .with_context(|| format!("connect to {}", socket.display()))?;
-                conn.destroy_session(format!("{id:032x}"))
-                    .await
-                    .context("destroy the session")?;
-                anyhow::Ok(())
-            }
-            .await;
-            if let Err(err) = result {
-                eprintln!("omotty: {err:#}");
-            }
-        }))
-    }
+/// Asks the daemon to end the session `id` and its shell.
+///
+/// Dropping the connection is not enough, because the daemon keeps a detached session alive for a later attach.
+/// The returned task is what the caller waits on before the runtime goes away.
+pub(crate) fn destroy(runtime: &tokio::runtime::Handle, id: u128) -> tokio::task::JoinHandle<()> {
+    runtime.spawn(async move {
+        let result = async {
+            let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
+            let mut conn = connect_or_spawn_daemon(&socket, Offer::ops())
+                .await
+                .with_context(|| format!("connect to {}", socket.display()))?;
+            conn.destroy_session(format!("{id:032x}"))
+                .await
+                .context("destroy the session")?;
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(err) = result {
+            eprintln!("omotty: {err:#}");
+        }
+    })
 }
 
 /// The ids of the sessions omotty left running in the local daemon when it last quit, oldest first.
