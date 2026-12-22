@@ -1,13 +1,21 @@
 //! A line of text the user types over a column.
 
 use egui::text::{CCursor, CCursorRange};
-use egui::{Color32, Rect};
+use egui::{Color32, Rect, pos2, vec2};
 
 const FILL: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
 const CAPTION: Color32 = Color32::from_rgb(0x8a, 0xb4, 0xf8);
 
 /// How tall a prompt is, in points.
 pub const HEIGHT: f32 = 28.0;
+
+/// Where a prompt along the bottom of `column` goes, in points.
+pub fn along_bottom(column: Rect) -> Rect {
+    Rect::from_min_size(
+        pos2(column.left(), column.bottom() - HEIGHT),
+        vec2(column.width(), HEIGHT),
+    )
+}
 
 /// What a prompt asks for once the user is done with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

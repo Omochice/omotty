@@ -244,10 +244,7 @@ fn prompt_rect(purpose: Purpose, page: Rect) -> Rect {
             pos2(page.center().x, page.top() + page.height() * 0.4),
             vec2(page.width() * 0.8, prompt::HEIGHT),
         ),
-        Purpose::Search => Rect::from_min_size(
-            pos2(page.left(), page.bottom() - prompt::HEIGHT),
-            vec2(page.width(), prompt::HEIGHT),
-        ),
+        Purpose::Search => prompt::along_bottom(page),
     }
 }
 
