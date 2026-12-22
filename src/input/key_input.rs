@@ -1,9 +1,9 @@
-//! Turns winit's view of a key going down or up into the toolkit-free values the app routes and a terminal encodes for its PTY.
+//! Turns winit's view of a key going down or up into the toolkit-free values the app routes.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
+use omotty_core::domain::key_input::{Key, KeyInput};
 use omotty_core::domain::key_stroke::{Code, KeyCode, KeyStroke};
-use omotty_core::domain::pty_keys::{Key, KeyInput};
 use winit::event::KeyEvent;
 use winit::keyboard::{
     Key as WinitKey, KeyCode as WinitKeyCode, ModifiersState, NamedKey, PhysicalKey,

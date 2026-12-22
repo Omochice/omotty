@@ -1,8 +1,8 @@
 //! Turns the app's view of a key going down or up into the DOM event a page receives.
 
 use keyboard_types::{Key as DomKey, KeyState, KeyboardEvent, Modifiers as DomModifiers, NamedKey};
+use omotty_core::domain::key_input::{Key, KeyInput};
 use omotty_core::domain::key_stroke::KeyStroke;
-use omotty_core::domain::pty_keys::{Key, KeyInput};
 use omotty_core::domain::strip_keys::Modifiers;
 
 /// The DOM event `stroke` stands for.

@@ -7,9 +7,9 @@ use std::collections::HashSet;
 use crate::domain::address;
 use crate::domain::geometry::Rect;
 use crate::domain::hints::{HintPicker, Pick};
+use crate::domain::key_input::Key;
 use crate::domain::key_stroke::{KeyCode, KeyStroke};
 use crate::domain::page_keys::{KeyOutcome, PageCommand, PageKeys};
-use crate::domain::pty_keys::Key;
 use crate::port::pages::{ClickablesRequest, Page};
 
 /// What a prompt over a page asks for.
@@ -220,10 +220,10 @@ mod tests {
     use super::*;
     use crate::app::fake_page::{Call, FakePage, PageLog, PageState, rect, release};
     use crate::domain::geometry::Point;
+    use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::Code;
     use crate::domain::page_keys::Scroll;
     use crate::domain::pane_id::PaneIds;
-    use crate::domain::pty_keys::KeyInput;
     use crate::domain::strip_keys::Modifiers;
     use crate::port::pages::Url;
 

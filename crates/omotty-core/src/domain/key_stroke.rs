@@ -1,11 +1,11 @@
 //! A key going down or up, with the physical key it happened on.
 //!
-//! Kept apart from [`crate::domain::pty_keys`], which only knows presses and the bytes they write, because a release and a physical key matter to nothing a PTY receives.
+//! Kept apart from [`crate::domain::key_input`], which only knows what a press types, because the copy-mode and page keys are matched on that alone.
 
 // Re-exported as `Url` is from the pages port, so that the binary and the adapters name a key's position through the core rather than each depending on the crate.
 pub use keyboard_types::Code;
 
-use crate::domain::pty_keys::KeyInput;
+use crate::domain::key_input::KeyInput;
 
 /// Names a physical key for as long as the app runs, whatever the layout makes it type.
 ///

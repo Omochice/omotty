@@ -1,7 +1,7 @@
 //! The keys that start copy mode on a terminal and run it, bound as Vim binds its own.
 
 use crate::domain::copy_mode::{Motion, SelectionKind};
-use crate::domain::pty_keys::{Key, KeyInput};
+use crate::domain::key_input::{Key, KeyInput};
 use crate::domain::strip_keys::{ALT, Chord};
 
 /// The chord that starts copy mode.

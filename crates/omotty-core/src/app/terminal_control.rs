@@ -83,8 +83,8 @@ mod tests {
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
     use crate::domain::copy_mode::RowSpan;
+    use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{Code, KeyCode};
-    use crate::domain::pty_keys::{Key, KeyInput};
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{at, hard, screen};
     use crate::domain::strip_keys::{ALT, Modifiers};

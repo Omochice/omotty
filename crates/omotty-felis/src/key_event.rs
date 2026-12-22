@@ -2,8 +2,8 @@
 
 use felis_protocol::messages::{FKey, Key as WireKey, KeyEvent, KeyEventKind, KeyLocation};
 use felis_protocol::messages::{KeyMods, NamedKey};
+use omotty_core::domain::key_input::{Key, reaches_program};
 use omotty_core::domain::key_stroke::{Code, KeyStroke};
-use omotty_core::domain::pty_keys::{Key, reaches_program};
 use omotty_core::domain::strip_keys::Modifiers;
 
 /// What Alt does to a key that types a character.
@@ -102,8 +102,8 @@ fn location(position: Code) -> KeyLocation {
 
 #[cfg(test)]
 mod tests {
+    use omotty_core::domain::key_input::KeyInput;
     use omotty_core::domain::key_stroke::KeyCode;
-    use omotty_core::domain::pty_keys::KeyInput;
 
     use super::*;
 
