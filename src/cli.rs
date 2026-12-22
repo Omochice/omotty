@@ -1,0 +1,268 @@
+//! What omotty does when started with arguments: speaks to the window that is open already.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::Context as _;
+
+use crate::default_browser;
+use crate::request::ask::{Asked, Request, ask};
+use crate::request::sockets;
+use crate::request::web_address;
+
+/// Which session a program runs in, set by the felis daemon.
+const SESSION: &str = "FELIS_SESSION_ID";
+
+/// How omotty is started.
+pub const USAGE: &str = "\
+Usage:
+  omotty                                  Open the window.
+  omotty open <url>                       Open a page beside this terminal.
+  omotty open <directory>                 Open a terminal in the directory beside this one.
+  omotty run [--cwd <dir>] -- <command>   Run the command in a terminal beside this one.
+  omotty <address>                        Open the address as $BROWSER is asked to:
+                                          a web address beside this terminal when omotty shows it,
+                                          and anything else with the default application.
+";
+
+/// What the arguments ask for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Invocation {
+    /// The window.
+    Window,
+    /// The text of [`USAGE`].
+    Help,
+    /// Something beside the terminal.
+    Ask(Errand),
+    /// An address shown wherever it can be.
+    Browse(OsString),
+}
+
+/// What to open beside the terminal.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Errand {
+    /// A page, or a terminal in a directory.
+    Open(OsString),
+    /// A terminal that runs a command.
+    Run {
+        /// The directory the command starts in, or nothing for the current one.
+        cwd: Option<OsString>,
+        /// The program and its arguments.
+        command: Vec<OsString>,
+    },
+}
+
+/// Reads `args`, the arguments after the program's name, or returns `None` when they make no sense.
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Invocation> {
+    let mut args = args.into_iter();
+    let Some(first) = args.next() else {
+        return Some(Invocation::Window);
+    };
+    let rest: Vec<OsString> = args.collect();
+    match (first.to_str(), rest.as_slice()) {
+        (Some("-h" | "--help"), []) => Some(Invocation::Help),
+        (Some("open"), [target]) if !is_option(target) => {
+            Some(Invocation::Ask(Errand::Open(target.clone())))
+        }
+        (Some("run"), rest) => {
+            let (cwd, rest) = match rest {
+                [option, cwd, rest @ ..] if option == "--cwd" => (Some(cwd.clone()), rest),
+                rest => (None, rest),
+            };
+            let command = match rest {
+                [end, command @ ..] if end == "--" && !command.is_empty() => command.to_vec(),
+                _ => return None,
+            };
+            Some(Invocation::Ask(Errand::Run { cwd, command }))
+        }
+        (Some("open"), _) => None,
+        (_, []) if !is_option(&first) => Some(Invocation::Browse(first)),
+        _ => None,
+    }
+}
+
+fn is_option(arg: &OsString) -> bool {
+    arg.as_encoded_bytes().starts_with(b"-")
+}
+
+/// Has the window do `errand`.
+///
+/// # Errors
+/// Fails with what to tell the user when it was not done.
+pub fn run(errand: Errand) -> anyhow::Result<()> {
+    match put(request(errand)?)? {
+        Asked::Done => Ok(()),
+        Asked::Refused(reason) => anyhow::bail!(reason),
+        Asked::NobodyThere => anyhow::bail!("no running omotty shows this terminal"),
+    }
+}
+
+/// Shows `address` beside the terminal when it is a web address and a window shows the terminal, and with the default application otherwise.
+///
+/// # Errors
+/// Fails when it is shown in neither.
+// What omotty cannot show still opens somewhere, because a program told to use `BROWSER` hands it local files too, and may run after the window has closed.
+pub fn browse(address: &OsString) -> anyhow::Result<ExitCode> {
+    let page = address.to_str().filter(|text| web_address(text).is_some());
+    if let Some(url) = page {
+        let request = Request::OpenPage {
+            url: url.to_owned(),
+        };
+        match put(request) {
+            Ok(Asked::Done) => return Ok(ExitCode::SUCCESS),
+            Ok(Asked::Refused(reason)) => anyhow::bail!(reason),
+            Ok(Asked::NobodyThere) | Err(_) => {}
+        }
+    }
+    default_browser::hand_over(address)
+}
+
+fn put(request: Request) -> anyhow::Result<Asked> {
+    let session = std::env::var(SESSION)
+        .ok()
+        .context("only a program in a terminal of omotty can ask for this")?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("start the tokio runtime")?
+        .block_on(ask(&sockets::directory(), &session, request))
+}
+
+fn request(errand: Errand) -> anyhow::Result<Request> {
+    Ok(match errand {
+        Errand::Open(target) => match target.to_str().and_then(web_address) {
+            Some(url) => Request::OpenPage { url: url.into() },
+            None => Request::OpenTerminal {
+                directory: directory(Path::new(&target)).with_context(|| {
+                    format!(
+                        "{} is neither an http or https address nor a directory",
+                        target.display()
+                    )
+                })?,
+            },
+        },
+        Errand::Run { cwd, command } => {
+            let cwd = cwd.map_or_else(|| PathBuf::from("."), PathBuf::from);
+            Request::RunCommand {
+                directory: directory(&cwd)
+                    .with_context(|| format!("{} is not a directory", cwd.display()))?,
+                command: command.into_iter().map(text).collect::<Result<_, _>>()?,
+            }
+        }
+    })
+}
+
+/// The absolute path of the directory at `path`.
+fn directory(path: &Path) -> anyhow::Result<String> {
+    let path = fs::canonicalize(path)?;
+    anyhow::ensure!(path.is_dir(), "it is something else");
+    text(path.into_os_string())
+}
+
+fn text(arg: OsString) -> anyhow::Result<String> {
+    arg.into_string()
+        .map_err(|arg| anyhow::anyhow!("{} is not UTF-8", arg.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(args: &[&str]) -> Option<Invocation> {
+        parse(args.iter().map(OsString::from))
+    }
+
+    fn run_of(cwd: Option<&str>, command: &[&str]) -> Option<Invocation> {
+        Some(Invocation::Ask(Errand::Run {
+            cwd: cwd.map(OsString::from),
+            command: command.iter().map(OsString::from).collect(),
+        }))
+    }
+
+    #[test]
+    fn without_arguments_the_window_opens() {
+        assert_eq!(parsed(&[]), Some(Invocation::Window));
+    }
+
+    #[test]
+    fn open_takes_one_target() {
+        for target in ["https://example.test/", "src"] {
+            assert_eq!(
+                parsed(&["open", target]),
+                Some(Invocation::Ask(Errand::Open(target.into())))
+            );
+        }
+        for args in [&["open"][..], &["open", "a", "b"], &["open", "--new"]] {
+            assert_eq!(parsed(args), None, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn run_takes_everything_after_the_dashes_as_the_command() {
+        assert_eq!(
+            parsed(&["run", "--", "make", "--cwd", "--", "x"]),
+            run_of(None, &["make", "--cwd", "--", "x"])
+        );
+        assert_eq!(
+            parsed(&["run", "--cwd", "/srv", "--", "make"]),
+            run_of(Some("/srv"), &["make"])
+        );
+        for args in [
+            &["run"][..],
+            &["run", "make"],
+            &["run", "--"],
+            &["run", "--cwd", "--", "make"],
+        ] {
+            assert_eq!(parsed(args), None, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn an_address_alone_is_what_a_browser_is_given() {
+        assert_eq!(
+            parsed(&["https://example.test/"]),
+            Some(Invocation::Browse("https://example.test/".into()))
+        );
+        for args in [&["--version"][..], &["https://example.test/", "more"]] {
+            assert_eq!(parsed(args), None, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_web_address_asks_for_a_page_and_a_directory_for_a_terminal() {
+        let open = |target: &str| request(Errand::Open(target.into()));
+        assert_eq!(
+            open("https://example.test").unwrap(),
+            Request::OpenPage {
+                url: "https://example.test/".to_owned()
+            }
+        );
+        assert_eq!(
+            open("/..").unwrap(),
+            Request::OpenTerminal {
+                directory: "/".to_owned()
+            }
+        );
+        for target in ["file:///etc", "/etc/passwd", "no such directory", ""] {
+            assert!(open(target).is_err(), "{target}");
+        }
+    }
+
+    #[test]
+    fn a_command_runs_where_it_was_asked_for() {
+        let here = fs::canonicalize(".").unwrap();
+        let asked = request(Errand::Run {
+            cwd: None,
+            command: vec!["make".into()],
+        });
+        assert_eq!(
+            asked.unwrap(),
+            Request::RunCommand {
+                directory: here.to_str().unwrap().to_owned(),
+                command: vec!["make".to_owned()],
+            }
+        );
+    }
+}

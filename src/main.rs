@@ -1,15 +1,18 @@
 //! omotty, a personal terminal that draws felis sessions in a strip of columns with egui on wgpu.
 
+mod cli;
 mod default_browser;
 mod event_loop_sink;
 mod input;
 mod locality;
 mod look;
 mod page_directory;
+mod request;
 mod system_clipboard;
 mod system_notifier;
 mod ui;
 
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -29,10 +32,13 @@ use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use winit::window::{Window, WindowAttributes, WindowId};
 
+use crate::cli::Invocation;
 use crate::default_browser::SystemBrowser;
 use crate::event_loop_sink::EventLoopSink;
 use crate::input::chord::chord;
 use crate::input::key_input::key_stroke;
+use crate::request::serve::serve;
+use crate::request::sockets::{self, SocketFile};
 use crate::system_clipboard::SystemClipboard;
 use crate::system_notifier::SystemNotifier;
 use crate::ui::egui_fonts;
@@ -57,7 +63,27 @@ pub enum UserEvent {
     Servo,
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<ExitCode> {
+    let done = match cli::parse(std::env::args_os().skip(1)) {
+        Some(Invocation::Window) => return open_window().map(|()| ExitCode::SUCCESS),
+        Some(Invocation::Help) => {
+            print!("{}", cli::USAGE);
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Invocation::Ask(errand)) => cli::run(errand).map(|()| ExitCode::SUCCESS),
+        Some(Invocation::Browse(address)) => cli::browse(&address),
+        None => {
+            eprint!("{}", cli::USAGE);
+            Ok(ExitCode::from(2))
+        }
+    };
+    Ok(done.unwrap_or_else(|err| {
+        eprintln!("omotty: {err:#}");
+        ExitCode::FAILURE
+    }))
+}
+
+fn open_window() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -94,6 +120,8 @@ struct Running {
     strip: StripView,
     modifiers: ModifiersState,
     title: String,
+    /// Kept for as long as the window is open, and nothing when programs cannot reach it.
+    _socket: Option<SocketFile>,
 }
 
 impl App {
@@ -152,6 +180,11 @@ impl App {
         app.set_window_focused(window.has_focus());
         status_feed::watch(self.runtime.handle(), self.events.clone());
         cwd_feed::watch(self.runtime.handle(), self.events.clone());
+        // The window is of use without it, so its absence is no reason to refuse to start.
+        let socket = self
+            .listen()
+            .inspect_err(|err| eprintln!("omotty: programs cannot open columns: {err:#}"))
+            .ok();
         window.request_redraw();
         Ok(Running {
             window,
@@ -162,7 +195,15 @@ impl App {
             strip: StripView::default(),
             modifiers: ModifiersState::default(),
             title: APP_TITLE.to_owned(),
+            _socket: socket,
         })
+    }
+
+    /// Lets the programs in terminals ask this window for columns.
+    fn listen(&self) -> anyhow::Result<SocketFile> {
+        let (listener, file) = sockets::listen(&sockets::directory())?;
+        serve(self.runtime.handle(), listener, self.events.clone())?;
+        Ok(file)
     }
 
     fn shut_down(&mut self, event_loop: &ActiveEventLoop) {
