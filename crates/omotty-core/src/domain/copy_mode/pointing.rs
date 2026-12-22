@@ -1,6 +1,6 @@
 //! What the pointer does in copy mode.
 
-use super::{CopyMode, Selection, SelectionKind};
+use super::{CopyMode, Selection, SelectionKind, Stop};
 use crate::domain::screen_text::Position;
 
 impl CopyMode {
@@ -32,6 +32,36 @@ impl CopyMode {
         self.select_to(to);
     }
 
+    /// Selects the word at the cell `at` of the screen, or the blanks there, with the cursor at its end.
+    ///
+    /// Words are what `w` and `e` take for them, so one the edge broke is selected on both rows.
+    pub fn select_word_at(&mut self, at: Position) {
+        self.settle_search();
+        self.cursor = self.on_screen(at);
+        let class = self.class(Stop::Char(self.cursor));
+        let char_alike = |stop| match stop {
+            Stop::Char(at) if self.class(stop) == class => Some(at),
+            _ => None,
+        };
+        let first = self.stops_before().map_while(char_alike).last();
+        let last = self.stops_after().map_while(char_alike).last();
+        self.selection = Some(Selection {
+            anchor: first.unwrap_or(self.cursor),
+            kind: SelectionKind::Characters,
+        });
+        self.land(Some(last.unwrap_or(self.cursor)));
+        // The word may go on below the screen, and the cursor is always on it.
+        self.keep_cursor_on_screen();
+    }
+
+    /// Selects the row at the cell `at` of the screen.
+    pub fn select_row_at(&mut self, at: Position) {
+        self.select(at, at);
+        if let Some(selection) = &mut self.selection {
+            selection.kind = SelectionKind::Rows;
+        }
+    }
+
     /// Takes the cursor, and with it the end of the selection, to the cell `to` of the screen, telling whether it was not there before.
     pub fn select_to(&mut self, to: Position) -> bool {
         self.settle_search();
@@ -49,10 +79,10 @@ impl CopyMode {
 
 #[cfg(test)]
 mod tests {
-    use super::super::SelectionKind;
+    use super::super::{Motion, SelectionKind};
     use super::*;
-    use crate::domain::screen_text::RowSpan;
     use crate::domain::screen_text::tests::{at, hard, screen, soft};
+    use crate::domain::screen_text::{RowSpan, ScreenText};
     use crate::domain::text_search::{Direction, Pattern};
 
     /// Copy mode on the last three rows of ten, "0a" to "9a", with the cursor at the end of the middle one.
@@ -77,9 +107,10 @@ mod tests {
 
     #[test]
     fn the_pointer_puts_an_end_to_a_search_that_found_nothing() {
-        let uses: [fn(&mut CopyMode); 2] = [
+        let uses: [fn(&mut CopyMode); 3] = [
             |mode| mode.scroll(1),
             |mode| mode.select(at(0, 0), at(0, 1)),
+            |mode| mode.select_word_at(at(0, 0)),
         ];
         for uses_pointer in uses {
             let mut mode = on_the_last_rows();
@@ -155,11 +186,75 @@ mod tests {
         assert_eq!(mode.selected_text().as_deref(), Some("5a\n6a"));
     }
 
+    /// The text of the word at the cell `cell` of `text`.
+    fn word_at(text: &ScreenText, cell: Position) -> String {
+        let mut mode = CopyMode::new(text.clone());
+        mode.select_word_at(cell);
+        mode.selected_text().unwrap()
+    }
+
+    #[test]
+    fn a_word_is_selected_from_any_of_its_characters() {
+        let text = screen(20, &[hard("ab foo_1.rs  字句x")]);
+        for (col, word) in [
+            (0, "ab"),
+            (3, "foo_1"),
+            (7, "foo_1"),
+            (8, "."),
+            (10, "rs"),
+            (13, "字句x"),
+            (16, "字句x"),
+            (17, "字句x"),
+        ] {
+            assert_eq!(word_at(&text, at(0, col)), word, "{col}");
+        }
+    }
+
+    #[test]
+    fn a_word_broken_by_the_edge_is_selected_on_both_rows_and_no_word_goes_past_a_line_break() {
+        let text = screen(5, &[hard("a bcd"), soft("ef"), hard("gh")]);
+        assert_eq!(word_at(&text, at(0, 3)), "bcdef");
+        assert_eq!(word_at(&text, at(1, 0)), "bcdef");
+        assert_eq!(word_at(&text, at(2, 1)), "gh");
+    }
+
+    #[test]
+    fn a_double_click_beside_the_text_selects_that_cell_alone() {
+        let mut mode = CopyMode::new(screen(5, &[hard("ab")]));
+        mode.select_word_at(at(0, 4));
+        let cell = RowSpan {
+            row: 0,
+            first: 4,
+            last: 4,
+        };
+        assert_eq!(mode.selection(), [cell]);
+    }
+
+    #[test]
+    fn a_word_going_on_below_the_screen_takes_the_screen_along() {
+        let rows = [hard("x"), hard("abc"), soft("def")];
+        let mut mode = CopyMode::new(screen(3, &rows[..2]));
+        mode.widen(screen(3, &rows), 1);
+        mode.select_word_at(at(1, 0));
+        assert_eq!(mode.selected_text().as_deref(), Some("abcdef"));
+        assert_eq!((mode.top(), mode.cursor().row), (1, 1));
+    }
+
+    #[test]
+    fn a_row_is_selected_whole_from_any_of_its_cells() {
+        let mut mode = CopyMode::new(screen(5, &[hard("a b"), hard("c")]));
+        mode.select_row_at(at(0, 4));
+        assert_eq!(mode.selected_text().as_deref(), Some("a b"));
+        mode.go(Motion::Down);
+        assert_eq!(mode.selected_text().as_deref(), Some("a b\nc"));
+    }
+
     #[test]
     fn a_screen_without_rows_has_nowhere_to_scroll() {
         let mut mode = CopyMode::new(screen(0, &[]));
         mode.scroll(3);
         mode.scroll(-3);
+        mode.select_word_at(at(1, 1));
         mode.select(at(0, 0), at(3, 3));
         assert_eq!(mode.top(), 0);
         assert_eq!(mode.selected_text().as_deref(), Some(""));

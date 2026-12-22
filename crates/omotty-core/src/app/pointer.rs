@@ -107,7 +107,10 @@ pub struct Pointer {
     held: HeldButtons<Holder>,
     /// The cell a program heard last that the pointer is on.
     told: Option<(PaneId, Position)>,
+    /// The clicks on the rows of the dashboard.
     clicks: ClickStreak<PaneId>,
+    /// The clicks on the cells of the terminals.
+    cell_clicks: ClickStreak<(PaneId, Position)>,
     /// How many lines a notch of the wheel scrolls a terminal.
     lines_per_notch: f64,
 }
@@ -121,6 +124,7 @@ impl Pointer {
             held: HeldButtons::default(),
             told: None,
             clicks: ClickStreak::default(),
+            cell_clicks: ClickStreak::default(),
             lines_per_notch,
         }
     }
@@ -155,10 +159,15 @@ impl Pointer {
             Some((_, &Holder::Page(pane))) => return self.nearest(pane).into(),
             Some((button, &Holder::Program(pane))) => (Some(button), pane),
             Some((_, &Holder::Selection(pane))) => {
-                return match self.spot(pane) {
-                    Some(spot) => select(app, pane, SelectStep::Drag(spot.cell())),
-                    None => Outcome::Nothing,
+                let Some(spot) = self.spot(pane) else {
+                    return Outcome::Nothing;
                 };
+                let outcome = select(app, pane, SelectStep::Drag(spot.cell()));
+                // A press that became a drag was no click for the next one to go on from.
+                if outcome == Outcome::Strip {
+                    self.cell_clicks = ClickStreak::default();
+                }
+                return outcome;
             }
             None => match self.area().map(|area| &area.shows) {
                 Some(&Shows::Terminal { pane, .. }) if app.program_has_pointer(pane, modifiers) => {
@@ -179,6 +188,7 @@ impl Pointer {
 
     /// Presses `button`, which focuses the column under the pointer and which a page there hears of, or a program that asked for the mouse.
     ///
+    /// Over any other terminal the left button starts to select text, a double click selects a word and a triple click a row.
     /// On a row of the dashboard the left button selects the row, and a double click focuses the column the row stands for.
     /// While another button is held, the press goes where the press of that one went.
     pub fn press<T: Terminals, P: Pages, C: Clipboard>(
@@ -204,7 +214,9 @@ impl Pointer {
                     self.report(app, pane, pressed, modifiers);
                 } else if button == PointerButton::Left {
                     self.held.press(button, Holder::Selection(pane));
-                    select(app, pane, SelectStep::Press(grid.nearest_cell(self.at)));
+                    let cell = grid.nearest_cell(self.at);
+                    let clicks = self.cell_clicks.click((pane, cell), now);
+                    select(app, pane, SelectStep::Press { cell, clicks });
                 }
             }
             &Shows::Page { pane, .. } => {
@@ -950,6 +962,37 @@ mod tests {
         rig.release(Left);
         rig.click_at(FIRST, 10.0);
         assert_eq!(selected_text(&rig).as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn a_double_click_selects_a_word_a_triple_click_a_row_and_the_next_one_nothing() {
+        let mut rig = rig_of_text();
+        let (x, y) = cell_of_first(0, 5);
+        for selected in [None, Some("two"), Some("one two"), None] {
+            rig.click_at(x, y);
+            assert_eq!(selected_text(&rig).as_deref(), selected);
+        }
+    }
+
+    #[test]
+    fn the_pointer_trembling_in_a_double_click_keeps_the_word() {
+        let mut rig = rig_of_text();
+        let (x, y) = cell_of_first(0, 5);
+        rig.click_at(x, y);
+        rig.press_at(x, y, Left);
+        rig.move_to(x + 10.0, y + 20.0);
+        rig.release(Left);
+        assert_eq!(selected_text(&rig).as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn a_press_right_after_a_drag_from_the_same_cell_is_no_double_click() {
+        let mut rig = rig_of_text();
+        drag(&mut rig, (0, 5), (0, 6));
+        rig.release(Left);
+        let (x, y) = cell_of_first(0, 5);
+        rig.click_at(x, y);
+        assert_eq!(selected_text(&rig), None);
     }
 
     #[test]

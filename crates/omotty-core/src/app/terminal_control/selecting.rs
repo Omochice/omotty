@@ -8,8 +8,13 @@ use crate::port::terminals::Terminal;
 /// One step of the left button towards a selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectStep {
-    /// The button was pressed on this cell.
-    Press(Position),
+    /// The button was pressed on a cell.
+    Press {
+        /// The cell.
+        cell: Position,
+        /// How many times in a row it was by now, 2 for a double click.
+        clicks: u32,
+    },
     /// The pointer is on this cell with the button held.
     Drag(Position),
     /// The button was let go.
@@ -37,12 +42,21 @@ impl TerminalControl {
     /// Takes one step towards a selection on `terminal`, telling whether that changed anything.
     ///
     /// Dragging selects characters in copy mode, which it starts unless it is on, and which stays on with the selection once the button is let go.
-    /// A click without a drag leaves copy mode when the pointer had started it.
+    /// A double click selects the word it is on and a triple click the row, and the fourth click starts over.
+    /// A single click without a drag leaves copy mode when the pointer had started it.
     pub fn select(&mut self, terminal: &mut impl Terminal, step: SelectStep) -> bool {
         match (step, self.selecting.drag) {
-            (SelectStep::Press(cell), _) => {
-                self.selecting.drag = Some(Drag::Pressed(cell));
-                false
+            (SelectStep::Press { cell, clicks }, _) => {
+                match clicks % 3 {
+                    2 => self.copy_mode_for_pointer(terminal).select_word_at(cell),
+                    0 => self.copy_mode_for_pointer(terminal).select_row_at(cell),
+                    _ => {
+                        self.selecting.drag = Some(Drag::Pressed(cell));
+                        return false;
+                    }
+                }
+                self.selecting.drag = None;
+                true
             }
             (SelectStep::Drag(cell), Some(Drag::Pressed(from))) if cell != from => {
                 self.selecting.drag = Some(Drag::Following);
