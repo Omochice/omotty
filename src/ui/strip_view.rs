@@ -58,7 +58,10 @@ impl StripView {
         let painter = ui.painter().with_clip_rect(area);
         let pixels_per_point = ui.ctx().pixels_per_point();
         let strip = app.strip();
-        self.offset = strip.view_offset(self.offset, area.width());
+        // Kept while a button is held, because the press may have focused a column partly out of view, and scrolling to it at once would move it from under the pointer in the middle of a click.
+        if !self.pointer.is_held() {
+            self.offset = strip.view_offset(self.offset, area.width());
+        }
         let layout = strip.layout(area.width());
         let focused = strip.focused_index();
         let height = (area.height() - 2.0 * GAP).max(0.0);

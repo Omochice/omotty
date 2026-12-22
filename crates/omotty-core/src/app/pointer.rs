@@ -86,6 +86,11 @@ impl Pointer {
         self.held.retain(|&pane| open(pane));
     }
 
+    /// Whether something in the strip keeps the pointer because a button pressed on it is still held.
+    pub fn is_held(&self) -> bool {
+        self.held.first().is_some()
+    }
+
     /// Moves the pointer to `at`, which the page under it hears of, or the page a held button was pressed on wherever the pointer is.
     pub fn moved(&mut self, at: Point) -> Option<OnPage> {
         self.at = at;
@@ -387,6 +392,7 @@ mod tests {
     fn a_page_keeps_the_pointer_and_the_other_buttons_until_the_button_is_let_go() {
         let mut rig = rig();
         rig.press_at(PAGE, 50.0, Left);
+        assert!(rig.pointer.is_held());
         let on_edge = Some(OnPage {
             pane: rig.page,
             at: point(0.0, 48.0),
@@ -396,6 +402,7 @@ mod tests {
         assert_eq!(rig.focused(), 3);
         assert_eq!(rig.pointer.release(Left), on_edge);
         assert_eq!(rig.pointer.release(Right), on_edge);
+        assert!(!rig.pointer.is_held());
         assert_eq!(rig.pointer.moved(point(FIRST, 50.0)), None);
     }
 
