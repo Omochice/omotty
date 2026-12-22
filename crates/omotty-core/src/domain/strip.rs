@@ -130,29 +130,34 @@ impl<T> Strip<T> {
 
     /// Adds `item` in a half-width column right of the focused one and focuses it.
     pub fn open(&mut self, item: T) {
-        self.focused = self.insert_right_of(self.focused, item);
+        let column = Column {
+            item,
+            width: Width::Half,
+        };
+        self.focused = self.insert(self.focused + 1, column);
     }
 
     /// Adds `item` in a half-width column right of the one at `index`, keeping focus on the item that had it.
     ///
     /// An `index` past the last column adds `item` at the right end.
     pub fn open_right_of(&mut self, index: usize, item: T) {
-        let opened = self.insert_right_of(index, item);
-        if opened <= self.focused && self.columns.len() > 1 {
-            self.focused += 1;
-        }
+        let column = Column {
+            item,
+            width: Width::Half,
+        };
+        self.insert(index.saturating_add(1), column);
     }
 
-    /// Adds `item` in a half-width column right of the one at `index`, telling where it went.
-    fn insert_right_of(&mut self, index: usize, item: T) -> usize {
-        let index = index.saturating_add(1).min(self.columns.len());
-        self.columns.insert(
-            index,
-            Column {
-                item,
-                width: Width::Half,
-            },
-        );
+    /// Puts `column` at `index`, keeping focus on the item that had it, and tells where it went.
+    ///
+    /// An `index` past the last column puts it at the right end.
+    pub fn insert(&mut self, index: usize, column: Column<T>) -> usize {
+        let index = index.min(self.columns.len());
+        // An empty strip has no item to keep the focus on, so the new one takes it.
+        if index <= self.focused && !self.columns.is_empty() {
+            self.focused += 1;
+        }
+        self.columns.insert(index, column);
         index
     }
 
@@ -321,6 +326,26 @@ mod tests {
             strip.open_right_of(index, "new");
             assert_eq!(items_of(&strip), items);
             assert_eq!(strip.focused(), Some(&"b"), "right of {index}");
+        }
+    }
+
+    #[test]
+    fn a_column_goes_where_it_is_put_with_its_width_and_keeps_focus_on_the_same_item() {
+        for (index, at, items) in [
+            (0, 0, ["new", "a", "b"]),
+            (1, 1, ["a", "new", "b"]),
+            (2, 2, ["a", "b", "new"]),
+            (9, 2, ["a", "b", "new"]),
+        ] {
+            let mut strip = strip_of(&["a", "b"]);
+            let column = Column {
+                item: "new",
+                width: Width::Full,
+            };
+            assert_eq!(strip.insert(index, column), at);
+            assert_eq!(items_of(&strip), items);
+            assert_eq!(strip.columns()[at].width, Width::Full);
+            assert_eq!(strip.focused(), Some(&"b"), "at {index}");
         }
     }
 
