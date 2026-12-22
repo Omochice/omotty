@@ -12,8 +12,10 @@ use crate::domain::bindings::Bindings;
 use crate::domain::display_text;
 use crate::domain::key_input::reaches_program;
 use crate::domain::key_stroke::KeyStroke;
+use crate::domain::page_keys::{PageCommand, page_sequences};
 use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::program_status::{Record, StatusEvent};
+use crate::domain::sequences::Sequences;
 use crate::domain::strip::Strip;
 use crate::domain::strip_keys::{Chord, StripAction, strip_bindings};
 use crate::domain::terminal_keys::{TerminalAction, terminal_bindings};
@@ -140,6 +142,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     here: Locality,
     strip_keys: Bindings<StripAction>,
     terminal_keys: Bindings<TerminalAction>,
+    page_keys: Sequences<PageCommand>,
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
@@ -174,6 +177,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             here,
             strip_keys: strip_bindings(),
             terminal_keys: terminal_bindings(),
+            page_keys: page_sequences(),
         };
         if parked.is_empty() {
             app.open_new_terminal()?;
@@ -203,7 +207,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         // Each control is asked rather than a map from key to page kept here, so that a press is forgotten with the page that closes on it.
         for pane in self.workspace.strip_mut().items_mut() {
             if let Pane::Page { view, control, .. } = pane {
-                control.key(view.as_ref(), self.desktop.browser.as_ref(), stroke);
+                control.key(
+                    view.as_ref(),
+                    self.desktop.browser.as_ref(),
+                    &self.page_keys,
+                    stroke,
+                );
             }
         }
     }
@@ -612,7 +621,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 if reaches_program(&stroke.input) {
                     *asked_by = None;
                 }
-                control.key(view.as_ref(), self.desktop.browser.as_ref(), stroke);
+                control.key(
+                    view.as_ref(),
+                    self.desktop.browser.as_ref(),
+                    &self.page_keys,
+                    stroke,
+                );
                 None
             }
             Some(Pane::Dashboard) => chord.and_then(|chord| self.dashboard.key(chord)),

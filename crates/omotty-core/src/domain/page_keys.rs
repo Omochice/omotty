@@ -1,6 +1,7 @@
 //! The Vim-like keys a page answers to while nothing on it takes text, in the manner of Surfingkeys.
 
 use crate::domain::scroll::Scroll;
+use crate::domain::sequences::{Sequences, Typed};
 
 /// What a key sequence asks of a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,33 +28,25 @@ pub enum PageCommand {
     OpenOutside,
 }
 
-const BINDINGS: &[(&str, PageCommand)] = &[
-    ("j", PageCommand::Scroll(Scroll::StepDown)),
-    ("k", PageCommand::Scroll(Scroll::StepUp)),
-    ("d", PageCommand::Scroll(Scroll::HalfPageDown)),
-    ("u", PageCommand::Scroll(Scroll::HalfPageUp)),
-    ("gg", PageCommand::Scroll(Scroll::Top)),
-    ("G", PageCommand::Scroll(Scroll::Bottom)),
-    ("H", PageCommand::Back),
-    ("L", PageCommand::Forward),
-    ("r", PageCommand::Reload),
-    ("o", PageCommand::OpenAddress),
-    ("f", PageCommand::Hints),
-    ("/", PageCommand::Search),
-    ("n", PageCommand::NextMatch),
-    ("N", PageCommand::PreviousMatch),
-    ("gx", PageCommand::OpenOutside),
-];
-
-/// What one typed key came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyOutcome {
-    /// The keys typed so far complete a command.
-    Command(PageCommand),
-    /// The keys typed so far begin a command, so the key is held back from the page.
-    Pending,
-    /// No command starts this way, so the key belongs to the page.
-    Unbound,
+/// The key sequences bound to page commands unless the user says otherwise.
+pub fn page_sequences() -> Sequences<PageCommand> {
+    Sequences::new(&[
+        ("j", PageCommand::Scroll(Scroll::StepDown)),
+        ("k", PageCommand::Scroll(Scroll::StepUp)),
+        ("d", PageCommand::Scroll(Scroll::HalfPageDown)),
+        ("u", PageCommand::Scroll(Scroll::HalfPageUp)),
+        ("gg", PageCommand::Scroll(Scroll::Top)),
+        ("G", PageCommand::Scroll(Scroll::Bottom)),
+        ("H", PageCommand::Back),
+        ("L", PageCommand::Forward),
+        ("r", PageCommand::Reload),
+        ("o", PageCommand::OpenAddress),
+        ("f", PageCommand::Hints),
+        ("/", PageCommand::Search),
+        ("n", PageCommand::NextMatch),
+        ("N", PageCommand::PreviousMatch),
+        ("gx", PageCommand::OpenOutside),
+    ])
 }
 
 /// The keys typed towards a command that is not complete yet.
@@ -63,17 +56,16 @@ pub struct PageKeys {
 }
 
 impl PageKeys {
-    /// Takes the text one key typed, such as `"g"` or `"G"`.
-    pub fn press(&mut self, text: &str) -> KeyOutcome {
+    /// Takes the text one key typed, such as `"g"` or `"G"`, and says what it comes to in `bound` with the keys held from before.
+    ///
+    /// The key is held as well when it begins a sequence, for the next one to go on from.
+    pub fn press(&mut self, bound: &Sequences<PageCommand>, text: &str) -> Typed<PageCommand> {
         let typed = std::mem::take(&mut self.pending) + text;
-        if let Some(&(_, command)) = BINDINGS.iter().find(|(keys, _)| *keys == typed) {
-            return KeyOutcome::Command(command);
-        }
-        if BINDINGS.iter().any(|(keys, _)| keys.starts_with(&typed)) {
+        let outcome = bound.typed(&typed);
+        if outcome == Typed::Begun {
             self.pending = typed;
-            return KeyOutcome::Pending;
         }
-        KeyOutcome::Unbound
+        outcome
     }
 
     /// Forgets a half-typed command, as Escape does.
@@ -86,65 +78,76 @@ impl PageKeys {
 mod tests {
     use super::*;
 
+    /// The keys of a page with the sequences they are bound to from the start.
+    #[derive(Default)]
+    struct Keyboard(PageKeys);
+
+    impl Keyboard {
+        fn press(&mut self, text: &str) -> Typed<PageCommand> {
+            self.0.press(&page_sequences(), text)
+        }
+
+        fn cancel(&mut self) {
+            self.0.cancel();
+        }
+    }
+
     #[test]
     fn a_single_key_runs_its_command() {
-        let mut keys = PageKeys::default();
+        let mut keys = Keyboard::default();
         assert_eq!(
             keys.press("j"),
-            KeyOutcome::Command(PageCommand::Scroll(Scroll::StepDown))
+            Typed::Complete(PageCommand::Scroll(Scroll::StepDown))
         );
         assert_eq!(
             keys.press("G"),
-            KeyOutcome::Command(PageCommand::Scroll(Scroll::Bottom))
+            Typed::Complete(PageCommand::Scroll(Scroll::Bottom))
         );
     }
 
     #[test]
     fn the_first_key_of_a_sequence_is_held_until_the_sequence_completes() {
-        let mut keys = PageKeys::default();
-        assert_eq!(keys.press("g"), KeyOutcome::Pending);
+        let mut keys = Keyboard::default();
+        assert_eq!(keys.press("g"), Typed::Begun);
         assert_eq!(
             keys.press("g"),
-            KeyOutcome::Command(PageCommand::Scroll(Scroll::Top))
+            Typed::Complete(PageCommand::Scroll(Scroll::Top))
         );
     }
 
     #[test]
     fn sequences_that_begin_alike_are_told_apart_by_their_last_key() {
-        let mut keys = PageKeys::default();
-        assert_eq!(keys.press("g"), KeyOutcome::Pending);
-        assert_eq!(
-            keys.press("x"),
-            KeyOutcome::Command(PageCommand::OpenOutside)
-        );
+        let mut keys = Keyboard::default();
+        assert_eq!(keys.press("g"), Typed::Begun);
+        assert_eq!(keys.press("x"), Typed::Complete(PageCommand::OpenOutside));
     }
 
     #[test]
     fn a_sequence_broken_off_starts_over() {
-        let mut keys = PageKeys::default();
-        assert_eq!(keys.press("g"), KeyOutcome::Pending);
-        assert_eq!(keys.press("z"), KeyOutcome::Unbound);
+        let mut keys = Keyboard::default();
+        assert_eq!(keys.press("g"), Typed::Begun);
+        assert_eq!(keys.press("z"), Typed::Unbound);
         assert_eq!(
             keys.press("j"),
-            KeyOutcome::Command(PageCommand::Scroll(Scroll::StepDown))
+            Typed::Complete(PageCommand::Scroll(Scroll::StepDown))
         );
     }
 
     #[test]
     fn cancelling_forgets_the_held_key() {
-        let mut keys = PageKeys::default();
+        let mut keys = Keyboard::default();
         keys.press("g");
         keys.cancel();
         assert_eq!(
             keys.press("j"),
-            KeyOutcome::Command(PageCommand::Scroll(Scroll::StepDown))
+            Typed::Complete(PageCommand::Scroll(Scroll::StepDown))
         );
     }
 
     #[test]
     fn keys_without_a_command_belong_to_the_page() {
-        let mut keys = PageKeys::default();
-        assert_eq!(keys.press("x"), KeyOutcome::Unbound);
-        assert_eq!(keys.press(" "), KeyOutcome::Unbound);
+        let mut keys = Keyboard::default();
+        assert_eq!(keys.press("x"), Typed::Unbound);
+        assert_eq!(keys.press(" "), Typed::Unbound);
     }
 }
