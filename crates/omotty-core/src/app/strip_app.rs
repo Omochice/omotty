@@ -9,6 +9,7 @@ use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::attention::{Attention, Gaze};
 use crate::domain::display_text;
+use crate::domain::font_size::{FontSize, FontSizeChange};
 use crate::domain::key_input::reaches_program;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
@@ -127,6 +128,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     // Declared right after the workspace because fields drop in declaration order, and the pages in the columns must go before the engine that drew them.
     pages: P,
     settings: Settings,
+    font_size: FontSize,
     dashboard: Dashboard,
     terminals: T,
     ids: PaneIds,
@@ -159,6 +161,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let mut app = Self {
             workspace: Workspace::new(Pane::Dashboard),
             pages,
+            font_size: settings.font_size,
             settings,
             dashboard: Dashboard::default(),
             terminals,
@@ -455,7 +458,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             Wanted::Terminal(start) => {
                 let command = matches!(start, Start::Run { .. });
                 self.terminals
-                    .open(id, start, self.settings.font_size)
+                    .open(id, start, self.font_size)
                     .ok()
                     .map(|view| Pane::Terminal {
                         id,
@@ -690,8 +693,24 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 .open_page(self.settings.home.clone())
                 .map_err(KeyFailed::Page)?,
             StripAction::Close => return Ok(self.close_focused()),
+            StripAction::FontSize(change) => self.change_font_size(change),
         }
         Ok(Flow::Continue)
+    }
+
+    fn change_font_size(&mut self, change: FontSizeChange) {
+        let font_size = self.font_size.changed(change);
+        if font_size == self.font_size {
+            return;
+        }
+        self.font_size = font_size;
+        for pane in self.workspace.strip_mut().items_mut() {
+            if let Pane::Terminal { view, control, .. } = pane {
+                view.set_font_size(font_size);
+                // Left, as the picture copy mode points into went with the old size.
+                control.leave();
+            }
+        }
     }
 
     /// Opens a terminal on a new session whose shell starts where the shell of the focused terminal is.
@@ -725,7 +744,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             (Some(lost), Some(session)) if lost.may_go_on => Start::Attach(session),
             _ => Start::Create { cwd },
         };
-        **view = self.terminals.open(*id, start, self.settings.font_size)?;
+        **view = self.terminals.open(*id, start, self.font_size)?;
         *control = TerminalControl::default();
         *command = false;
         Ok(())
@@ -733,7 +752,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     fn open_terminal(&mut self, start: Start) -> Result<(), T::Error> {
         let id = self.ids.allocate();
-        let view = Box::new(self.terminals.open(id, start, self.settings.font_size)?);
+        let view = Box::new(self.terminals.open(id, start, self.font_size)?);
         self.workspace.strip_mut().open(Pane::Terminal {
             id,
             view,
@@ -782,7 +801,6 @@ mod tests {
     use crate::app::page_control::Overlay;
     use crate::app::workspace::APP_TITLE;
     use crate::app::workspace::RowContent;
-    use crate::domain::font_size::FontSize;
     use crate::domain::geometry::Point;
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{Code, KeyCode};
@@ -805,6 +823,8 @@ mod tests {
         opened: Vec<(PaneId, Start)>,
         /// One per opened terminal, set by the test once the daemon has answered for it.
         sessions: Vec<Rc<Cell<Option<u128>>>>,
+        /// One per opened terminal, in logical pixels.
+        font_sizes: Vec<Rc<Cell<f32>>>,
         destroyed: Vec<Option<u128>>,
         keys: Vec<KeyInput>,
         pasted: Vec<String>,
@@ -817,6 +837,7 @@ mod tests {
 
     struct FakeTerminal {
         session: Rc<Cell<Option<u128>>>,
+        font_size: Rc<Cell<f32>>,
         log: Rc<RefCell<Log>>,
     }
 
@@ -853,6 +874,10 @@ mod tests {
         fn take_history(&mut self) -> Option<History> {
             self.log.borrow_mut().history.take()
         }
+
+        fn set_font_size(&mut self, font_size: FontSize) {
+            self.font_size.set(font_size.logical_px());
+        }
     }
 
     struct FakeTerminals(Rc<RefCell<Log>>);
@@ -868,7 +893,7 @@ mod tests {
             &mut self,
             pane: PaneId,
             start: Start,
-            _: FontSize,
+            font_size: FontSize,
         ) -> Result<FakeTerminal, Refused> {
             let mut log = self.0.borrow_mut();
             if std::mem::take(&mut log.refuse_next_open) {
@@ -877,8 +902,11 @@ mod tests {
             let session = Rc::new(Cell::new(None));
             log.opened.push((pane, start));
             log.sessions.push(Rc::clone(&session));
+            let font_size = Rc::new(Cell::new(font_size.logical_px()));
+            log.font_sizes.push(Rc::clone(&font_size));
             Ok(FakeTerminal {
                 session,
+                font_size,
                 log: Rc::clone(&self.0),
             })
         }
@@ -911,6 +939,7 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             home: home(),
+            font_size: FontSize::new(14.0),
             ..Settings::default()
         }
     }
@@ -2238,6 +2267,35 @@ mod tests {
         press(&mut app, CMD, "v");
         assert!(log.borrow().pasted.is_empty());
         assert!(clipboard.borrow().refuse_next);
+    }
+
+    fn font_sizes(log: &RefCell<Log>) -> Vec<f32> {
+        let log = log.borrow();
+        log.font_sizes.iter().map(|size| size.get()).collect()
+    }
+
+    #[test]
+    fn the_font_size_changes_for_every_terminal_and_for_those_opened_later() {
+        let (mut app, log) = app_with(&[1, 2]);
+        assert_eq!(font_sizes(&log), vec![14.0, 14.0]);
+        press(&mut app, CMD, "=");
+        assert_eq!(font_sizes(&log), vec![15.0, 15.0]);
+        press(&mut app, ALT, "c");
+        log.borrow().sessions[0].set(Some(1));
+        let _ = ask(&mut app, 1, Wanted::Terminal(run_make()));
+        assert_eq!(font_sizes(&log), vec![15.0; 4]);
+        press(&mut app, CMD, "0");
+        assert_eq!(font_sizes(&log), vec![14.0; 4]);
+    }
+
+    #[test]
+    fn changing_the_font_size_ends_copy_mode_and_resetting_an_unchanged_one_does_not() {
+        let (mut app, log) = app_with(&[]);
+        enter_copy_mode(&mut app, &log);
+        press(&mut app, CMD, "0");
+        assert_eq!(in_copy_mode(&app), 1);
+        press(&mut app, CMD, "-");
+        assert_eq!(in_copy_mode(&app), 0);
     }
 
     #[test]

@@ -106,6 +106,11 @@ pub trait Terminal {
     ///
     /// From here on the picture under a copy mode is that of the rows the copy mode has on screen, counted from the top of this history.
     fn take_history(&mut self) -> Option<History>;
+
+    /// Draws the text in `font_size` from now on, with as many rows and columns as then fit.
+    ///
+    /// A picture kept for a copy mode is lost.
+    fn set_font_size(&mut self, font_size: FontSize);
 }
 
 /// Opens and ends the terminals of a window.

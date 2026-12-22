@@ -13,7 +13,7 @@ use felis_render_core::glyphs::{
 };
 use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
-use felis_shaping::{GlyphPixels, Shaper};
+use felis_shaping::{FontStack, GlyphPixels, Shaper};
 use omotty_core::app::terminal_control::Reading;
 use omotty_core::domain::copy_mode::CopyMode;
 use omotty_core::domain::font_size::FontSize;
@@ -56,8 +56,28 @@ struct Frozen {
     pictured: Option<usize>,
 }
 
+/// What the glyphs of a terminal are made with, whatever the font size.
+struct GlyphMaker {
+    scale_factor: f32,
+    cell_scale: [f32; 2],
+    atlas_side: NonZeroU32,
+}
+
+impl GlyphMaker {
+    /// An empty index of the glyphs of `stack` in `font_size`.
+    fn index(&self, stack: FontStack, font_size: FontSize) -> GlyphIndex {
+        GlyphIndex::new(
+            stack,
+            font_size.logical_px() * self.scale_factor,
+            self.atlas_side,
+        )
+        .with_cell_scale(self.cell_scale)
+    }
+}
+
 /// What a terminal draws, built from its screen and kept until it is built again.
 struct Picture {
+    maker: GlyphMaker,
     index: GlyphIndex,
     walker: GridWalker,
     shaper: Shaper,
@@ -104,8 +124,12 @@ impl Terminals for TerminalSpawner {
         let max_side = u32::try_from(self.max_texture_side).unwrap_or(u32::MAX);
         let side = NonZeroU32::new(GLYPH_ATLAS_SIDE.min(max_side))
             .context("the GPU reports no texture size")?;
-        let index = GlyphIndex::new(stack, font_size.logical_px() * self.scale_factor, side)
-            .with_cell_scale(self.look.cell_scale());
+        let maker = GlyphMaker {
+            scale_factor: self.scale_factor,
+            cell_scale: self.look.cell_scale(),
+            atlas_side: side,
+        };
+        let index = maker.index(stack, font_size);
         let color_side = color_atlas_side(side).get() as usize;
         let blank = |side: usize| ColorImage::filled([side, side], Color32::TRANSPARENT);
         let mono = self.egui.load_texture(
@@ -121,6 +145,7 @@ impl Terminals for TerminalSpawner {
         Ok(TerminalPane {
             session: self.daemon.session(pane, start, 24, 80),
             picture: Picture {
+                maker,
                 index,
                 walker: GridWalker::default(),
                 shaper: Shaper::new(),
@@ -206,6 +231,15 @@ impl Terminal for TerminalPane {
             });
             History { text, below }
         })
+    }
+
+    // The grid follows when the terminal is next fitted, as it does after the window was resized.
+    fn set_font_size(&mut self, font_size: FontSize) {
+        let picture = &mut self.picture;
+        let stack = picture.index.stack().clone();
+        picture.index = picture.maker.index(stack, font_size);
+        // The rows walked so far point at glyphs of the old size until the session has sent the screen in its new size.
+        picture.forget_walk();
     }
 }
 

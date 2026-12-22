@@ -228,6 +228,7 @@ mod tests {
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
     use crate::domain::copy_mode_keys::copy_bindings;
+    use crate::domain::font_size::FontSize;
     use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::links::Link;
@@ -290,6 +291,8 @@ mod tests {
         fn take_history(&mut self) -> Option<History> {
             self.history.take()
         }
+
+        fn set_font_size(&mut self, _: FontSize) {}
     }
 
     struct Rig {
