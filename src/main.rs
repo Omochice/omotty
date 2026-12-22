@@ -17,6 +17,7 @@ mod xdg;
 
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::Context as _;
 use omotty_core::app::strip_app::{Flow, KeyFailed, StripApp};
@@ -30,7 +31,7 @@ use omotty_servo::Browser;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{KeyEvent, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use winit::window::{Window, WindowAttributes, WindowId};
@@ -46,6 +47,7 @@ use crate::system_clipboard::SystemClipboard;
 use crate::system_notifier::SystemNotifier;
 use crate::ui::egui_fonts;
 use crate::ui::gpu::Gpu;
+use crate::ui::notice;
 use crate::ui::strip_view::{self, StripView, WindowApp};
 use crate::ui::terminal::TerminalSpawner;
 
@@ -193,6 +195,9 @@ impl App {
         )?;
         // Asked for as well as followed, because `WindowEvent::Focused` tells of changes only.
         app.set_window_focused(window.has_focus());
+        for problem in &problems {
+            app.notice_mut().tell(problem, Instant::now());
+        }
         status_feed::watch(self.runtime.handle(), self.events.clone());
         cwd_feed::watch(self.runtime.handle(), self.events.clone());
         // The window is of use without it, so its absence is no reason to refuse to start.
@@ -292,6 +297,22 @@ impl ApplicationHandler<UserEvent> for App {
         self.shut_down(event_loop);
     }
 
+    // The loop sleeps until something happens, so it has to be told when a notice is to go away.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let notice = running.app.notice_mut();
+        if notice.expire(Instant::now()) {
+            running.window.request_redraw();
+        }
+        event_loop.set_control_flow(
+            notice
+                .until()
+                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+        );
+    }
+
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let Some(running) = &mut self.running else {
             return;
@@ -353,21 +374,7 @@ impl ApplicationHandler<UserEvent> for App {
                 match key(&mut running.app, &event, running.modifiers) {
                     Ok(Flow::Continue) => running.window.request_redraw(),
                     Ok(Flow::Quit) => self.shut_down(event_loop),
-                    Err(failed) => {
-                        match failed {
-                            KeyFailed::Terminal(err) => {
-                                eprintln!("omotty: open a terminal: {err:#}")
-                            }
-                            KeyFailed::Page(err) => eprintln!("omotty: open a page: {err:#}"),
-                            KeyFailed::Clipboard(err) => {
-                                eprintln!("omotty: use the clipboard: {err}");
-                            }
-                            KeyFailed::PasteTooLong => {
-                                eprintln!("omotty: paste: the text on the clipboard is too long");
-                            }
-                        }
-                        running.window.request_redraw();
-                    }
+                    Err(failed) => running.tell(&failed.to_string()),
                 }
             }
             _ => {}
@@ -376,6 +383,13 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 impl Running {
+    /// Shows `what` went wrong over the window, and writes it to stderr, where it stays.
+    fn tell(&mut self, what: &str) {
+        eprintln!("omotty: {what}");
+        self.app.notice_mut().tell(what, Instant::now());
+        self.window.request_redraw();
+    }
+
     fn redraw(&mut self) {
         self.strip
             .prepare_pages(&mut self.app, &self.gpu.device, &mut self.gpu.renderer);
@@ -385,7 +399,12 @@ impl Running {
         let mut output = self.egui.run_ui(input, |ui| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show(ui, |ui| strip.paint(app, ui));
+                .show(ui, |ui| {
+                    strip.paint(app, ui);
+                    if let Some(text) = app.notice().text() {
+                        notice::paint_over_window(text, ui);
+                    }
+                });
         });
         self.egui_input
             .handle_platform_output(&self.window, output.platform_output);

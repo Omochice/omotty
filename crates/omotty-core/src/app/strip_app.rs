@@ -1,9 +1,11 @@
 //! The strip of one window as the app runs it: key presses, daemon events, and opening and closing columns.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::app::call;
 use crate::app::dashboard::{Dashboard, Row};
+use crate::app::notice::Notice;
 use crate::app::page_control::PageControl;
 use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
@@ -49,6 +51,18 @@ pub enum KeyFailed<TE, PE, CE> {
     Clipboard(CE),
     /// The text on the clipboard is more than a terminal takes in one paste.
     PasteTooLong,
+}
+
+impl<TE: fmt::Display, PE: fmt::Display, CE: fmt::Display> fmt::Display for KeyFailed<TE, PE, CE> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The alternate form, in which an error that has causes names them too.
+        match self {
+            Self::Terminal(err) => write!(f, "the terminal could not be opened: {err:#}"),
+            Self::Page(err) => write!(f, "the page could not be opened: {err:#}"),
+            Self::Clipboard(err) => write!(f, "the clipboard could not be used: {err:#}"),
+            Self::PasteTooLong => f.write_str("the text on the clipboard is too long to paste"),
+        }
+    }
 }
 
 impl<TE, PE, CE> From<TerminalKeyFailed<CE>> for KeyFailed<TE, PE, CE> {
@@ -130,6 +144,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     settings: Settings,
     font_size: FontSize,
     dashboard: Dashboard,
+    notice: Notice,
     terminals: T,
     ids: PaneIds,
     /// The columns opened because a program asked, some of which may be closed by now.
@@ -164,6 +179,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             font_size: settings.font_size,
             settings,
             dashboard: Dashboard::default(),
+            notice: Notice::default(),
             terminals,
             ids: PaneIds::default(),
             requested: Vec::new(),
@@ -185,10 +201,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Hands a key press to the strip when `chord` is a strip chord, and to the focused pane otherwise.
     ///
     /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives `stroke` unless copy mode claims it, a page unless its keys claim it.
+    /// The notice over the window goes away with the press.
     ///
     /// # Errors
     /// Fails when the press asks for a column that cannot be opened, leaving the strip as it was, or for a copy or paste the clipboard or the terminal refuses.
     pub fn key(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> KeyResult<T, P, C> {
+        // A modifier pressed alone is no more than the start of a chord, so the user has not gone on yet.
+        if !stroke.input.key.is_modifier() {
+            self.notice.clear();
+        }
         let flow = self.press(chord, stroke);
         self.dismiss_overlays_off_focus();
         flow
@@ -327,6 +348,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             }
             AppEvent::PageClosed { pane } => self.page_closed(pane),
         }
+    }
+
+    /// What the user is told over the window.
+    pub fn notice(&self) -> &Notice {
+        &self.notice
+    }
+
+    /// What the user is told over the window, for telling them more and for taking it away in time.
+    pub fn notice_mut(&mut self) -> &mut Notice {
+        &mut self.notice
     }
 
     /// The window title for the focused pane.
@@ -792,6 +823,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::rc::Rc;
+    use std::time::Instant;
 
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
@@ -1236,6 +1268,44 @@ mod tests {
         assert_eq!(app.strip().len(), 2);
         assert_eq!(press(&mut app, ALT, "c"), Flow::Continue);
         assert_eq!(app.strip().len(), 3);
+    }
+
+    #[test]
+    fn a_failed_key_press_says_what_failed_and_why() {
+        type Failed = KeyFailed<&'static str, &'static str, &'static str>;
+        for (failed, said) in [
+            (
+                Failed::Terminal("no font"),
+                "the terminal could not be opened: no font",
+            ),
+            (Failed::Page("no GL"), "the page could not be opened: no GL"),
+            (
+                Failed::Clipboard("in use"),
+                "the clipboard could not be used: in use",
+            ),
+            (
+                Failed::PasteTooLong,
+                "the text on the clipboard is too long to paste",
+            ),
+        ] {
+            assert_eq!(failed.to_string(), said);
+        }
+    }
+
+    #[test]
+    fn the_next_key_takes_the_notice_away_and_still_does_what_it_does() {
+        let (mut app, log) = app_with(&[]);
+        app.notice_mut().tell("it broke", Instant::now());
+        let alt = KeyInput {
+            key: Key::Alt,
+            text: None,
+            modifiers: ALT,
+        };
+        assert_eq!(app.key(None, &stroke(alt.clone())), Ok(Flow::Continue));
+        assert_eq!(app.notice().text(), Some("it broke"));
+        press(&mut app, Modifiers::default(), "a");
+        assert_eq!(app.notice().text(), None);
+        assert_eq!(log.borrow().keys, vec![alt, typed("a")]);
     }
 
     #[test]

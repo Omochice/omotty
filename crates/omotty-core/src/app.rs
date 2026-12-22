@@ -13,6 +13,7 @@ mod fake_notifier;
 #[cfg(test)]
 mod fake_page;
 pub mod link_hints;
+pub mod notice;
 pub mod page_control;
 pub mod strip_app;
 pub mod terminal_control;
