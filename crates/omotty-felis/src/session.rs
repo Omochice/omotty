@@ -141,6 +141,15 @@ impl Session {
         self.send_viewport(viewport::request(scroll, rows));
     }
 
+    /// Has the daemon show the history from `lines` further up, or further down when negative.
+    pub fn scroll_lines(&self, lines: i32) {
+        // A swipe goes on sending long after the bottom is reached.
+        if lines < 0 && self.intent.get().is_live(self.shadow().viewport()) {
+            return;
+        }
+        self.send_viewport(InputMsg::ViewportStep { rows: lines });
+    }
+
     /// Has the daemon show another prompt of the shell, as far as the shell reports where they are.
     pub fn jump_to_prompt(&self, jump: PromptJump) {
         self.send_viewport(viewport::prompt_request(jump));

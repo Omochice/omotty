@@ -87,6 +87,9 @@ pub trait Terminal {
     /// A scrolled terminal stays where it is while the program goes on writing, and only scrolling to the bottom has it follow the program again.
     fn scroll(&self, scroll: Scroll);
 
+    /// Scrolls by `lines`, up into what the terminal showed before when positive and back down when negative, as [`Self::scroll`] does.
+    fn scroll_lines(&self, lines: i32);
+
     /// Scrolls to another prompt of the shell, or stays when there is none that way or the shell does not tell where its prompts are.
     fn jump_to_prompt(&self, jump: PromptJump);
 

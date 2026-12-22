@@ -1,5 +1,9 @@
 //! The keys omotty itself answers to on a terminal, ahead of the PTY.
 
+mod pointing;
+
+pub use pointing::Wheel;
+
 use crate::app::copying::{After, Copying};
 use crate::app::link_hints::{LinkHints, LinkPick};
 use crate::domain::copy_mode::CopyMode;
@@ -9,6 +13,7 @@ use crate::domain::key_stroke::KeyStroke;
 use crate::domain::scroll::Scroll;
 use crate::domain::terminal_keys::TerminalAction;
 use crate::domain::text_search::Direction;
+use crate::domain::wheel::WheelRemainder;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Url;
 use crate::port::terminals::{History, Lost, PasteTooLong, Terminal};
@@ -54,11 +59,12 @@ pub enum Reading {
     Links(LinkHints),
 }
 
-/// What omotty keeps of one terminal apart from the terminal itself: what the user reads it with, and how it lost its session.
+/// What omotty keeps of one terminal apart from the terminal itself: what the user reads it with, how it lost its session, and how far the wheel is on its way to the next line.
 #[derive(Debug, Default)]
 pub struct TerminalControl {
     reading: Option<Reading>,
     lost: Option<Lost>,
+    wheel: WheelRemainder,
 }
 
 impl TerminalControl {
@@ -281,6 +287,8 @@ mod tests {
         fn scroll(&self, scroll: Scroll) {
             self.scrolled.borrow_mut().push(scroll);
         }
+
+        fn scroll_lines(&self, _: i32) {}
 
         fn jump_to_prompt(&self, jump: PromptJump) {
             self.jumped.borrow_mut().push(jump);

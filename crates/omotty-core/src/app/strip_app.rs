@@ -922,6 +922,8 @@ mod tests {
             self.log.borrow_mut().scrolled.push(scroll);
         }
 
+        fn scroll_lines(&self, _lines: i32) {}
+
         fn jump_to_prompt(&self, _jump: PromptJump) {}
 
         fn snapshot(&mut self) -> ScreenText {

@@ -144,6 +144,7 @@ impl App {
         );
         let gpu = Gpu::new(window.clone(), look.translucent())?;
         let opacity = look.opacity();
+        let lines_per_notch = look.lines_per_notch();
         let egui = egui::Context::default();
         egui.set_fonts(egui_fonts::definitions(look.family()));
         // A blinking cursor would need a redraw on a timer, which the event loop only does when something asks.
@@ -222,7 +223,7 @@ impl App {
             egui,
             egui_input,
             app,
-            strip: StripView::new(opacity),
+            strip: StripView::new(opacity, lines_per_notch),
             opacity,
             modifiers: ModifiersState::default(),
             title: APP_TITLE.to_owned(),
@@ -379,7 +380,11 @@ impl ApplicationHandler<UserEvent> for App {
                     .mouse_button(&mut running.app, state.is_pressed(), button);
                 running.window.request_redraw();
             }
-            WindowEvent::MouseWheel { delta, .. } => running.strip.wheel(&running.app, delta),
+            WindowEvent::MouseWheel { delta, .. } => {
+                if running.strip.wheel(&mut running.app, delta) {
+                    running.window.request_redraw();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 match key(&mut running.app, &event, running.modifiers) {
                     Ok(Flow::Continue) => running.window.request_redraw(),

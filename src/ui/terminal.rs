@@ -3,7 +3,7 @@ use std::sync::MutexGuard;
 
 use anyhow::Context as _;
 use egui::{
-    Color32, ColorImage, Mesh, Rect, Rgba, Shape, TextureHandle, TextureOptions, pos2, vec2,
+    Color32, ColorImage, Mesh, Rect, Rgba, Shape, TextureHandle, TextureOptions, Vec2, pos2, vec2,
 };
 use felis_client_core::{ImageDraw, ImageLayout, ImageShadow, ShadowScreen};
 use felis_grid::{Grid, ScreenBuffer};
@@ -15,8 +15,10 @@ use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{FontStack, GlyphPixels, Shaper};
 use omotty_core::app::terminal_control::Reading;
+use omotty_core::domain::cell_grid::CellGrid;
 use omotty_core::domain::copy_mode::CopyMode;
 use omotty_core::domain::font_size::FontSize;
+use omotty_core::domain::geometry::Point;
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::links::Link;
 use omotty_core::domain::pane_id::PaneId;
@@ -193,6 +195,10 @@ impl Terminal for TerminalPane {
         self.session.scroll(scroll);
     }
 
+    fn scroll_lines(&self, lines: i32) {
+        self.session.scroll_lines(lines);
+    }
+
     fn jump_to_prompt(&self, jump: PromptJump) {
         self.session.jump_to_prompt(jump);
     }
@@ -344,6 +350,29 @@ impl TerminalPane {
         }
         changed
     }
+
+    /// Where the cells are once the terminal is painted into `rect`, given in points and already fitted with [`Self::fit`].
+    pub fn cells(&self, rect: Rect, pixels_per_point: f32) -> CellGrid {
+        let origin = origin_px(rect, pixels_per_point);
+        let metrics = self.picture.index.cell_metrics();
+        let (rows, cols) = self.grid.unwrap_or_default();
+        CellGrid {
+            origin: Point {
+                x: f64::from(origin.x),
+                y: f64::from(origin.y),
+            },
+            cell_width: f64::from(metrics.width),
+            cell_height: f64::from(metrics.height),
+            rows: usize::from(rows),
+            cols: usize::from(cols),
+        }
+    }
+}
+
+/// The corner of `rect` in whole device pixels, where the first cell of a terminal painted there starts.
+// Whole, as glyphs laid on a fraction of a pixel blur.
+fn origin_px(rect: Rect, pixels_per_point: f32) -> Vec2 {
+    (rect.min.to_vec2() * pixels_per_point).round()
 }
 
 /// How a screen is shown, apart from what its cells hold.
@@ -590,9 +619,8 @@ const MATCH: Color32 = Color32::from_rgba_unmultiplied_const(0xf5, 0xd7, 0x6e, 0
 const CURSOR_ALPHA: f32 = 0.5;
 
 /// Turns a place and a size in pixels from the corner of `rect` into points.
-// The corner is snapped to a whole pixel, as glyphs laid on a fraction of one blur.
 fn to_points(rect: Rect, pixels_per_point: f32) -> impl Fn([f32; 2], [f32; 2]) -> Rect {
-    let origin = ((rect.min.to_vec2() * pixels_per_point).round() / pixels_per_point).to_pos2();
+    let origin = (origin_px(rect, pixels_per_point) / pixels_per_point).to_pos2();
     move |[x, y], [w, h]| {
         Rect::from_min_size(
             origin + vec2(x, y) / pixels_per_point,

@@ -3,10 +3,13 @@
 use std::time::Instant;
 
 use crate::app::strip_app::StripApp;
+use crate::app::terminal_control::Wheel;
+use crate::domain::cell_grid::CellGrid;
 use crate::domain::click_streak::ClickStreak;
 use crate::domain::geometry::{Point, Rect};
 use crate::domain::pane_id::PaneId;
 use crate::domain::pointer::{HeldButtons, PointerButton};
+use crate::domain::wheel::Turn;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Pages;
 use crate::port::terminals::Terminals;
@@ -27,6 +30,8 @@ pub enum Shows {
     Terminal {
         /// Names the column.
         pane: PaneId,
+        /// Where its cells are.
+        grid: CellGrid,
     },
     /// The dashboard.
     Dashboard {
@@ -53,6 +58,17 @@ pub struct OnPage {
     pub at: Point,
 }
 
+/// What came of something the user did with the pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Outcome {
+    /// The page there is to hear of it.
+    Page(OnPage),
+    /// The strip took it, and may have to be painted anew.
+    Strip,
+    /// Nothing.
+    Nothing,
+}
+
 /// The pointer over the strip of one window.
 #[derive(Debug)]
 pub struct Pointer {
@@ -62,20 +78,22 @@ pub struct Pointer {
     areas: Vec<Area>,
     held: HeldButtons<PaneId>,
     clicks: ClickStreak<PaneId>,
+    /// How many lines a notch of the wheel scrolls a terminal.
+    lines_per_notch: f64,
 }
 
-impl Default for Pointer {
-    fn default() -> Self {
+impl Pointer {
+    /// A pointer whose wheel scrolls a terminal by `lines_per_notch` a notch.
+    pub fn new(lines_per_notch: f64) -> Self {
         Self {
             at: Point { x: 0.0, y: 0.0 },
             areas: Vec::new(),
             held: HeldButtons::default(),
             clicks: ClickStreak::default(),
+            lines_per_notch,
         }
     }
-}
 
-impl Pointer {
     /// Notes what the strip was painted as, with an area for every column in view.
     pub fn painted(&mut self, areas: Vec<Area>) {
         self.areas = areas;
@@ -115,7 +133,7 @@ impl Pointer {
             && let Some(area) = self.area()
         {
             match &area.shows {
-                Shows::Terminal { pane } | Shows::Page { pane, .. } => app.focus_pane(*pane),
+                Shows::Terminal { pane, .. } | Shows::Page { pane, .. } => app.focus_pane(*pane),
                 Shows::Dashboard { rows } => {
                     app.focus_dashboard();
                     let row = rows.iter().find(|(_, row)| row.contains(self.at));
@@ -140,9 +158,28 @@ impl Pointer {
         self.nearest(pane)
     }
 
-    /// The page the wheel scrolls.
-    pub fn wheel(&self) -> Option<OnPage> {
-        self.under()
+    /// Turns the wheel over the column under the pointer, which scrolls a terminal, and which a page is to hear of.
+    pub fn wheel<T: Terminals, P: Pages, C: Clipboard>(
+        &self,
+        app: &mut StripApp<T, P, C>,
+        turn: Turn,
+    ) -> Outcome {
+        if let Some(on_page) = self.under() {
+            return Outcome::Page(on_page);
+        }
+        let Some(&Shows::Terminal { pane, grid }) = self.area().map(|area| &area.shows) else {
+            return Outcome::Nothing;
+        };
+        let wheel = Wheel {
+            turn,
+            lines_per_notch: self.lines_per_notch,
+            cell_height: grid.cell_height,
+        };
+        if app.wheel_on_terminal(pane, wheel) {
+            Outcome::Strip
+        } else {
+            Outcome::Nothing
+        }
     }
 
     /// The page a held button was pressed on, or else the page under the pointer.
@@ -211,7 +248,7 @@ mod tests {
     use crate::app::fake_default_browser::FakeDefaultBrowser;
     use crate::app::fake_notifier::FakeNotifier;
     use crate::app::fake_page::{FakePages, PageLog};
-    use crate::app::fake_terminals::{FakeTerminals, TerminalLog};
+    use crate::app::fake_terminals::{Call, FakeTerminals, TerminalLog};
     use crate::domain::pane_id::PaneIds;
     use crate::domain::settings::Settings;
     use crate::domain::working_dir::Locality;
@@ -225,9 +262,21 @@ mod tests {
     struct Rig {
         app: StripApp<FakeTerminals, FakePages, FakeClipboard>,
         pointer: Pointer,
+        log: Rc<RefCell<TerminalLog>>,
         terminals: [PaneId; 2],
         page: PaneId,
         now: Instant,
+    }
+
+    /// The cells of a terminal whose text starts at `left`, two pixels below the top.
+    fn grid(left: f64) -> CellGrid {
+        CellGrid {
+            origin: point(left, 2.0),
+            cell_width: 10.0,
+            cell_height: 20.0,
+            rows: 4,
+            cols: 9,
+        }
     }
 
     const DASHBOARD: f64 = 50.0;
@@ -260,7 +309,8 @@ mod tests {
         let page = pages.borrow().opened[0].0;
         let mut rig = Rig {
             app,
-            pointer: Pointer::default(),
+            pointer: Pointer::new(3.0),
+            log,
             terminals,
             page,
             now: Instant::now(),
@@ -281,8 +331,14 @@ mod tests {
                         (second, rect(0.0, 40.0, 100.0, 20.0)),
                     ],
                 },
-                Shows::Terminal { pane: first },
-                Shows::Terminal { pane: second },
+                Shows::Terminal {
+                    pane: first,
+                    grid: grid(102.0),
+                },
+                Shows::Terminal {
+                    pane: second,
+                    grid: grid(202.0),
+                },
                 Shows::Page {
                     pane: self.page,
                     page: rect(302.0, 2.0, 96.0, 96.0),
@@ -299,6 +355,11 @@ mod tests {
         fn press_at(&mut self, x: f64, y: f64, button: PointerButton) -> Option<OnPage> {
             self.pointer.moved(point(x, y));
             self.pointer.press(&mut self.app, button, self.now)
+        }
+
+        fn wheel_at(&mut self, x: f64, turn: Turn) -> Outcome {
+            self.pointer.moved(point(x, 50.0));
+            self.pointer.wheel(&mut self.app, turn)
         }
 
         fn click_at(&mut self, x: f64, y: f64) {
@@ -372,6 +433,42 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_scrolls_the_terminal_under_the_pointer_and_leaves_the_focus() {
+        let mut rig = rig();
+        let [first, _] = rig.terminals;
+        assert_eq!(rig.wheel_at(FIRST, Turn::Notches(1.0)), Outcome::Strip);
+        assert_eq!(rig.wheel_at(FIRST, Turn::Pixels(-30.0)), Outcome::Strip);
+        assert_eq!(rig.wheel_at(FIRST, Turn::Pixels(-5.0)), Outcome::Nothing);
+        let scrolled = [Call::ScrollLines(3), Call::ScrollLines(-1)];
+        assert_eq!(rig.log.borrow().calls, scrolled.map(|call| (first, call)));
+        assert_eq!(rig.focused(), 3);
+    }
+
+    #[test]
+    fn each_terminal_keeps_what_a_slow_swipe_left_over_on_it() {
+        let mut rig = rig();
+        for x in [FIRST, SECOND, SECOND, FIRST] {
+            rig.wheel_at(x, Turn::Pixels(12.0));
+        }
+        let scrolled = rig.log.borrow().calls.clone();
+        let [first, second] = rig.terminals;
+        let line = Call::ScrollLines(1);
+        assert_eq!(scrolled, [(second, line.clone()), (first, line)]);
+    }
+
+    #[test]
+    fn a_page_hears_of_the_wheel_and_the_dashboard_does_not() {
+        let mut rig = rig();
+        let on_page = OnPage {
+            pane: rig.page,
+            at: point(48.0, 48.0),
+        };
+        let turn = Turn::Notches(1.0);
+        assert_eq!(rig.wheel_at(PAGE, turn), Outcome::Page(on_page));
+        assert_eq!(rig.wheel_at(DASHBOARD, turn), Outcome::Nothing);
+    }
+
+    #[test]
     fn a_press_beside_the_columns_leaves_the_focus() {
         let mut rig = rig();
         rig.press_at(FIRST, 50.0, Left);
@@ -422,7 +519,7 @@ mod tests {
     /// The pointer over a page from 100, 0 to 500, 400, with a prompt over it or not.
     fn over_page(prompt: Option<Rect>) -> (Pointer, PaneId) {
         let pane = PaneIds::default().allocate();
-        let mut pointer = Pointer::default();
+        let mut pointer = Pointer::new(3.0);
         pointer.painted(vec![Area {
             column: rect(98.0, 0.0, 404.0, 400.0),
             shows: Shows::Page {

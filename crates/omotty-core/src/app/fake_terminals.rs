@@ -15,10 +15,26 @@ use crate::port::terminals::{History, PasteTooLong, Start, Terminal, Terminals};
 #[derive(Debug, Default)]
 pub(crate) struct TerminalLog {
     pub opened: Vec<PaneId>,
+    /// What the terminals were asked to do, with the terminal asked.
+    pub calls: Vec<(PaneId, Call)>,
+}
+
+/// One thing a fake terminal was asked to do.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Call {
+    ScrollLines(i32),
 }
 
 pub(crate) struct FakeTerminal {
+    pane: PaneId,
     session: Option<u128>,
+    log: Rc<RefCell<TerminalLog>>,
+}
+
+impl FakeTerminal {
+    fn record(&self, call: Call) {
+        self.log.borrow_mut().calls.push((self.pane, call));
+    }
 }
 
 impl Terminal for FakeTerminal {
@@ -33,6 +49,10 @@ impl Terminal for FakeTerminal {
     }
 
     fn scroll(&self, _: Scroll) {}
+
+    fn scroll_lines(&self, lines: i32) {
+        self.record(Call::ScrollLines(lines));
+    }
 
     fn jump_to_prompt(&self, _: PromptJump) {}
 
@@ -66,6 +86,8 @@ impl Terminals for FakeTerminals {
     fn open(&mut self, pane: PaneId, start: Start, _: FontSize) -> Result<FakeTerminal, Never> {
         self.0.borrow_mut().opened.push(pane);
         Ok(FakeTerminal {
+            pane,
+            log: Rc::clone(&self.0),
             session: match start {
                 Start::Attach(session) => Some(session),
                 Start::Create { .. } | Start::Run { .. } => None,

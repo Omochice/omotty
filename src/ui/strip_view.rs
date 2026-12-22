@@ -4,12 +4,13 @@ use std::time::Instant;
 
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 use omotty_core::app::copying::Copying;
-use omotty_core::app::pointer::{Area, OnPage, Pointer, Shows};
+use omotty_core::app::pointer::{Area, OnPage, Outcome, Pointer, Shows};
 use omotty_core::app::strip_app::{Pane, StripApp};
 use omotty_core::domain::geometry::{self, Point};
 use omotty_core::domain::pointer::PointerButton;
 use omotty_core::domain::strip::GAP;
 use omotty_core::domain::text_search::Direction;
+use omotty_core::domain::wheel::Turn;
 use omotty_servo::{Browser, Button, WebPage, Wheel};
 use winit::dpi::PhysicalPosition;
 use winit::event::{MouseButton, MouseScrollDelta};
@@ -40,14 +41,14 @@ pub struct StripView {
 }
 
 impl StripView {
-    /// The view of a strip not painted yet, with the dashboard on a background as opaque as `opacity` says, from 0 to 1.
-    pub fn new(opacity: f32) -> Self {
+    /// The view of a strip not painted yet, with the dashboard on a background as opaque as `opacity` says, from 0 to 1, and the wheel scrolling terminals by `lines_per_notch`.
+    pub fn new(opacity: f32, lines_per_notch: f64) -> Self {
         Self {
             offset: 0.0,
             opacity,
             pages: PageViews::default(),
             search: Prompt::default(),
-            pointer: Pointer::default(),
+            pointer: Pointer::new(lines_per_notch),
         }
     }
 
@@ -125,7 +126,10 @@ impl StripView {
                         );
                         prompt_action = shown.inner.or(prompt_action);
                     }
-                    Shows::Terminal { pane: *id }
+                    Shows::Terminal {
+                        pane: *id,
+                        grid: view.cells(inner, pixels_per_point),
+                    }
                 }
                 Pane::Page {
                     id,
@@ -225,13 +229,21 @@ impl StripView {
         });
     }
 
-    /// Scrolls the page under the pointer.
-    pub fn wheel(&self, app: &WindowApp, delta: MouseScrollDelta) {
-        let delta = match delta {
-            MouseScrollDelta::LineDelta(x, y) => Wheel::Lines(x, y),
-            MouseScrollDelta::PixelDelta(p) => Wheel::Pixels(p.x, p.y),
+    /// Scrolls the column under the pointer, telling whether the strip is to be painted anew.
+    // A page asks for its own redraw once it has scrolled.
+    pub fn wheel(&self, app: &mut WindowApp, delta: MouseScrollDelta) -> bool {
+        let (turn, of_page) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (Turn::Notches(f64::from(y)), Wheel::Lines(x, y)),
+            MouseScrollDelta::PixelDelta(p) => (Turn::Pixels(p.y), Wheel::Pixels(p.x, p.y)),
         };
-        tell(app, self.pointer.wheel(), |page, at| page.wheel(delta, at));
+        match self.pointer.wheel(app, turn) {
+            Outcome::Page(on_page) => {
+                tell(app, Some(on_page), |page, at| page.wheel(of_page, at));
+                false
+            }
+            Outcome::Strip => true,
+            Outcome::Nothing => false,
+        }
     }
 }
 
