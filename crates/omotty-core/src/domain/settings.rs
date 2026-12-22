@@ -7,6 +7,7 @@ use url::Url;
 use crate::domain::action_name::NamedAction;
 use crate::domain::bindings::Bindings;
 use crate::domain::copy_mode_keys::{CopyCommand, copy_bindings};
+use crate::domain::font_size::FontSize;
 use crate::domain::key_notation::{BadKeys, WrittenChord, typed_sequence};
 use crate::domain::page_keys::{PageCommand, page_sequences};
 use crate::domain::sequences::Sequences;
@@ -16,12 +17,14 @@ use crate::domain::terminal_keys::{TerminalAction, terminal_bindings};
 const DEFAULT_HOME: &str = "https://duckduckgo.com/";
 
 /// What the user chose, or omotty's own choice where they chose nothing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// The page a new page column opens on.
     pub home: Url,
     /// Which keys ask for what.
     pub keys: Keys,
+    /// How large the text of the terminals is at the start.
+    pub font_size: FontSize,
 }
 
 impl Default for Settings {
@@ -29,6 +32,7 @@ impl Default for Settings {
         Self {
             home: Url::parse(DEFAULT_HOME).expect("the default home is a valid URL"),
             keys: Keys::default(),
+            font_size: FontSize::default(),
         }
     }
 }

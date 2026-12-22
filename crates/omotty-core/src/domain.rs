@@ -10,6 +10,7 @@ pub mod bindings;
 pub mod copy_mode;
 pub mod copy_mode_keys;
 pub mod display_text;
+pub mod font_size;
 pub mod geometry;
 pub mod hints;
 pub mod key_input;

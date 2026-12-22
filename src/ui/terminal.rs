@@ -16,6 +16,7 @@ use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
 use omotty_core::app::terminal_control::Reading;
 use omotty_core::domain::copy_mode::CopyMode;
+use omotty_core::domain::font_size::FontSize;
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::links::Link;
 use omotty_core::domain::pane_id::PaneId;
@@ -89,21 +90,22 @@ impl Terminals for TerminalSpawner {
     type Terminal = TerminalPane;
     type Error = anyhow::Error;
 
-    /// Discovers the configured font and starts or attaches a felis session, as `start` says, whose events name `pane`.
+    /// Discovers the configured font at `font_size` and starts or attaches a felis session, as `start` says, whose events name `pane`.
     ///
     /// # Errors
     /// Fails when no font can be discovered.
-    fn open(&mut self, pane: PaneId, start: Start) -> anyhow::Result<TerminalPane> {
+    fn open(
+        &mut self,
+        pane: PaneId,
+        start: Start,
+        font_size: FontSize,
+    ) -> anyhow::Result<TerminalPane> {
         let stack = self.look.font_stack().context("discover the font")?;
         let max_side = u32::try_from(self.max_texture_side).unwrap_or(u32::MAX);
         let side = NonZeroU32::new(GLYPH_ATLAS_SIDE.min(max_side))
             .context("the GPU reports no texture size")?;
-        let index = GlyphIndex::new(
-            stack,
-            self.look.font_size_logical_px() * self.scale_factor,
-            side,
-        )
-        .with_cell_scale(self.look.cell_scale());
+        let index = GlyphIndex::new(stack, font_size.logical_px() * self.scale_factor, side)
+            .with_cell_scale(self.look.cell_scale());
         let color_side = color_atlas_side(side).get() as usize;
         let blank = |side: usize| ColorImage::filled([side, side], Color32::TRANSPARENT);
         let mono = self.egui.load_texture(

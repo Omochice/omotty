@@ -6,12 +6,10 @@ use felis_client_core::EffectiveConfig;
 use felis_client_core::config::{Backdrop, FontConfig, FontStyleConfig};
 use felis_render_core::palette::{Theme, ThemeConfig};
 use felis_shaping::{AxisSetting, FaceSpec, FontStack, ShapingError, StyleFaces};
+use omotty_core::domain::font_size::FontSize;
 
 /// The name omotty reads its `[client.omotty]` overrides of the felis config under.
 const CLIENT_ID: &str = "omotty";
-
-/// The font size felis falls back to when the config names none, in logical pixels.
-const DEFAULT_FONT_SIZE_LOGICAL_PX: f32 = 13.0;
 
 /// What omotty's own settings say of the window in place of the felis config, where they say anything.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -87,11 +85,11 @@ impl Look {
         self.font.family.as_deref()
     }
 
-    /// The font size, in logical pixels.
-    pub fn font_size_logical_px(&self) -> f32 {
+    /// The configured font size, or `None` when the config names none that can be used.
+    pub fn font_size(&self) -> Option<FontSize> {
         self.font
             .sanitized_font_size_logical_px()
-            .unwrap_or(DEFAULT_FONT_SIZE_LOGICAL_PX)
+            .map(FontSize::new)
     }
 
     /// The `[width, height]` factors on the cell the font's metrics give.
@@ -206,8 +204,16 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_size_falls_back_to_the_default() {
-        assert_eq!(plain().font_size_logical_px(), DEFAULT_FONT_SIZE_LOGICAL_PX);
+    fn the_font_size_is_the_configured_one_if_there_is_any() {
+        assert_eq!(plain().font_size(), None);
+        let look = Look {
+            font: FontConfig {
+                size_px: Some(16.0),
+                ..FontConfig::default()
+            },
+            ..plain()
+        };
+        assert_eq!(look.font_size(), Some(FontSize::new(16.0)));
     }
 
     #[test]

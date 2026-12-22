@@ -21,6 +21,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use omotty_core::app::strip_app::{Flow, KeyFailed, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
+use omotty_core::domain::settings::Settings;
 use omotty_core::port::desktop::Desktop;
 use omotty_core::port::event::AppEvent;
 use omotty_felis::daemon::Daemon;
@@ -132,6 +133,10 @@ impl App {
             eprintln!("omotty: {problem}");
         }
         let look = look::Look::load(window_settings);
+        let settings = Settings {
+            font_size: look.font_size().unwrap_or(settings.font_size),
+            ..settings
+        };
         let window = Arc::new(
             event_loop
                 .create_window(window_attributes(&look))

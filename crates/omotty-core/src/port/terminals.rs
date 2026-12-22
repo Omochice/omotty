@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::domain::font_size::FontSize;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::links::Link;
 use crate::domain::pane_id::PaneId;
@@ -114,11 +115,16 @@ pub trait Terminals {
     /// Why a terminal could not be opened.
     type Error;
 
-    /// Opens a terminal whose session starts as `start` says and whose events name `pane`.
+    /// Opens a terminal with text of `font_size` whose session starts as `start` says and whose events name `pane`.
     ///
     /// # Errors
     /// Fails when the terminal cannot be opened.
-    fn open(&mut self, pane: PaneId, start: Start) -> Result<Self::Terminal, Self::Error>;
+    fn open(
+        &mut self,
+        pane: PaneId,
+        start: Start,
+        font_size: FontSize,
+    ) -> Result<Self::Terminal, Self::Error>;
 
     /// Ends the shell of `terminal`'s session, once its column has closed.
     fn destroy(&mut self, terminal: &Self::Terminal);

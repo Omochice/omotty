@@ -455,7 +455,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             Wanted::Terminal(start) => {
                 let command = matches!(start, Start::Run { .. });
                 self.terminals
-                    .open(id, start)
+                    .open(id, start, self.settings.font_size)
                     .ok()
                     .map(|view| Pane::Terminal {
                         id,
@@ -725,7 +725,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             (Some(lost), Some(session)) if lost.may_go_on => Start::Attach(session),
             _ => Start::Create { cwd },
         };
-        **view = self.terminals.open(*id, start)?;
+        **view = self.terminals.open(*id, start, self.settings.font_size)?;
         *control = TerminalControl::default();
         *command = false;
         Ok(())
@@ -733,7 +733,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     fn open_terminal(&mut self, start: Start) -> Result<(), T::Error> {
         let id = self.ids.allocate();
-        let view = Box::new(self.terminals.open(id, start)?);
+        let view = Box::new(self.terminals.open(id, start, self.settings.font_size)?);
         self.workspace.strip_mut().open(Pane::Terminal {
             id,
             view,
@@ -782,6 +782,7 @@ mod tests {
     use crate::app::page_control::Overlay;
     use crate::app::workspace::APP_TITLE;
     use crate::app::workspace::RowContent;
+    use crate::domain::font_size::FontSize;
     use crate::domain::geometry::Point;
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{Code, KeyCode};
@@ -863,7 +864,12 @@ mod tests {
         type Terminal = FakeTerminal;
         type Error = Refused;
 
-        fn open(&mut self, pane: PaneId, start: Start) -> Result<FakeTerminal, Refused> {
+        fn open(
+            &mut self,
+            pane: PaneId,
+            start: Start,
+            _: FontSize,
+        ) -> Result<FakeTerminal, Refused> {
             let mut log = self.0.borrow_mut();
             if std::mem::take(&mut log.refuse_next_open) {
                 return Err(Refused);
