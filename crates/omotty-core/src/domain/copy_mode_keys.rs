@@ -6,6 +6,7 @@ use crate::domain::copy_mode::{Motion, SelectionKind};
 use crate::domain::key_input::{Key, KeyInput};
 use crate::domain::sequences::{Sequences, Typed, Typing};
 use crate::domain::strip_keys::{Chord, Modifiers};
+use crate::domain::text_search::Direction;
 
 /// What a key asks of copy mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +15,12 @@ pub enum CopyCommand {
     Go(Motion),
     /// Starts, stops or changes the selection.
     Select(SelectionKind),
+    /// Asks for text to look for.
+    Search(Direction),
+    /// Goes to the next match of the last search.
+    NextMatch,
+    /// Goes to the match before.
+    PreviousMatch,
     /// Copies the selection and leaves.
     Copy,
     /// Leaves without copying.
@@ -41,6 +48,10 @@ name_actions!(CopyCommand {
     Go(Motion::LastRow) => "bottom",
     Select(SelectionKind::Characters) => "select-characters",
     Select(SelectionKind::Rows) => "select-rows",
+    Search(Direction::Down) => "search-down",
+    Search(Direction::Up) => "search-up",
+    NextMatch => "next-match",
+    PreviousMatch => "previous-match",
     Copy => "copy",
     Leave => "leave",
 });
@@ -84,6 +95,10 @@ impl Default for CopyKeys {
                 ("G", CopyCommand::Go(Motion::LastRow)),
                 ("v", CopyCommand::Select(SelectionKind::Characters)),
                 ("V", CopyCommand::Select(SelectionKind::Rows)),
+                ("/", CopyCommand::Search(Direction::Down)),
+                ("?", CopyCommand::Search(Direction::Up)),
+                ("n", CopyCommand::NextMatch),
+                ("N", CopyCommand::PreviousMatch),
                 ("y", CopyCommand::Copy),
                 ("q", CopyCommand::Leave),
             ]),

@@ -536,7 +536,7 @@ impl Picture {
         }
     }
 
-    /// Shades the cells `copy_mode` selected and the one its cursor is on, over the picture drawn into `rect`.
+    /// Shades the cells `copy_mode` selected, those that match its search and the one its cursor is on, over the picture drawn into `rect`.
     fn draw_copy_mode(
         &self,
         painter: &egui::Painter,
@@ -553,6 +553,9 @@ impl Picture {
         let mut overlay = Mesh::default();
         for span in copy_mode.selection() {
             overlay.add_colored_rect(to_points(span), selection);
+        }
+        for span in copy_mode.matches() {
+            overlay.add_colored_rect(to_points(span), MATCH);
         }
         overlay.add_colored_rect(to_points(copy_mode.cursor()), cursor);
         painter.with_clip_rect(rect).add(Shape::mesh(overlay));
@@ -579,6 +582,9 @@ fn same_text(a: &ScreenText, b: &ScreenText) -> bool {
 
 /// How opaque the shade over the cells selected in copy mode is.
 const SELECTION_ALPHA: f32 = 0.3;
+
+/// The shade over the cells that match a search, which leaves the characters under it readable.
+const MATCH: Color32 = Color32::from_rgba_unmultiplied_const(0xf5, 0xd7, 0x6e, 0x60);
 
 /// How opaque the copy-mode cursor is, which leaves the character under it readable.
 const CURSOR_ALPHA: f32 = 0.5;

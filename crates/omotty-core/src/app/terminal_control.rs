@@ -155,6 +155,14 @@ impl TerminalControl {
         })
     }
 
+    /// Copy mode while it is on, for the text typed to look for in it.
+    pub fn copying_mut(&mut self) -> Option<&mut Copying> {
+        match &mut self.reading {
+            Some(Reading::CopyMode(copying)) => Some(copying),
+            _ => None,
+        }
+    }
+
     /// Lets go of what the user reads the terminal with, if anything.
     pub fn leave(&mut self) {
         self.reading = None;
