@@ -92,6 +92,39 @@ impl Browser {
             engine.servo.spin_event_loop();
         }
     }
+
+    /// The page of the column `pane`, shown by the webview `builder` makes on `context`.
+    fn build(&self, pane: PaneId, builder: WebViewBuilder, context: Rc<PageContext>) -> WebPage {
+        let shared = Shared::default();
+        let delegate = Delegate {
+            events: Arc::clone(&self.events),
+            shared: shared.clone(),
+        };
+        let webview = builder
+            .hidpi_scale_factor(euclid::Scale::new(self.scale_factor as f32))
+            .delegate(Rc::new(delegate))
+            .build();
+        let size = context.size();
+        WebPage::new(
+            pane,
+            Arc::clone(&self.events),
+            webview,
+            context,
+            shared,
+            size,
+        )
+    }
+}
+
+/// What a new page is painted into, in a window of the inner size `window`.
+///
+/// # Errors
+/// Fails when the OpenGL context cannot be made.
+fn new_context(window: PhysicalSize<u32>) -> anyhow::Result<Rc<PageContext>> {
+    // Servo refuses an empty surface; the first paint resizes it to the column.
+    let size = PhysicalSize::new((window.width / 2).max(1), window.height.max(1));
+    let context = PageContext::new(size).context("create the page's GL context")?;
+    Ok(Rc::new(context))
 }
 
 impl Pages for Browser {
@@ -106,31 +139,14 @@ impl Pages for Browser {
         let engine = self
             .engine
             .get_or_insert_with(|| Engine::start(&self.waker, self.directory.clone()));
-        // Servo refuses an empty surface; the first paint resizes it to the column.
-        let size = PhysicalSize::new((self.size.width / 2).max(1), self.size.height.max(1));
-        let context = Rc::new(PageContext::new(size).context("create the page's GL context")?);
-        let shared = Shared::default();
-        let delegate = Delegate {
-            events: Arc::clone(&self.events),
-            shared: shared.clone(),
-        };
-        let webview = WebViewBuilder::new(
+        let context = new_context(self.size)?;
+        let builder = WebViewBuilder::new(
             &engine.servo,
             Rc::clone(&context) as Rc<dyn RenderingContext>,
         )
         .url(url)
-        .hidpi_scale_factor(euclid::Scale::new(self.scale_factor as f32))
-        .delegate(Rc::new(delegate))
-        .user_content_manager(Rc::clone(&engine.content))
-        .build();
-        Ok(WebPage::new(
-            pane,
-            Arc::clone(&self.events),
-            webview,
-            context,
-            shared,
-            size,
-        ))
+        .user_content_manager(Rc::clone(&engine.content));
+        Ok(self.build(pane, builder, context))
     }
 
     /// Ends `page`, whose webview goes with it.
