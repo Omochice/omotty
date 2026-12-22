@@ -237,7 +237,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 Flow::Continue
             }
             AppEvent::Status(StatusEvent::Unavailable(reason)) => {
-                self.dashboard.set_unavailable(reason);
+                self.dashboard.set_unavailable(Some(reason));
+                Flow::Continue
+            }
+            AppEvent::Status(StatusEvent::Available { held }) => {
+                self.dashboard.set_unavailable(None);
+                self.workspace.hold_statuses(held);
                 Flow::Continue
             }
             AppEvent::Cwd(change) => {
@@ -935,14 +940,18 @@ mod tests {
         log.borrow().sessions[0].set(Some(4));
         app.handle(AppEvent::Status(StatusEvent::Changed {
             session: 4,
-            records: vec![Record {
-                id: String::new(),
-                state: state.to_owned(),
-                app: None,
-                title: None,
-                msg: None,
-            }],
+            records: vec![root_record(state)],
         }));
+    }
+
+    fn root_record(state: &str) -> Record {
+        Record {
+            id: String::new(),
+            state: state.to_owned(),
+            app: None,
+            title: None,
+            msg: None,
+        }
     }
 
     /// The state the dashboard shows for the terminal opened first.
@@ -996,6 +1005,39 @@ mod tests {
             unavailable(&mut app).as_deref(),
             Some("the daemon went away")
         );
+        app.handle(AppEvent::Status(StatusEvent::Available { held: vec![] }));
+        assert_eq!(unavailable(&mut app), None);
+    }
+
+    #[test]
+    fn a_result_already_seen_stays_off_the_dashboard_when_the_status_feed_starts_over() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        press(&mut app, Modifiers::default(), "a");
+        app.handle(AppEvent::Status(StatusEvent::Available {
+            held: vec![(4, vec![root_record("done")])],
+        }));
+        assert_eq!(shown_state(&mut app), None);
+        report_status(&mut app, &log, "done");
+        assert_eq!(shown_state(&mut app), Some(State::Done));
+    }
+
+    #[test]
+    fn what_a_session_reported_before_the_status_feed_started_is_shown() {
+        let (mut app, log) = app_with(&[4]);
+        log.borrow().sessions[0].set(Some(4));
+        app.handle(AppEvent::Status(StatusEvent::Available {
+            held: vec![(4, vec![root_record("working")])],
+        }));
+        assert_eq!(shown_state(&mut app), Some(State::Working));
+    }
+
+    #[test]
+    fn a_status_the_daemon_no_longer_holds_is_dropped_when_the_feed_starts_over() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "working");
+        app.handle(AppEvent::Status(StatusEvent::Available { held: vec![] }));
+        assert_eq!(shown_state(&mut app), None);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use omotty_core::port::event_sink::EventSink;
 
 /// Follows the program status of every session on the local daemon, on `runtime`.
 ///
-/// `events` receives each change as [`AppEvent::Status`], and an [`StatusEvent::Unavailable`] last when the feed ends.
+/// `events` receives what the sessions report already as [`StatusEvent::Available`], then each change as [`AppEvent::Status`], and an [`StatusEvent::Unavailable`] last when the feed ends.
 pub fn watch(runtime: &tokio::runtime::Handle, events: Arc<dyn EventSink>) {
     runtime.spawn(async move {
         let reason = match run(&*events).await {
@@ -31,9 +31,31 @@ async fn run(events: &dyn EventSink) -> anyhow::Result<()> {
     let mut conn = connect_or_spawn_daemon(&socket, Offer::observer())
         .await
         .with_context(|| format!("connect to {}", socket.display()))?;
+    // The feed tells of changes only, so a second connection reads what the sessions held before.
+    let mut ops = connect_or_spawn_daemon(&socket, Offer::ops())
+        .await
+        .with_context(|| format!("connect to {}", socket.display()))?;
     conn.subscribe_observer(None, vec![ObserverKind::ProgramStatus])
         .await
         .context("subscribe to program status")?;
+    // Listed only after subscribing, so that a report made in between is not lost.
+    let held = ops
+        .list_sessions()
+        .await
+        .context("list the sessions")?
+        .into_iter()
+        .map(|info| {
+            let records = info.program_status.into_iter().map(record).collect();
+            (info.id, records)
+        })
+        .collect();
+    drop(ops);
+    if events
+        .send(AppEvent::Status(StatusEvent::Available { held }))
+        .is_err()
+    {
+        return Ok(());
+    }
     // Read through the connection rather than its raw reader, because a frame parked during the subscribe must come first.
     while let Some(frame) = conn.next_frame().await.context("read the status feed")? {
         let payload = match conn.driver.classify(&frame)? {
