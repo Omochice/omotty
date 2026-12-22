@@ -9,6 +9,7 @@ mod look;
 mod page_directory;
 mod request;
 mod session_environment;
+mod settings_file;
 mod system_clipboard;
 mod system_notifier;
 mod ui;
@@ -20,7 +21,6 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use omotty_core::app::strip_app::{Flow, KeyFailed, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
-use omotty_core::domain::settings::Settings;
 use omotty_core::port::desktop::Desktop;
 use omotty_core::port::event::AppEvent;
 use omotty_felis::daemon::Daemon;
@@ -121,6 +121,10 @@ struct Running {
 
 impl App {
     fn start(&self, event_loop: &ActiveEventLoop) -> anyhow::Result<Running> {
+        let settings_file::Loaded { settings, problems } = settings_file::load();
+        for problem in &problems {
+            eprintln!("omotty: {problem}");
+        }
         let look = look::Look::load();
         let window = Arc::new(
             event_loop
@@ -171,7 +175,7 @@ impl App {
                 browser: Box::new(SystemBrowser),
                 notifier: Box::new(SystemNotifier),
             },
-            Settings::default(),
+            settings,
             locality::current(),
             &parked,
         )?;

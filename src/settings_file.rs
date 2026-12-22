@@ -1,0 +1,209 @@
+//! omotty's own settings file, `omotty/config.toml` in the XDG configuration directory.
+
+use std::collections::HashSet;
+use std::io::ErrorKind;
+use std::ops::Range;
+use std::path::Path;
+
+use omotty_core::domain::settings::Settings;
+use omotty_core::port::pages::Url;
+use toml::de::{DeTable, DeValue};
+
+use crate::xdg;
+
+const FILE_NAME: &str = "config.toml";
+
+/// What the settings file comes to.
+#[derive(Debug, Default)]
+pub struct Loaded {
+    /// The settings, with omotty's own choice for whatever the file leaves out or gets wrong.
+    pub settings: Settings,
+    /// What the file gets wrong, for the user to read.
+    pub problems: Vec<String>,
+}
+
+/// Reads the settings file, which need not exist.
+pub fn load() -> Loaded {
+    let directory = xdg::base(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::home_dir(),
+        ".config",
+    );
+    directory.map_or_else(Loaded::default, |directory| {
+        read(&directory.join("omotty").join(FILE_NAME))
+    })
+}
+
+fn read(path: &Path) -> Loaded {
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text),
+        Err(err) if err.kind() == ErrorKind::NotFound => Loaded::default(),
+        Err(err) => Loaded {
+            problems: vec![format!("{}: {err}", path.display())],
+            ..Loaded::default()
+        },
+    }
+}
+
+/// Reads every entry of `text` that can be read, whatever is wrong with the others.
+fn parse(text: &str) -> Loaded {
+    // Recovering rather than giving up on the first error, so that one slip does not take every other setting away.
+    let (document, errors) = DeTable::parse_recoverable(text);
+    let mut reader = Reader::new(text);
+    for error in &errors {
+        let line = reader.line(error.span().unwrap_or_default());
+        reader.broken.insert(line);
+        reader.report(line, error.message().to_owned());
+    }
+    let mut settings = Settings::default();
+    reader.settings(document.get_ref(), &mut settings);
+    Loaded {
+        settings,
+        problems: reader.problems(),
+    }
+}
+
+/// Turns the entries of the file into settings, noting what is wrong with them.
+struct Reader<'a> {
+    text: &'a str,
+    /// The lines with a syntax error, whose entries hold what the parser made up to go on.
+    broken: HashSet<usize>,
+    found: Vec<(usize, String)>,
+}
+
+/// One entry of a table in the file.
+struct Entry<'a> {
+    line: usize,
+    key: &'a str,
+    value: &'a DeValue<'a>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            broken: HashSet::new(),
+            found: Vec::new(),
+        }
+    }
+
+    /// The line `span` starts on, counted from 1.
+    fn line(&self, span: Range<usize>) -> usize {
+        let before = self.text.bytes().take(span.start);
+        before.filter(|&byte| byte == b'\n').count() + 1
+    }
+
+    fn report(&mut self, line: usize, problem: String) {
+        self.found.push((line, problem));
+    }
+
+    /// The entries of `table` but for the values on a line with a syntax error.
+    fn entries<'t>(&self, table: &'t DeTable<'t>) -> Vec<Entry<'t>> {
+        table
+            .iter()
+            .map(|(key, value)| Entry {
+                line: self.line(key.span()),
+                key: key.get_ref(),
+                value: value.get_ref(),
+            })
+            // A table begins on such a line without ending there, and its own entries are asked for one by one.
+            .filter(|entry| entry.value.is_table() || !self.broken.contains(&entry.line))
+            .collect()
+    }
+
+    fn settings(&mut self, document: &DeTable<'_>, settings: &mut Settings) {
+        for entry in self.entries(document) {
+            match entry.key {
+                "home" => self.home(&entry, settings),
+                key => self.report(entry.line, format!("there is no setting \"{key}\"")),
+            }
+        }
+    }
+
+    fn home(&mut self, entry: &Entry<'_>, settings: &mut Settings) {
+        match entry.value.as_str().map(Url::parse) {
+            Some(Ok(home)) => settings.home = home,
+            _ => self.report(
+                entry.line,
+                "home is not an address such as \"https://example.com/\"".to_owned(),
+            ),
+        }
+    }
+
+    /// Everything reported, from the top of the file to the bottom.
+    fn problems(mut self) -> Vec<String> {
+        self.found.sort_by_key(|&(line, _)| line);
+        self.found
+            .into_iter()
+            .map(|(line, problem)| format!("{FILE_NAME} line {line}: {problem}"))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_file_leaves_every_setting_as_it_is() {
+        let loaded = parse("");
+        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(loaded.problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_missing_file_is_no_problem() {
+        let loaded = read(Path::new("/nowhere/omotty/config.toml"));
+        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(loaded.problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_a_problem() {
+        let loaded = read(&std::env::temp_dir());
+        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(loaded.problems.len(), 1);
+    }
+
+    #[test]
+    fn the_home_page_is_the_one_in_the_file() {
+        let loaded = parse("home = \"https://example.test/\"");
+        assert_eq!(loaded.settings.home.as_str(), "https://example.test/");
+        assert_eq!(loaded.problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_home_that_is_no_address_is_a_problem_and_changes_nothing() {
+        for home in ["\"example.test\"", "3"] {
+            let loaded = parse(&format!("home = {home}"));
+            assert_eq!(loaded.settings, Settings::default());
+            assert_eq!(
+                loaded.problems,
+                vec!["config.toml line 1: home is not an address such as \"https://example.com/\""]
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_setting_is_a_problem_and_the_rest_applies() {
+        let loaded = parse("colour = \"red\"\nhome = \"https://example.test/\"");
+        assert_eq!(loaded.settings.home.as_str(), "https://example.test/");
+        assert_eq!(
+            loaded.problems,
+            vec!["config.toml line 1: there is no setting \"colour\""]
+        );
+    }
+
+    #[test]
+    fn a_syntax_error_costs_its_own_line_alone() {
+        let loaded = parse("colour = red\nhome = \"https://example.test/\"");
+        assert_eq!(loaded.settings.home.as_str(), "https://example.test/");
+        assert_eq!(
+            loaded.problems,
+            vec!["config.toml line 1: string values must be quoted, expected literal string"]
+        );
+        let loaded = parse("home = \"https://example.test/");
+        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(loaded.problems.len(), 1);
+    }
+}
