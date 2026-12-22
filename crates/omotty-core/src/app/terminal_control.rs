@@ -2,10 +2,11 @@
 
 use crate::domain::copy_mode::CopyMode;
 use crate::domain::copy_mode_keys::{CopyCommand, copy_command};
+use crate::domain::key_input::Key;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::terminal_keys::TerminalAction;
 use crate::port::clipboard::Clipboard;
-use crate::port::terminals::{PasteTooLong, Terminal};
+use crate::port::terminals::{Lost, PasteTooLong, Terminal};
 
 /// Where a key press on a terminal went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +19,10 @@ pub enum Pressed {
     CopyMode,
     /// To the terminal, with what the clipboard held.
     Pasted,
+    /// To omotty, asking for a session in place of the one the terminal lost.
+    Reopen,
+    /// Nowhere, as the terminal has no session to hear of it.
+    Nowhere,
 }
 
 /// Why a key press on a terminal did not do what it asked for.
@@ -29,16 +34,17 @@ pub enum TerminalKeyFailed<CE> {
     PasteTooLong,
 }
 
-/// What omotty keeps of one terminal apart from the terminal itself: copy mode, while it is on.
+/// What omotty keeps of one terminal apart from the terminal itself: copy mode, while it is on, and how it lost its session.
 #[derive(Debug, Default)]
 pub struct TerminalControl {
     copy_mode: Option<CopyMode>,
+    lost: Option<Lost>,
 }
 
 impl TerminalControl {
     /// Does what a key press asks for: `action` when its chord is bound to one, the copy-mode command it stands for while copy mode is on, and otherwise whatever `terminal` makes of it.
     ///
-    /// While copy mode is on, no key reaches `terminal`.
+    /// While copy mode is on, or once the session is lost, no key reaches `terminal`.
     ///
     /// # Errors
     /// Fails when the selection cannot be put on `clipboard`, which leaves copy mode on with the selection in it, or when what `clipboard` holds cannot be pasted.
@@ -54,6 +60,13 @@ impl TerminalControl {
                 Some(TerminalAction::CopyMode) => {
                     self.copy_mode = Some(CopyMode::new(terminal.snapshot()));
                     Pressed::EnteredCopyMode
+                }
+                _ if self.lost.is_some() => {
+                    if stroke.input.key == Key::Enter {
+                        Pressed::Reopen
+                    } else {
+                        Pressed::Nowhere
+                    }
                 }
                 Some(TerminalAction::Paste) => {
                     if let Some(text) = clipboard.paste().map_err(TerminalKeyFailed::Clipboard)? {
@@ -93,6 +106,26 @@ impl TerminalControl {
         self.copy_mode = None;
     }
 
+    /// Notes that the terminal lost its session, whose last screen it goes on showing.
+    pub fn lose(&mut self, lost: Lost) {
+        self.lost = Some(lost);
+    }
+
+    /// How the terminal lost its session, if it did.
+    pub fn lost(&self) -> Option<&Lost> {
+        self.lost.as_ref()
+    }
+
+    /// What to tell the user over a terminal that lost its session.
+    pub fn notice(&self) -> Option<String> {
+        let Lost { reason, may_go_on } = self.lost.as_ref()?;
+        Some(if *may_go_on {
+            format!("disconnected: {reason} · Enter attaches again")
+        } else {
+            format!("the session is gone: {reason} · Enter starts a new shell")
+        })
+    }
+
     /// Copy mode while it is on, for the UI to draw its cursor and selection.
     pub fn copy_mode(&self) -> Option<&CopyMode> {
         self.copy_mode.as_ref()
@@ -107,7 +140,7 @@ mod tests {
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
     use crate::domain::copy_mode::RowSpan;
-    use crate::domain::key_input::{Key, KeyInput};
+    use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{at, hard, screen};
@@ -301,6 +334,62 @@ mod tests {
         assert!(rig.terminal.pasted.borrow().is_empty());
     }
 
+    fn enter_key() -> KeyInput {
+        KeyInput {
+            key: Key::Enter,
+            text: Some("\r".to_owned()),
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    fn lost(may_go_on: bool) -> Lost {
+        Lost {
+            reason: "why".to_owned(),
+            may_go_on,
+        }
+    }
+
+    #[test]
+    fn a_terminal_without_its_session_takes_no_keys_but_enter_which_asks_for_another() {
+        let mut rig = rig(two_rows());
+        rig.clipboard.borrow_mut().holds = Some("ls".to_owned());
+        rig.control.lose(lost(true));
+        let a = typed("a", Modifiers::default());
+        assert_eq!(rig.press(None, &a), Ok(Pressed::Nowhere));
+        assert_eq!(
+            rig.press(Some(TerminalAction::Paste), &typed("v", CMD)),
+            Ok(Pressed::Nowhere)
+        );
+        assert_eq!(rig.press(None, &enter_key()), Ok(Pressed::Reopen));
+        assert!(rig.terminal.keys.borrow().is_empty());
+        assert!(rig.terminal.pasted.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_last_screen_of_a_lost_session_can_still_be_copied_from() {
+        let mut rig = rig(two_rows());
+        rig.control.lose(lost(false));
+        rig.enter();
+        rig.type_keys("0vey");
+        assert_eq!(rig.copied(), vec!["baz".to_owned()]);
+    }
+
+    #[test]
+    fn the_notice_says_what_enter_does() {
+        let mut control = TerminalControl::default();
+        assert_eq!(control.notice(), None);
+        control.lose(lost(true));
+        assert_eq!(
+            control.notice().as_deref(),
+            Some("disconnected: why · Enter attaches again")
+        );
+        control.lose(lost(false));
+        assert_eq!(
+            control.notice().as_deref(),
+            Some("the session is gone: why · Enter starts a new shell")
+        );
+    }
+
     #[test]
     fn the_vim_keys_move_the_cursor() {
         let cases = [
@@ -356,11 +445,7 @@ mod tests {
             typed("x", Modifiers::default()),
             typed("h", control),
             typed("q", ALT),
-            KeyInput {
-                key: Key::Enter,
-                text: Some("\r".to_owned()),
-                modifiers: Modifiers::default(),
-            },
+            enter_key(),
         ];
         for key in &keys {
             assert_eq!(rig.press(None, key), Ok(Pressed::CopyMode), "{key:?}");

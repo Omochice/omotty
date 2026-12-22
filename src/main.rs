@@ -226,9 +226,6 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         };
-        if let AppEvent::SessionClosed { reason, .. } = &event {
-            eprintln!("omotty: felis session closed: {reason}");
-        }
         match running.app.handle(event) {
             Flow::Continue => running.window.request_redraw(),
             Flow::Quit => self.shut_down(event_loop),

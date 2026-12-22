@@ -1,6 +1,6 @@
 //! The strip of one window as the app runs it: key presses, daemon events, and opening and closing columns.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::app::dashboard::{Dashboard, Row};
 use crate::app::page_control::PageControl;
@@ -18,7 +18,7 @@ use crate::domain::working_dir::Locality;
 use crate::port::clipboard::Clipboard;
 use crate::port::event::AppEvent;
 use crate::port::pages::{Page, Pages, Url};
-use crate::port::terminals::{Start, Terminal, Terminals};
+use crate::port::terminals::{SessionEnd, Start, Terminal, Terminals};
 
 /// Whether the app goes on after something happened to the strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,7 +231,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     pub fn handle(&mut self, event: AppEvent) -> Flow {
         match event {
             AppEvent::Redraw => Flow::Continue,
-            AppEvent::SessionClosed { pane, .. } => self.session_closed(pane),
+            AppEvent::SessionEnded { pane, end } => self.session_ended(pane, end),
             AppEvent::Status(StatusEvent::Changed { session, records }) => {
                 self.workspace.record_status(session, records);
                 Flow::Continue
@@ -321,10 +321,21 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.terminals
     }
 
-    /// Closes the column of the terminal named `pane`, whose session has ended.
+    /// Closes the column of the terminal named `pane` when its shell exited, and keeps the column with its last screen when the session was lost.
     ///
     /// A pane no longer in the strip, such as one already closed by the user, is ignored.
-    fn session_closed(&mut self, pane: PaneId) -> Flow {
+    fn session_ended(&mut self, pane: PaneId, end: SessionEnd) -> Flow {
+        if let SessionEnd::Lost(lost) = end {
+            for item in self.workspace.strip_mut().items_mut() {
+                if let Pane::Terminal { id, control, .. } = item
+                    && *id == pane
+                {
+                    control.lose(lost);
+                    break;
+                }
+            }
+            return Flow::Continue;
+        }
         let Some(index) = self
             .workspace
             .strip()
@@ -346,6 +357,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             return self.apply(action);
         }
         let mut typed_into = None;
+        let mut reopen = false;
         let picked = match self.workspace.strip_mut().focused_mut() {
             Some(Pane::Terminal { view, control, .. }) => {
                 let action = chord.and_then(|chord| self.terminal_keys.action(chord));
@@ -355,7 +367,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                     Pressed::Terminal => view.session().filter(|_| reaches_program(&stroke.input)),
                     // Starting copy mode gives the program nothing, yet setting out to read the terminal says as much as typing into it.
                     Pressed::EnteredCopyMode | Pressed::Pasted => view.session(),
-                    Pressed::CopyMode => None,
+                    Pressed::CopyMode | Pressed::Nowhere => None,
+                    Pressed::Reopen => {
+                        reopen = true;
+                        None
+                    }
                 };
                 None
             }
@@ -369,6 +385,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         // A key typed into a terminal rather than focus landing on it, because focus also passes over a terminal on the way to another and rests on one the user has walked away from.
         if let Some(session) = typed_into {
             self.workspace.see_status(session);
+        }
+        if reopen {
+            self.reopen_focused().map_err(KeyFailed::Terminal)?;
         }
         if let Some(picked) = picked {
             self.workspace
@@ -424,13 +443,33 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Opens a terminal on a new session whose shell starts where the shell of the focused terminal is.
     fn open_new_terminal(&mut self) -> Result<(), T::Error> {
+        let cwd = self.new_shell_directory();
+        self.open_terminal(Start::Create { cwd })
+    }
+
+    /// Where a new shell starts: the directory the focused terminal is in, or the home directory.
+    fn new_shell_directory(&self) -> Option<PathBuf> {
         // Home rather than no directory, because a shell given none starts where the daemon runs, and that was seen to be `/`.
-        let cwd = self
-            .workspace
+        self.workspace
             .focused_directory(Pane::facts)
             .map(Path::to_path_buf)
-            .or_else(|| self.here.home.clone());
-        self.open_terminal(Start::Create { cwd })
+            .or_else(|| self.here.home.clone())
+    }
+
+    /// Gives the focused terminal a session in place of the one it lost: the same one when it may go on, and otherwise a new one in the same directory.
+    fn reopen_focused(&mut self) -> Result<(), T::Error> {
+        let cwd = self.new_shell_directory();
+        let Some(Pane::Terminal { id, view, control }) = self.workspace.strip_mut().focused_mut()
+        else {
+            return Ok(());
+        };
+        let start = match (control.lost(), view.session()) {
+            (Some(lost), Some(session)) if lost.may_go_on => Start::Attach(session),
+            _ => Start::Create { cwd },
+        };
+        **view = self.terminals.open(*id, start)?;
+        *control = TerminalControl::default();
+        Ok(())
     }
 
     fn open_terminal(&mut self, start: Start) -> Result<(), T::Error> {
@@ -460,6 +499,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Hands the content of a closed column back to the adapter that opened it.
     fn release(&mut self, closed: Pane<T::Terminal, P::Page>) {
         match closed {
+            // A lost session is left alone: it is gone already, or another window may have taken it over.
+            Pane::Terminal { control, .. } if control.lost().is_some() => {}
             Pane::Terminal { view, .. } => self.terminals.destroy(&view),
             Pane::Page { view, .. } => self.pages.close(*view),
             Pane::Dashboard => {}
@@ -488,7 +529,7 @@ mod tests {
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
     use crate::port::pages::{ClickablesRequest, Scroll};
-    use crate::port::terminals::PasteTooLong;
+    use crate::port::terminals::{Lost, PasteTooLong};
 
     /// What the fake terminals were asked to do, shared with the test that drives the app.
     #[derive(Default)]
@@ -718,57 +759,113 @@ mod tests {
         assert_eq!(press(&mut app, CMD, "w"), Flow::Quit);
     }
 
+    fn end_session(app: &mut App, pane: PaneId, end: SessionEnd) -> Flow {
+        app.handle(AppEvent::SessionEnded { pane, end })
+    }
+
+    fn lost(may_go_on: bool) -> SessionEnd {
+        SessionEnd::Lost(Lost {
+            reason: "why".to_owned(),
+            may_go_on,
+        })
+    }
+
     #[test]
-    fn a_closed_session_destroys_its_terminal_and_closes_its_column() {
+    fn a_shell_that_exits_destroys_its_terminal_and_closes_its_column() {
         let (mut app, log) = app_with(&[7, 9]);
         log.borrow().sessions[0].set(Some(7));
         let (pane, _) = log.borrow().opened[0];
-        let flow = app.handle(AppEvent::SessionClosed {
-            pane,
-            reason: "the shell exited".to_owned(),
-        });
+        let flow = end_session(&mut app, pane, SessionEnd::Exited);
         assert_eq!(flow, Flow::Continue);
         assert_eq!(log.borrow().destroyed, vec![Some(7)]);
         assert_eq!(app.strip().len(), 2);
     }
 
     #[test]
-    fn the_last_terminal_closing_its_session_leaves_the_dashboard_and_the_app_running() {
+    fn the_last_shell_exiting_leaves_the_dashboard_and_the_app_running() {
         let (mut app, log) = app_with(&[]);
         let (pane, _) = log.borrow().opened[0];
-        let flow = app.handle(AppEvent::SessionClosed {
-            pane,
-            reason: "the shell exited".to_owned(),
-        });
+        let flow = end_session(&mut app, pane, SessionEnd::Exited);
         assert_eq!(flow, Flow::Continue);
         assert_eq!(app.strip().len(), 1);
         assert!(matches!(app.strip().focused(), Some(Pane::Dashboard)));
     }
 
     #[test]
-    fn a_terminal_whose_session_never_answered_is_still_handed_over_to_be_destroyed() {
-        let (mut app, log) = app_with(&[]);
-        let (pane, _) = log.borrow().opened[0];
-        app.handle(AppEvent::SessionClosed {
-            pane,
-            reason: "refused".to_owned(),
-        });
-        assert_eq!(log.borrow().destroyed, vec![None]);
-        assert_eq!(app.strip().len(), 1);
+    fn the_end_of_a_session_whose_column_is_already_gone_changes_nothing() {
+        for end in [SessionEnd::Exited, lost(true)] {
+            let (mut app, log) = app_with(&[]);
+            let (pane, _) = log.borrow().opened[0];
+            press(&mut app, CMD, "w");
+            assert_eq!(end_session(&mut app, pane, end), Flow::Continue);
+            assert_eq!(log.borrow().destroyed.len(), 1);
+            assert_eq!(app.strip().len(), 1);
+        }
     }
 
     #[test]
-    fn a_closed_session_of_a_column_already_gone_changes_nothing() {
+    fn a_lost_session_keeps_its_column_and_closing_that_leaves_the_session_alone() {
+        let (mut app, log) = app_with(&[7]);
+        log.borrow().sessions[0].set(Some(7));
+        let (pane, _) = log.borrow().opened[0];
+        end_session(&mut app, pane, lost(true));
+        assert_eq!(app.strip().len(), 2);
+        press(&mut app, CMD, "w");
+        assert_eq!(app.strip().len(), 1);
+        assert!(log.borrow().destroyed.is_empty());
+    }
+
+    fn press_enter(app: &mut App) {
+        let enter = KeyInput {
+            key: Key::Enter,
+            text: Some("\r".to_owned()),
+            modifiers: Modifiers::default(),
+        };
+        let pressed = app.key(Some(chord(Modifiers::default(), "enter")), &stroke(enter));
+        assert!(pressed.is_ok());
+    }
+
+    #[test]
+    fn enter_on_a_terminal_cut_off_from_its_session_attaches_to_it_again_in_place() {
+        let (mut app, log) = app_with(&[7, 9]);
+        log.borrow().sessions[1].set(Some(9));
+        let (pane, _) = log.borrow().opened[1];
+        end_session(&mut app, pane, lost(true));
+        press_enter(&mut app);
+        assert_eq!(log.borrow().opened[2], (pane, Start::Attach(9)));
+        assert_eq!(app.strip().len(), 3);
+        press(&mut app, Modifiers::default(), "a");
+        assert_eq!(log.borrow().keys, vec![typed("a")]);
+    }
+
+    #[test]
+    fn enter_on_a_terminal_whose_session_is_gone_starts_a_new_shell_where_the_old_one_was() {
+        let (mut app, log) = app_with(&[]);
+        report_cwd(&mut app, &log, "file:///srv/work");
+        let (pane, _) = log.borrow().opened[0];
+        end_session(&mut app, pane, lost(false));
+        press_enter(&mut app);
+        assert_eq!(log.borrow().opened[1], (pane, create_in("/srv/work")));
+        assert_eq!(app.strip().len(), 2);
+    }
+
+    #[test]
+    fn a_terminal_that_cannot_be_reopened_stays_lost() {
         let (mut app, log) = app_with(&[]);
         let (pane, _) = log.borrow().opened[0];
-        press(&mut app, CMD, "w");
-        let flow = app.handle(AppEvent::SessionClosed {
-            pane,
-            reason: "the shell exited".to_owned(),
-        });
-        assert_eq!(flow, Flow::Continue);
-        assert_eq!(log.borrow().destroyed.len(), 1);
-        assert_eq!(app.strip().len(), 1);
+        end_session(&mut app, pane, lost(false));
+        log.borrow_mut().refuse_next_open = true;
+        let enter = KeyInput {
+            key: Key::Enter,
+            text: None,
+            modifiers: Modifiers::default(),
+        };
+        assert_eq!(
+            app.key(None, &stroke(enter)).err(),
+            Some(KeyFailed::Terminal(Refused))
+        );
+        press_enter(&mut app);
+        assert_eq!(log.borrow().opened.len(), 2);
     }
 
     #[test]

@@ -32,7 +32,7 @@ pub struct Session {
 impl Session {
     /// Creates or attaches a session on the local daemon as `start` says, spawning the daemon when none is listening.
     ///
-    /// `events` is woken whenever the screen changes or the connection closes, with each event naming `pane`.
+    /// `events` is woken whenever the screen changes, and is told how the session ended with an event naming `pane`.
     pub(crate) fn spawn(
         runtime: &tokio::runtime::Handle,
         events: Arc<dyn EventSink>,
@@ -47,7 +47,7 @@ impl Session {
         let id = Arc::new(OnceLock::new());
         let task_id = Arc::clone(&id);
         runtime.spawn(async move {
-            let reason = match link::run(
+            let end = link::run(
                 task_mirror,
                 &task_id,
                 input_rx,
@@ -60,12 +60,10 @@ impl Session {
                     pixel_h: 0,
                 },
             )
-            .await
-            {
-                Ok(()) => "daemon closed the connection".to_owned(),
-                Err(err) => format!("{err:#}"),
-            };
-            let _ = events.send(AppEvent::SessionClosed { pane, reason });
+            .await;
+            if let Some(end) = end {
+                let _ = events.send(AppEvent::SessionEnded { pane, end });
+            }
         });
         Self {
             mirror,
