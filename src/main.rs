@@ -14,6 +14,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use omotty_core::app::strip_app::{Flow, KeyFailed, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
+use omotty_core::port::desktop::Desktop;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::pages::Url;
 use omotty_felis::daemon::Daemon;
@@ -137,7 +138,9 @@ impl App {
             spawner,
             browser,
             SystemClipboard::default(),
-            Box::new(SystemBrowser),
+            Desktop {
+                browser: Box::new(SystemBrowser),
+            },
             default_home(),
             locality::current(),
             &parked,
