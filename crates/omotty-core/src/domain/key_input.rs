@@ -89,6 +89,11 @@ impl Key {
             .find(|(key, _)| key == self)
             .map(|&(_, name)| name)
     }
+
+    /// Whether the key is one held down to change what others do.
+    pub fn is_modifier(&self) -> bool {
+        matches!(self, Self::Shift | Self::Control | Self::Alt | Self::Meta)
+    }
 }
 
 /// The name written as `text` in upper or lower case, if a key has it.
@@ -114,11 +119,10 @@ pub struct KeyInput {
 ///
 /// The press of a modifier key alone says nothing yet, a key that neither has a name nor types anything has nothing to say, and what is pressed with the platform modifier is meant for omotty.
 pub fn reaches_program(input: &KeyInput) -> bool {
-    if input.modifiers.platform {
+    if input.modifiers.platform || input.key.is_modifier() {
         return false;
     }
     match input.key {
-        Key::Shift | Key::Control | Key::Alt | Key::Meta => false,
         Key::Other => input.text.is_some(),
         _ => true,
     }
