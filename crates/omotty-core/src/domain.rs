@@ -20,4 +20,5 @@ pub mod row_selection;
 pub mod screen_text;
 pub mod strip;
 pub mod strip_keys;
+pub mod terminal_keys;
 pub mod working_dir;

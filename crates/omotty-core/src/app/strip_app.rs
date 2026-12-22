@@ -13,6 +13,7 @@ use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::program_status::StatusEvent;
 use crate::domain::strip::Strip;
 use crate::domain::strip_keys::{Chord, StripAction, strip_bindings};
+use crate::domain::terminal_keys::{TerminalAction, terminal_bindings};
 use crate::domain::working_dir::Locality;
 use crate::port::clipboard::Clipboard;
 use crate::port::event::AppEvent;
@@ -109,6 +110,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     clipboard: C,
     here: Locality,
     strip_keys: Bindings<StripAction>,
+    terminal_keys: Bindings<TerminalAction>,
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
@@ -137,6 +139,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             clipboard,
             here,
             strip_keys: strip_bindings(),
+            terminal_keys: terminal_bindings(),
         };
         if parked.is_empty() {
             app.open_new_terminal()?;
@@ -334,8 +337,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let mut typed_into = None;
         let picked = match self.workspace.strip_mut().focused_mut() {
             Some(Pane::Terminal { view, control, .. }) => {
+                let action = chord.and_then(|chord| self.terminal_keys.action(chord));
                 let pressed = control
-                    .key(view.as_mut(), chord, stroke, &mut self.clipboard)
+                    .key(view.as_mut(), action, stroke, &mut self.clipboard)
                     .map_err(KeyFailed::Clipboard)?;
                 typed_into = match pressed {
                     // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.

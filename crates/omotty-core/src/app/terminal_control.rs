@@ -1,9 +1,9 @@
 //! The keys omotty itself answers to on a terminal, ahead of the PTY.
 
 use crate::domain::copy_mode::CopyMode;
-use crate::domain::copy_mode_keys::{CopyCommand, ENTER, copy_command};
+use crate::domain::copy_mode_keys::{CopyCommand, copy_command};
 use crate::domain::key_stroke::KeyStroke;
-use crate::domain::strip_keys::Chord;
+use crate::domain::terminal_keys::TerminalAction;
 use crate::port::clipboard::Clipboard;
 use crate::port::terminals::Terminal;
 
@@ -25,9 +25,8 @@ pub struct TerminalControl {
 }
 
 impl TerminalControl {
-    /// Starts copy mode on Alt+Q, runs the copy-mode command a key stands for while it is on, and hands every other key to `terminal`.
+    /// Does what a key press asks for: `action` when its chord is bound to one, the copy-mode command it stands for while copy mode is on, and otherwise whatever `terminal` makes of it.
     ///
-    /// `chord` is the press read without the modifiers' effect on the key, and `stroke` the press as the keyboard layout produced it.
     /// While copy mode is on, no key reaches `terminal`.
     ///
     /// # Errors
@@ -35,17 +34,21 @@ impl TerminalControl {
     pub fn key<C: Clipboard>(
         &mut self,
         terminal: &mut impl Terminal,
-        chord: Option<Chord<'_>>,
+        action: Option<TerminalAction>,
         stroke: &KeyStroke,
         clipboard: &mut C,
     ) -> Result<Pressed, C::Error> {
         let Some(copy_mode) = &mut self.copy_mode else {
-            if chord == Some(ENTER) {
-                self.copy_mode = Some(CopyMode::new(terminal.snapshot()));
-                return Ok(Pressed::EnteredCopyMode);
-            }
-            terminal.key(stroke);
-            return Ok(Pressed::Terminal);
+            return Ok(match action {
+                Some(TerminalAction::CopyMode) => {
+                    self.copy_mode = Some(CopyMode::new(terminal.snapshot()));
+                    Pressed::EnteredCopyMode
+                }
+                None => {
+                    terminal.key(stroke);
+                    Pressed::Terminal
+                }
+            });
         };
         match copy_command(&stroke.input) {
             Some(CopyCommand::Go(motion)) => copy_mode.go(motion),
@@ -138,7 +141,7 @@ mod tests {
     impl Rig {
         fn press(
             &mut self,
-            chord: Option<Chord<'_>>,
+            action: Option<TerminalAction>,
             input: &KeyInput,
         ) -> Result<Pressed, Unreachable> {
             let mut clipboard = FakeClipboard(Rc::clone(&self.clipboard));
@@ -150,7 +153,7 @@ mod tests {
                 repeat: false,
             };
             self.control
-                .key(&mut self.terminal, chord, &stroke, &mut clipboard)
+                .key(&mut self.terminal, action, &stroke, &mut clipboard)
         }
 
         /// Presses the keys typing each character of `keys` in turn, Shift held for a capital or a symbol.
@@ -162,26 +165,13 @@ mod tests {
                     ..Modifiers::default()
                 };
                 let text = key.to_string();
-                let chord_key = key.to_ascii_lowercase().to_string();
-                let pressed = self.press(
-                    Some(Chord {
-                        modifiers,
-                        key: &chord_key,
-                    }),
-                    &typed(&text, modifiers),
-                );
+                let pressed = self.press(None, &typed(&text, modifiers));
                 assert_eq!(pressed, Ok(Pressed::CopyMode), "{key}");
             }
         }
 
         fn enter(&mut self) {
-            let pressed = self.press(
-                Some(Chord {
-                    modifiers: ALT,
-                    key: "q",
-                }),
-                &typed("q", ALT),
-            );
+            let pressed = self.press(Some(TerminalAction::CopyMode), &typed("q", ALT));
             assert_eq!(pressed, Ok(Pressed::EnteredCopyMode));
         }
 
@@ -218,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_goes_to_the_terminal_until_alt_q_starts_copy_mode_on_its_screen() {
+    fn a_key_goes_to_the_terminal_until_copy_mode_starts_on_its_screen() {
         let mut rig = rig(two_rows());
         let a = typed("a", Modifiers::default());
         assert_eq!(rig.press(None, &a), Ok(Pressed::Terminal));
@@ -228,7 +218,7 @@ mod tests {
     }
 
     #[test]
-    fn alt_q_reached_without_its_chord_goes_to_the_terminal() {
+    fn a_key_whose_chord_asks_for_nothing_goes_to_the_terminal() {
         let mut rig = rig(two_rows());
         let pressed = rig.press(None, &typed("q", ALT));
         assert_eq!(pressed, Ok(Pressed::Terminal));
@@ -265,14 +255,13 @@ mod tests {
         for modifiers in [Modifiers::default(), control] {
             let mut rig = rig(two_rows());
             rig.enter();
-            let chord = |key| Some(Chord { modifiers, key });
             assert_eq!(
-                rig.press(chord("u"), &typed("u", modifiers)),
+                rig.press(None, &typed("u", modifiers)),
                 Ok(Pressed::CopyMode)
             );
             assert_eq!(rig.cursor(), cursor_at(0, 1));
             assert_eq!(
-                rig.press(chord("d"), &typed("d", modifiers)),
+                rig.press(None, &typed("d", modifiers)),
                 Ok(Pressed::CopyMode)
             );
             assert_eq!(rig.cursor(), cursor_at(1, 1));
