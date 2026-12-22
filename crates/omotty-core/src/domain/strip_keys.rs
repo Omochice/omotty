@@ -49,6 +49,32 @@ pub enum StripAction {
     OpenPage,
     /// Asks for the text of every terminal in another size.
     FontSize(FontSizeChange),
+    /// Asks for the focus on the column of this number.
+    FocusNumber(ColumnNumber),
+    /// Asks for the focus on the dashboard.
+    FocusDashboard,
+}
+
+/// The place of a column counted from the left, with the dashboard left out.
+// An enum rather than a number, so that the compiler can tell that every one of them has a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnNumber {
+    One,
+    Two,
+    Three,
+    Four,
+    Five,
+    Six,
+    Seven,
+    Eight,
+    Nine,
+}
+
+impl ColumnNumber {
+    /// How many columns are left of this one, the dashboard not counted.
+    pub fn index(self) -> usize {
+        self as usize
+    }
 }
 
 name_actions!(StripAction {
@@ -63,6 +89,16 @@ name_actions!(StripAction {
     FontSize(FontSizeChange::Larger) => "font-larger",
     FontSize(FontSizeChange::Smaller) => "font-smaller",
     FontSize(FontSizeChange::Reset) => "font-reset",
+    FocusNumber(ColumnNumber::One) => "focus-1",
+    FocusNumber(ColumnNumber::Two) => "focus-2",
+    FocusNumber(ColumnNumber::Three) => "focus-3",
+    FocusNumber(ColumnNumber::Four) => "focus-4",
+    FocusNumber(ColumnNumber::Five) => "focus-5",
+    FocusNumber(ColumnNumber::Six) => "focus-6",
+    FocusNumber(ColumnNumber::Seven) => "focus-7",
+    FocusNumber(ColumnNumber::Eight) => "focus-8",
+    FocusNumber(ColumnNumber::Nine) => "focus-9",
+    FocusDashboard => "focus-dashboard",
 });
 
 /// The chords bound to strip actions unless the user says otherwise.
@@ -84,6 +120,17 @@ pub fn strip_bindings() -> Bindings<StripAction> {
         bound(CMD, "+", LARGER),
         bound(CMD, "-", StripAction::FontSize(FontSizeChange::Smaller)),
         bound(CMD, "0", StripAction::FontSize(FontSizeChange::Reset)),
+        bound(ALT, "1", StripAction::FocusNumber(ColumnNumber::One)),
+        bound(ALT, "2", StripAction::FocusNumber(ColumnNumber::Two)),
+        bound(ALT, "3", StripAction::FocusNumber(ColumnNumber::Three)),
+        bound(ALT, "4", StripAction::FocusNumber(ColumnNumber::Four)),
+        bound(ALT, "5", StripAction::FocusNumber(ColumnNumber::Five)),
+        bound(ALT, "6", StripAction::FocusNumber(ColumnNumber::Six)),
+        bound(ALT, "7", StripAction::FocusNumber(ColumnNumber::Seven)),
+        bound(ALT, "8", StripAction::FocusNumber(ColumnNumber::Eight)),
+        bound(ALT, "9", StripAction::FocusNumber(ColumnNumber::Nine)),
+        // The digit left over, as the dashboard is the one column without a number.
+        bound(ALT, "0", StripAction::FocusDashboard),
     ])
 }
 
@@ -182,6 +229,20 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    #[test]
+    fn alt_with_a_digit_jumps_to_the_column_of_that_number_and_with_zero_to_the_dashboard() {
+        for (key, left_of_it) in [("1", 0), ("5", 4), ("9", 8)] {
+            let Some(StripAction::FocusNumber(number)) = asked(keystroke(key, ALT)) else {
+                panic!("{key} jumps to no column");
+            };
+            assert_eq!(number.index(), left_of_it);
+        }
+        assert_eq!(
+            asked(keystroke("0", ALT)),
+            Some(StripAction::FocusDashboard)
+        );
     }
 
     #[test]

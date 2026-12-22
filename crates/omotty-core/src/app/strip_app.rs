@@ -20,7 +20,7 @@ use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::program_status::{Record, StatusEvent};
 use crate::domain::settings::Settings;
 use crate::domain::strip::Strip;
-use crate::domain::strip_keys::{Chord, StripAction};
+use crate::domain::strip_keys::{Chord, ColumnNumber, StripAction};
 use crate::domain::working_dir::Locality;
 use crate::port::clipboard::Clipboard;
 use crate::port::column_request::{Answer, ColumnRequest, Wanted};
@@ -756,8 +756,26 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 .map_err(KeyFailed::Page)?,
             StripAction::Close => return Ok(self.close_focused()),
             StripAction::FontSize(change) => self.change_font_size(change),
+            StripAction::FocusNumber(number) => self.focus_number(number),
+            StripAction::FocusDashboard => {
+                self.workspace.focus_where(|pane| pane.id().is_none());
+            }
         }
         Ok(Flow::Continue)
+    }
+
+    /// Focuses the column numbered `number`, staying put when there are fewer.
+    fn focus_number(&mut self, number: ColumnNumber) {
+        let numbered = self
+            .workspace
+            .strip()
+            .items()
+            .enumerate()
+            .filter(|(_, pane)| pane.id().is_some())
+            .nth(number.index());
+        if let Some((index, _)) = numbered {
+            self.workspace.strip_mut().focus(index);
+        }
     }
 
     fn change_font_size(&mut self, change: FontSizeChange) {
@@ -1060,6 +1078,8 @@ mod tests {
         platform: false,
         function: false,
     };
+
+    const ALT_SHIFT: Modifiers = Modifiers { shift: true, ..ALT };
 
     const CMD: Modifiers = Modifiers {
         control: false,
@@ -1707,6 +1727,22 @@ mod tests {
             Some(KeyFailed::Page(NoPage))
         );
         assert_eq!(app.strip().len(), 2);
+        assert_eq!(app.strip().focused_index(), 1);
+    }
+
+    #[test]
+    fn alt_and_a_number_focus_the_column_counted_without_the_dashboard() {
+        let (mut app, _log) = app_with(&[1, 2, 3]);
+        press(&mut app, ALT, "2");
+        assert_eq!(app.strip().focused_index(), 2);
+        press(&mut app, ALT, "4");
+        assert_eq!(app.strip().focused_index(), 2);
+        press(&mut app, ALT, "0");
+        assert_eq!(app.strip().focused_index(), 0);
+        press(&mut app, ALT_SHIFT, "l");
+        press(&mut app, ALT, "1");
+        assert_eq!(app.strip().focused_index(), 0);
+        press(&mut app, ALT, "0");
         assert_eq!(app.strip().focused_index(), 1);
     }
 
