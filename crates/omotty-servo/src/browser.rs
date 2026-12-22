@@ -97,6 +97,7 @@ impl Browser {
     fn build(&self, pane: PaneId, builder: WebViewBuilder, context: Rc<PageContext>) -> WebPage {
         let shared = Shared::default();
         let delegate = Delegate {
+            pane,
             events: Arc::clone(&self.events),
             shared: shared.clone(),
         };
@@ -147,6 +148,19 @@ impl Pages for Browser {
         .url(url)
         .user_content_manager(Rc::clone(&engine.content));
         Ok(self.build(pane, builder, context))
+    }
+
+    fn open_requested(&mut self, pane: PaneId, opener: &WebPage) -> Option<WebPage> {
+        let engine = self.engine.as_ref()?;
+        let request = opener.take_requested()?;
+        let context = new_context(self.size)
+            .inspect_err(|err| eprintln!("omotty: open a page another asked for: {err:#}"))
+            .ok()?;
+        // Built from the request rather than from the address, which Servo does not tell, and so that the new page knows its opener.
+        let builder = request
+            .builder(Rc::clone(&context) as Rc<dyn RenderingContext>)
+            .user_content_manager(Rc::clone(&engine.content));
+        Some(self.build(pane, builder, context))
     }
 
     /// Ends `page`, whose webview goes with it.

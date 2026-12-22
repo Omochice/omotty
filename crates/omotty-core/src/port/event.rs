@@ -32,4 +32,9 @@ pub enum AppEvent {
         /// The clickable elements, in device pixels from the page's top-left corner.
         targets: Vec<Rect>,
     },
+    /// The page in column `opener` asks for a page beside it, as a link that names a new window does.
+    PageRequested {
+        /// The column of the page that asks.
+        opener: PaneId,
+    },
 }

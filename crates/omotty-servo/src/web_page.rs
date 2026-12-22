@@ -15,10 +15,10 @@ use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::pages::{ClickablesRequest, Page, Scroll, Url};
 use servo::{
-    ConsoleLogLevel, DeviceVector2D, EmbedderControl, EmbedderControlId, InputEvent, JSValue,
-    LoadStatus, MouseButtonAction, MouseButtonEvent, RenderingContext as _, WebResourceLoad,
-    WebResourceResponse, WebView, WebViewDelegate, WebViewVector, WheelDelta, WheelEvent,
-    WheelMode,
+    ConsoleLogLevel, CreateNewWebViewRequest, DeviceVector2D, EmbedderControl, EmbedderControlId,
+    InputEvent, JSValue, LoadStatus, MouseButtonAction, MouseButtonEvent, RenderingContext as _,
+    WebResourceLoad, WebResourceResponse, WebView, WebViewDelegate, WebViewVector, WheelDelta,
+    WheelEvent, WheelMode,
 };
 
 use crate::context::PageContext;
@@ -72,6 +72,8 @@ pub(crate) struct Shared {
     pub editing: Rc<Cell<Option<EmbedderControlId>>>,
     /// Whether an element the page made editable holds the focus, as last asked of the page.
     pub editable_focused: Rc<Cell<bool>>,
+    /// The page this one asks for, until the app opens it; dropping it tells the page that none opened.
+    pub requested: Rc<Cell<Option<CreateNewWebViewRequest>>>,
 }
 
 impl WebPage {
@@ -92,6 +94,11 @@ impl WebPage {
             texture: None,
             size,
         }
+    }
+
+    /// Hands over the page this one asks for, if it still does.
+    pub(crate) fn take_requested(&self) -> Option<CreateNewWebViewRequest> {
+        self.shared.requested.take()
     }
 
     /// Renders the page into its surface when Servo has a new frame.
@@ -363,6 +370,7 @@ fn point(position: PhysicalPosition<f64>) -> servo::WebViewPoint {
 
 /// What Servo reports about one page, kept where the page reads it.
 pub(crate) struct Delegate {
+    pub pane: PaneId,
     pub events: Arc<dyn EventSink>,
     pub shared: Shared,
 }
@@ -404,6 +412,21 @@ impl WebViewDelegate for Delegate {
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
         *self.shared.title.borrow_mut() = title;
         let _ = self.events.send(AppEvent::Redraw);
+    }
+
+    // Kept for the app to take rather than answered here, because whether and where a column opens is for the app to decide.
+    // Servo waits for the answer before it does anything else, so there is never a second request to keep.
+    fn request_create_new(&self, _: WebView, request: CreateNewWebViewRequest) {
+        self.shared.requested.set(Some(request));
+        let opener = self.pane;
+        if self
+            .events
+            .send(AppEvent::PageRequested { opener })
+            .is_err()
+        {
+            // Nobody is left to answer, and Servo could not even shut down while it waits.
+            self.shared.requested.take();
+        }
     }
 
     fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
