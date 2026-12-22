@@ -438,6 +438,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
         let mut typed_into = None;
         let mut reopen = false;
+        let mut follow = None;
         let picked = match self.workspace.strip_mut().focused_mut() {
             Some(Pane::Terminal { view, control, .. }) => {
                 let action = chord.and_then(|chord| self.terminal_keys.action(chord));
@@ -446,12 +447,17 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                     // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.
                     Pressed::Terminal => view.session().filter(|_| reaches_program(&stroke.input)),
                     // Starting copy mode or scrolling gives the program nothing, yet setting out to read the terminal says as much as typing into it.
-                    Pressed::EnteredCopyMode | Pressed::Pasted | Pressed::Scrolled => {
-                        view.session()
-                    }
+                    Pressed::EnteredCopyMode
+                    | Pressed::Pasted
+                    | Pressed::Scrolled
+                    | Pressed::Links => view.session(),
                     Pressed::CopyMode | Pressed::Nowhere => None,
                     Pressed::Reopen => {
                         reopen = true;
+                        None
+                    }
+                    Pressed::Follow(url) => {
+                        follow = Some(url);
                         None
                     }
                 };
@@ -470,6 +476,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
         if reopen {
             self.reopen_focused().map_err(KeyFailed::Terminal)?;
+        }
+        if let Some(url) = follow {
+            self.open_page(url).map_err(KeyFailed::Page)?;
         }
         if let Some(picked) = picked {
             self.workspace
@@ -606,6 +615,7 @@ mod tests {
     use crate::domain::geometry::Point;
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{Code, KeyCode};
+    use crate::domain::links::Link;
     use crate::domain::program_status::{Record, State};
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{hard, screen};
@@ -658,6 +668,10 @@ mod tests {
 
         fn snapshot(&mut self) -> ScreenText {
             self.log.borrow().screen.clone()
+        }
+
+        fn marked_links(&self) -> Vec<Link> {
+            Vec::new()
         }
 
         fn read_history(&self) {}
@@ -1718,6 +1732,22 @@ mod tests {
             press(&mut app, Modifiers::default(), key);
         }
         assert_eq!(clipboard.borrow().copied, vec!["old".to_owned()]);
+    }
+
+    #[test]
+    fn a_link_picked_in_a_terminal_opens_a_page_beside_it() {
+        let (mut app, log, pages) = app_with_pages(&[]);
+        log.borrow_mut().screen = screen(20, &[hard("https://a.example/")]);
+        press(&mut app, ALT, "o");
+        press(&mut app, Modifiers::default(), "a");
+        let opened: Vec<String> = pages
+            .borrow()
+            .opened
+            .iter()
+            .map(|(_, url)| url.to_string())
+            .collect();
+        assert_eq!(opened, ["https://a.example/"]);
+        assert_eq!(app.strip().focused_index(), 2);
     }
 
     #[test]

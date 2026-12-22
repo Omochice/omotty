@@ -12,6 +12,8 @@ pub mod geometry;
 pub mod hints;
 pub mod key_input;
 pub mod key_stroke;
+pub mod links;
+pub mod logical_line;
 pub mod page_keys;
 pub mod pane_id;
 pub mod parked_sessions;

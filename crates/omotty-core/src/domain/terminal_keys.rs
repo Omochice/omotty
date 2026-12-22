@@ -15,6 +15,8 @@ pub enum TerminalAction {
     Scroll(Scroll),
     /// Shows another prompt of the shell, with what the command after it wrote.
     JumpToPrompt(PromptJump),
+    /// Labels the links on screen, for one to be opened by typing its label.
+    Links,
 }
 
 /// The chords bound to terminal actions unless the user says otherwise.
@@ -24,6 +26,7 @@ pub fn terminal_bindings() -> Bindings<TerminalAction> {
         // Far from Ctrl+C on purpose: a chord a slip away from it would interrupt the program whose output was about to be copied.
         bound(ALT, "q", TerminalAction::CopyMode),
         bound(CMD, "v", TerminalAction::Paste),
+        bound(ALT, "o", TerminalAction::Links),
         bound(ALT, "k", TerminalAction::Scroll(Scroll::StepUp)),
         bound(ALT, "j", TerminalAction::Scroll(Scroll::StepDown)),
         bound(ALT, "u", TerminalAction::Scroll(Scroll::HalfPageUp)),
@@ -52,10 +55,11 @@ mod tests {
     use crate::domain::strip_keys::Modifiers;
 
     #[test]
-    fn alt_q_starts_copy_mode_and_cmd_v_pastes() {
+    fn alt_q_starts_copy_mode_cmd_v_pastes_and_alt_o_labels_links() {
         let asked = |modifiers, key| terminal_bindings().action(Chord { modifiers, key });
         assert_eq!(asked(ALT, "q"), Some(TerminalAction::CopyMode));
         assert_eq!(asked(CMD, "v"), Some(TerminalAction::Paste));
+        assert_eq!(asked(ALT, "o"), Some(TerminalAction::Links));
     }
 
     #[test]

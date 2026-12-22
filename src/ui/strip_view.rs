@@ -80,7 +80,7 @@ impl StripView {
                         inner,
                         pixels_per_point,
                         is_focused,
-                        control.copy_mode(),
+                        control.reading(),
                     );
                     if let Some(notice) = control.notice() {
                         notice::paint(&notice, &painter, inner);

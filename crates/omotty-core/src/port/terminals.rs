@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::domain::key_stroke::KeyStroke;
+use crate::domain::links::Link;
 use crate::domain::pane_id::PaneId;
 use crate::domain::screen_text::ScreenText;
 use crate::domain::scroll::{PromptJump, Scroll};
@@ -72,10 +73,13 @@ pub trait Terminal {
     /// Scrolls to another prompt of the shell, or stays when there is none that way or the shell does not tell where its prompts are.
     fn jump_to_prompt(&self, jump: PromptJump);
 
-    /// The text on the screen as it is now, for a copy mode to move over.
+    /// The text on the screen as it is now, for a copy mode to move over or links to be picked from.
     ///
-    /// The terminal keeps the picture of that very screen to show under the copy mode, so that what is picked out of the text is what the user sees.
+    /// The terminal keeps the picture of that very screen to show meanwhile, so that what is picked out of the text is what the user sees.
     fn snapshot(&mut self) -> ScreenText;
+
+    /// The links the program marked as such in the snapshot taken last, from the top.
+    fn marked_links(&self) -> Vec<Link>;
 
     /// Starts reading everything the terminal showed, which arrives as [`AppEvent::HistoryRead`](crate::port::event::AppEvent::HistoryRead), or never when it cannot be read.
     // Told of rather than waited for, because thousands of rows take longer to come than a frame may take.
