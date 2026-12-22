@@ -23,7 +23,7 @@ use crate::port::column_request::{Answer, ColumnRequest, Wanted};
 use crate::port::desktop::Desktop;
 use crate::port::event::AppEvent;
 use crate::port::pages::{Page, Pages, Url};
-use crate::port::terminals::{SessionEnd, Start, Terminal, Terminals};
+use crate::port::terminals::{Lost, SessionEnd, Start, Terminal, Terminals};
 
 /// How many of the columns programs asked for may be open at a time.
 // Counted over all of them rather than per terminal, because a program can ask for terminals and have each of those ask in turn.
@@ -75,6 +75,8 @@ pub enum Pane<V, W> {
         view: Box<V>,
         /// The keys omotty answers to on the terminal, and the copy mode they start.
         control: TerminalControl,
+        /// Whether it runs a command a program asked for rather than a shell.
+        command: bool,
     },
     /// A web page.
     Page {
@@ -263,7 +265,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             AppEvent::SessionEnded { pane, end } => self.session_ended(pane, end),
             AppEvent::HistoryRead { pane } => {
                 for item in self.workspace.strip_mut().items_mut() {
-                    if let Pane::Terminal { id, view, control } = item
+                    if let Pane::Terminal {
+                        id, view, control, ..
+                    } = item
                         && *id == pane
                     {
                         control.history_read(view.as_mut());
@@ -449,6 +453,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 asked_by: Some(self.asker_notice(asker)),
             }),
             Wanted::Terminal(start) => {
+                let command = matches!(start, Start::Run { .. });
                 self.terminals
                     .open(id, start)
                     .ok()
@@ -456,6 +461,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                         id,
                         view: Box::new(view),
                         control: TerminalControl::default(),
+                        command,
                     })
             }
         };
@@ -498,7 +504,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         })
     }
 
-    /// Closes the column of the terminal named `pane` when its shell exited, and keeps the column with its last screen when the session was lost.
+    /// Closes the column of the terminal named `pane` when its shell exited, and keeps the column with its last screen when the session was lost or ran a command.
     ///
     /// A pane no longer in the strip, such as one already closed by the user, is ignored.
     fn session_ended(&mut self, pane: PaneId, end: SessionEnd) -> Flow {
@@ -521,6 +527,21 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         else {
             return Flow::Continue;
         };
+        // Kept, because what a command printed is what it was run for, and nobody typed `exit` to have it gone.
+        if let Some(Pane::Terminal {
+            view,
+            control,
+            command: true,
+            ..
+        }) = self.workspace.strip_mut().items_mut().nth(index)
+        {
+            self.terminals.destroy(view);
+            control.lose(Lost {
+                reason: "its command ended".to_owned(),
+                may_go_on: false,
+            });
+            return Flow::Continue;
+        }
         // Closed as the user would close it, because the daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
         self.close_column(index)
     }
@@ -678,7 +699,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Gives the focused terminal a session in place of the one it lost: the same one when it may go on, and otherwise a new one in the same directory.
     fn reopen_focused(&mut self) -> Result<(), T::Error> {
         let cwd = self.new_shell_directory();
-        let Some(Pane::Terminal { id, view, control }) = self.workspace.strip_mut().focused_mut()
+        let Some(Pane::Terminal {
+            id,
+            view,
+            control,
+            command,
+        }) = self.workspace.strip_mut().focused_mut()
         else {
             return Ok(());
         };
@@ -688,6 +714,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         };
         **view = self.terminals.open(*id, start)?;
         *control = TerminalControl::default();
+        *command = false;
         Ok(())
     }
 
@@ -698,6 +725,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             id,
             view,
             control: TerminalControl::default(),
+            command: false,
         });
         Ok(())
     }
@@ -1959,16 +1987,48 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_terminal_a_program_asks_for_opens_right_of_its_own_without_the_focus() {
-        let (mut app, log, _pages) = app_with_two_terminals();
-        let run = Start::Run {
+    fn run_make() -> Start {
+        Start::Run {
             cwd: PathBuf::from("/srv"),
             command: Command {
                 program: "make".to_owned(),
                 args: vec![],
             },
-        };
+        }
+    }
+
+    #[test]
+    fn a_command_that_ends_keeps_its_column_and_leaves_no_session_behind() {
+        let (mut app, log, _pages) = app_with_two_terminals();
+        ask(&mut app, 5, Wanted::Terminal(run_make()));
+        log.borrow().sessions[2].set(Some(6));
+        let (pane, _) = log.borrow().opened[2].clone();
+        end_session(&mut app, pane, SessionEnd::Exited);
+        assert_eq!(app.strip().len(), 4);
+        assert_eq!(log.borrow().destroyed, vec![Some(6)]);
+        press(&mut app, ALT, "l");
+        press(&mut app, CMD, "w");
+        assert_eq!(app.strip().len(), 3);
+        assert_eq!(log.borrow().destroyed.len(), 1);
+    }
+
+    #[test]
+    fn a_shell_started_where_a_command_ended_closes_its_column_when_it_exits() {
+        let (mut app, log, _pages) = app_with_two_terminals();
+        ask(&mut app, 5, Wanted::Terminal(run_make()));
+        let (pane, _) = log.borrow().opened[2].clone();
+        end_session(&mut app, pane, SessionEnd::Exited);
+        press(&mut app, ALT, "l");
+        press_enter(&mut app);
+        assert_eq!(log.borrow().opened[3], (pane, create_in("/home/me")));
+        end_session(&mut app, pane, SessionEnd::Exited);
+        assert_eq!(app.strip().len(), 3);
+    }
+
+    #[test]
+    fn a_terminal_a_program_asks_for_opens_right_of_its_own_without_the_focus() {
+        let (mut app, log, _pages) = app_with_two_terminals();
+        let run = run_make();
         let answer = ask(&mut app, 4, Wanted::Terminal(run.clone()));
         assert_eq!(answer, Some(Answer::Opened));
         assert_eq!(last_start(&log), Some(run));
