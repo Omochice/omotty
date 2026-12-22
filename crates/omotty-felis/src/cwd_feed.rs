@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use felis_client_core::local_socket::resolve_local_socket;
-use felis_client_core::{Offer, connect_or_spawn_daemon};
+use felis_client_core::Offer;
 use felis_protocol::messages::{
     ConnToClientMsg, InfoOutcome, NotifyToClientMsg, ObserverKind, SessionField,
 };
@@ -13,26 +12,24 @@ use omotty_core::domain::working_dir::CwdChange;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 
+use crate::feed::{Dial, keep_following};
+
 /// Follows the OSC 7 cwd of every session on the local daemon, on `runtime`.
 ///
-/// `events` first receives the cwd every session already has as [`AppEvent::Cwd`], then each change.
+/// `events` first receives the cwd every session already has as [`AppEvent::Cwd`], then each change, and all of it again after a break of the feed.
 pub fn watch(runtime: &tokio::runtime::Handle, events: Arc<dyn EventSink>) {
     runtime.spawn(async move {
-        if let Err(err) = run(&*events).await {
-            eprintln!("omotty: the cwd feed ended: {err:#}");
-        }
+        // Not shown on screen, as the program status comes from the same daemon and the dashboard says when that is missing.
+        let broken = |err| eprintln!("omotty: the cwd feed broke: {err:#}");
+        keep_following(|dial| follow(dial, Arc::clone(&events)), broken).await;
     });
 }
 
-async fn run(events: &dyn EventSink) -> anyhow::Result<()> {
-    let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
-    let mut observer = connect_or_spawn_daemon(&socket, Offer::observer())
-        .await
-        .with_context(|| format!("connect to {}", socket.display()))?;
+/// Hands every cwd to `events` until the feed breaks, returning `Ok` only once `events` takes no more.
+async fn follow(dial: Dial, events: Arc<dyn EventSink>) -> anyhow::Result<()> {
+    let mut observer = dial.connect(Offer::observer()).await?;
     // SessionChanged names the field without its value, so a second connection reads the value.
-    let mut ops = connect_or_spawn_daemon(&socket, Offer::ops())
-        .await
-        .with_context(|| format!("connect to {}", socket.display()))?;
+    let mut ops = dial.connect(Offer::ops()).await?;
     observer
         .subscribe_observer(None, vec![ObserverKind::Meta])
         .await
@@ -54,7 +51,9 @@ async fn run(events: &dyn EventSink) -> anyhow::Result<()> {
     {
         let payload = match observer.driver.classify(&frame)? {
             Incoming::Payload(payload) => payload,
-            Incoming::Control(ConnToClientMsg::End { .. }) => return Ok(()),
+            Incoming::Control(ConnToClientMsg::End { .. }) => {
+                anyhow::bail!("the daemon ended the session changes")
+            }
             Incoming::Control(ConnToClientMsg::Error { detail, .. }) => {
                 anyhow::bail!("the daemon ended the session changes: {detail}")
             }
