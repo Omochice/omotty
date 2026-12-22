@@ -23,10 +23,13 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.workspace.drop_down().slot_where(shows).is_some()
     }
 
-    /// Brings up the terminal over the columns, which starts on a new shell the first time, or puts it away.
+    /// Puts away the terminal over the columns, or brings up the editor left open or else the user's shell, which is started the first time.
     pub(super) fn toggle_drop_down(&mut self) -> Result<(), T::Error> {
         let drop_down = self.workspace.drop_down_mut();
-        if drop_down.put_away() || drop_down.bring_up(Slot::Shell) {
+        if drop_down.put_away()
+            || drop_down.bring_up(Slot::Editor)
+            || drop_down.bring_up(Slot::Shell)
+        {
             return Ok(());
         }
         let cwd = self.new_shell_directory();

@@ -1,11 +1,14 @@
 //! The strip of one window as the app runs it: key presses, daemon events, and opening and closing columns.
 
 mod dropping_down;
+mod editing;
 mod pointing;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+use editing::{Edit, Written};
 
 use crate::app::call;
 use crate::app::closed_columns::{ClosedColumn, ClosedColumns, Place};
@@ -13,7 +16,7 @@ use crate::app::column_finder::{Candidate, ColumnFinder};
 use crate::app::dashboard::{Dashboard, Row, terminal_headline};
 use crate::app::drop_down::Slot;
 use crate::app::notice::Notice;
-use crate::app::page_control::PageControl;
+use crate::app::page_control::{PageAsks, PageControl};
 use crate::app::restore::{self, Beginning, Opening};
 use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
@@ -276,6 +279,10 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     trail: FocusTrail<Option<PaneId>>,
     finder: Option<ColumnFinder>,
     closed: ClosedColumns,
+    /// The text of a page while the editor over the columns has it.
+    edit: Option<Edit>,
+    /// The texts that pages were given and have not answered for.
+    written: Vec<Written>,
     store: Box<dyn StripStore>,
     /// What the store was asked to keep last.
     kept: Option<SavedStrip>,
@@ -329,6 +336,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             trail: FocusTrail::default(),
             finder: None,
             closed: ClosedColumns::default(),
+            edit: None,
+            written: Vec::new(),
             store,
             kept: None,
             keeping_fails: false,
@@ -528,7 +537,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Keeps up with what `event` reports.
-    pub fn handle(&mut self, event: AppEvent) -> Flow {
+    pub fn handle(&mut self, event: AppEvent) -> Flow
+    where
+        T::Error: fmt::Display,
+    {
         match event {
             AppEvent::Redraw => Flow::Continue,
             AppEvent::SessionEnded { pane, end } => self.session_ended(pane, end),
@@ -585,7 +597,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 }
                 Flow::Continue
             }
-            AppEvent::FieldRead { .. } | AppEvent::FieldGone { .. } => Flow::Continue,
+            AppEvent::FieldRead { pane, text } => {
+                self.field_read(pane, text);
+                Flow::Continue
+            }
+            AppEvent::FieldWritten { pane, taken } => {
+                self.field_written(pane, taken);
+                Flow::Continue
+            }
             AppEvent::PageRequested { opener } => {
                 self.open_requested_page(opener);
                 Flow::Continue
@@ -838,20 +857,26 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     ///
     /// A pane that is gone, such as one already closed by the user, is ignored.
     fn session_ended(&mut self, pane: PaneId, end: SessionEnd) -> Flow {
-        if let SessionEnd::Lost(lost) = end {
-            for item in self.workspace.panes_mut() {
-                if let Pane::Terminal { id, control, .. } = item
-                    && *id == pane
-                {
-                    control.lose(lost);
-                    break;
+        let failed = match end {
+            SessionEnd::Exited { failed } => failed,
+            SessionEnd::Lost(lost) => {
+                for item in self.workspace.panes_mut() {
+                    if let Pane::Terminal { id, control, .. } = item
+                        && *id == pane
+                    {
+                        control.lose(lost);
+                        break;
+                    }
                 }
+                return Flow::Continue;
             }
-            return Flow::Continue;
-        }
+        };
         let ended = |item: &PaneOf<T, P>| item.terminal_id() == Some(pane);
         if let Some(slot) = self.workspace.drop_down().slot_where(ended) {
             self.close_drop_down(slot);
+            if slot == Slot::Editor {
+                self.edited(failed);
+            }
             return Flow::Continue;
         }
         let Some(index) = self
@@ -925,6 +950,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let mut typed_into = None;
         let mut reopen = None;
         let mut follow = None;
+        let mut asks = PageAsks::Nothing;
         let picked = match self.workspace.focused_mut() {
             Some(Pane::Terminal {
                 view,
@@ -977,7 +1003,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 if reaches_program(&stroke.input) {
                     *asked_by = None;
                 }
-                control.key(
+                asks = control.key(
                     view.as_ref(),
                     self.desktop.browser.as_ref(),
                     &self.settings.keys.page,
@@ -998,6 +1024,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
         if let Some(url) = follow {
             self.open_page(url).map_err(KeyFailed::Page)?;
+        }
+        if asks == PageAsks::EditField {
+            self.edit_field();
         }
         if let Some(picked) = picked {
             self.workspace
@@ -1137,7 +1166,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 .open_page(self.settings.home.clone())
                 .map_err(KeyFailed::Page)?,
             StripAction::Close => match self.workspace.drop_down().shown_slot() {
-                Some(slot) => self.close_drop_down(slot),
+                Some(slot) => {
+                    self.close_drop_down(slot);
+                    if slot == Slot::Editor {
+                        self.drop_edit();
+                    }
+                }
                 None => return Ok(self.close_focused()),
             },
             StripAction::FontSize(change) => self.change_font_size(change),
@@ -1418,6 +1452,7 @@ mod tests {
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
     use crate::app::fake_default_browser::FakeDefaultBrowser;
+    use crate::app::fake_editor::{EditorLog, FakeEditor, draft};
     use crate::app::fake_notifier::FakeNotifier;
     use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState, rect, release};
     use crate::app::fake_strip_store::{FakeStripStore, StoreLog, left_behind};
@@ -1522,6 +1557,12 @@ mod tests {
     #[derive(Debug, PartialEq, Eq)]
     struct Refused;
 
+    impl fmt::Display for Refused {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("refused")
+        }
+    }
+
     impl Terminals for FakeTerminals {
         type Terminal = FakeTerminal;
         type Error = Refused;
@@ -1566,6 +1607,7 @@ mod tests {
         Desktop {
             browser: Box::new(FakeDefaultBrowser::default()),
             notifier: Box::new(FakeNotifier::default()),
+            editor: Box::new(FakeEditor::default()),
         }
     }
 
@@ -3805,5 +3847,242 @@ mod tests {
             app.strip().items().nth(2),
             Some(Pane::Page { .. })
         ));
+    }
+
+    /// An app with the focus on a page of whose field the editor over it has the text "old", with what the test looks at.
+    struct Editing {
+        app: App,
+        log: Shared<Log>,
+        pages: Shared<PageLog>,
+        clipboard: Shared<ClipboardLog>,
+        editor: Shared<EditorLog>,
+        page: PaneId,
+    }
+
+    fn beside_a_field() -> Editing {
+        let (mut app, log, pages, clipboard) = app_with_clipboard(&[4]);
+        let editor: Shared<EditorLog> = Rc::default();
+        app.desktop.editor = Box::new(FakeEditor(Rc::clone(&editor)));
+        open_page(&mut app);
+        let (page, _) = pages.borrow().opened[0].clone();
+        Editing {
+            app,
+            log,
+            pages,
+            clipboard,
+            editor,
+            page,
+        }
+    }
+
+    fn editing() -> Editing {
+        let mut editing = beside_a_field();
+        editing.read(Some("old"));
+        editing.log.borrow().sessions[1].set(Some(8));
+        editing
+    }
+
+    impl Editing {
+        /// Has the page answer what its field holds.
+        fn read(&mut self, text: Option<&str>) {
+            let text = text.map(str::to_owned);
+            let pane = self.page;
+            self.app.handle(AppEvent::FieldRead { pane, text });
+        }
+
+        /// Has the page answer whether the text it was given is in its field.
+        fn answer(&mut self, taken: bool) {
+            let pane = self.page;
+            self.app.handle(AppEvent::FieldWritten { pane, taken });
+        }
+
+        /// Ends the editor after it saved `text`.
+        fn end(&mut self, text: &str, failed: bool) {
+            self.editor.borrow_mut().saved = text.to_owned();
+            let (pane, _) = self.log.borrow().opened[1];
+            end_session(&mut self.app, pane, SessionEnd::Exited { failed });
+        }
+
+        fn told(&mut self) -> Option<String> {
+            let notice = self.app.notice_mut();
+            notice.keep_up(Instant::now());
+            notice.text().map(str::to_owned)
+        }
+
+        fn focused(&self) -> Option<PaneId> {
+            self.app.workspace.focused().and_then(Pane::id)
+        }
+    }
+
+    #[test]
+    fn the_text_of_a_field_is_edited_over_the_page_and_put_back() {
+        let mut editing = editing();
+        assert_eq!(editing.editor.borrow().begun, ["old"]);
+        let start = Start::Run {
+            cwd: PathBuf::from("/home/me"),
+            command: draft(1).command,
+        };
+        assert_eq!(last_start(&editing.log), Some(start));
+        assert_eq!(editing.app.drop_down().and_then(Pane::session), Some(8));
+        editing.end("new\n", false);
+        assert_eq!(
+            editing.pages.borrow().calls,
+            [Call::WriteField("new".to_owned())]
+        );
+        assert_eq!(editing.focused(), Some(editing.page));
+        editing.answer(true);
+        assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
+        assert_eq!(editing.told(), None);
+    }
+
+    #[test]
+    fn the_file_of_a_text_stays_until_the_page_has_taken_it() {
+        let mut editing = editing();
+        editing.end("new", false);
+        assert_eq!(editing.editor.borrow().discarded, []);
+    }
+
+    #[test]
+    fn a_text_left_as_it_was_is_not_put_in_the_field() {
+        let mut editing = editing();
+        editing.end("old\n", false);
+        assert_eq!(editing.pages.borrow().calls, []);
+        assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
+        assert_eq!(editing.told(), None);
+    }
+
+    #[test]
+    fn an_editor_that_failed_changes_no_field_and_what_it_saved_stays_in_the_file() {
+        let mut unchanged = editing();
+        unchanged.end("old", true);
+        let told = unchanged.told().unwrap();
+        assert_eq!(told, "the editor failed, so the page keeps its text");
+        assert_eq!(unchanged.editor.borrow().discarded, [draft(1)]);
+        let mut changed = editing();
+        changed.end("new", true);
+        assert_eq!(changed.pages.borrow().calls, []);
+        assert!(changed.told().unwrap().ends_with("is in /drafts/1"));
+        assert_eq!(changed.editor.borrow().discarded, []);
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_read_back_is_told_of_and_its_file_left() {
+        let mut editing = editing();
+        editing.editor.borrow_mut().refusal = Some("no /drafts/1".to_owned());
+        editing.end("new", false);
+        assert_eq!(editing.pages.borrow().calls, []);
+        assert_eq!(editing.told().as_deref(), Some("no /drafts/1"));
+        assert_eq!(editing.editor.borrow().discarded, []);
+    }
+
+    #[test]
+    fn a_text_whose_field_is_gone_goes_on_the_clipboard() {
+        let mut closed = editing();
+        let pane = closed.page;
+        closed.app.handle(AppEvent::PageClosed { pane });
+        closed.end("new", false);
+        let mut replaced = editing();
+        replaced.end("new", false);
+        replaced.answer(false);
+        for mut editing in [closed, replaced] {
+            assert_eq!(editing.clipboard.borrow().copied, ["new"]);
+            assert!(editing.told().unwrap().ends_with("on the clipboard"));
+            assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
+        }
+    }
+
+    #[test]
+    fn a_text_that_neither_the_page_nor_the_clipboard_takes_stays_in_its_file() {
+        let mut editing = editing();
+        editing.clipboard.borrow_mut().refuse_next = true;
+        editing.end("new", false);
+        editing.answer(false);
+        assert!(editing.told().unwrap().ends_with("is in /drafts/1"));
+        assert_eq!(editing.editor.borrow().discarded, []);
+    }
+
+    #[test]
+    fn without_a_field_or_an_editor_the_user_is_told_why_nothing_happens() {
+        let mut nowhere = beside_a_field();
+        nowhere.read(None);
+        let mut full = beside_a_field();
+        full.editor.borrow_mut().refusal = Some("full".to_owned());
+        full.read(Some("old"));
+        let mut refused = beside_a_field();
+        refused.log.borrow_mut().refuse_next_open = true;
+        refused.read(Some("old"));
+        assert_eq!(refused.editor.borrow().discarded, [draft(1)]);
+        for (mut editing, why) in [
+            (nowhere, "nothing that can be edited as text has the focus"),
+            (full, "full"),
+            (refused, "refused"),
+        ] {
+            assert!(editing.app.drop_down().is_none());
+            let told = editing.told().unwrap();
+            assert_eq!(told, format!("nothing is edited: {why}"));
+        }
+    }
+
+    #[test]
+    fn an_answer_that_comes_after_the_user_left_the_page_opens_nothing() {
+        let mut editing = beside_a_field();
+        press(&mut editing.app, ALT, "h");
+        editing.read(Some("old"));
+        assert!(editing.app.drop_down().is_none());
+        assert_eq!(editing.told(), None);
+    }
+
+    #[test]
+    fn alt_e_asks_the_page_for_the_text_of_its_field() {
+        let mut editing = beside_a_field();
+        press(&mut editing.app, ALT, "e");
+        assert_eq!(editing.pages.borrow().calls, [Call::ReadField]);
+    }
+
+    #[test]
+    fn an_editor_put_away_comes_up_again_instead_of_another() {
+        let mut editing = editing();
+        for key in ["e", "t"] {
+            press(&mut editing.app, ALT, "t");
+            assert!(editing.app.drop_down().is_none());
+            press(&mut editing.app, ALT, key);
+            assert_eq!(editing.app.drop_down().and_then(Pane::session), Some(8));
+        }
+        // Not even asked, as the page would take the field asked for last as the one the text goes to.
+        assert_eq!(editing.pages.borrow().calls, []);
+        assert_eq!(editing.editor.borrow().begun, ["old"]);
+    }
+
+    #[test]
+    fn a_second_answer_of_the_page_does_not_open_a_second_editor() {
+        let mut editing = editing();
+        press(&mut editing.app, ALT, "t");
+        editing.read(Some("old"));
+        assert_eq!(editing.app.drop_down().and_then(Pane::session), Some(8));
+        assert_eq!(editing.editor.borrow().begun, ["old"]);
+    }
+
+    #[test]
+    fn the_shell_over_the_columns_goes_on_beside_the_editor() {
+        let mut editing = beside_a_field();
+        press(&mut editing.app, ALT, "t");
+        editing.log.borrow().sessions[1].set(Some(7));
+        press(&mut editing.app, ALT, "t");
+        editing.read(Some("old"));
+        editing.log.borrow().sessions[2].set(Some(8));
+        press(&mut editing.app, CMD, "w");
+        assert_eq!(editing.log.borrow().destroyed, [8]);
+        press(&mut editing.app, ALT, "t");
+        assert_eq!(editing.app.drop_down().and_then(Pane::session), Some(7));
+    }
+
+    #[test]
+    fn closing_the_editor_gives_the_text_up() {
+        let mut editing = editing();
+        editing.editor.borrow_mut().saved = "new".to_owned();
+        press(&mut editing.app, CMD, "w");
+        assert_eq!(editing.pages.borrow().calls, []);
+        assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
+        assert_eq!(editing.focused(), Some(editing.page));
     }
 }

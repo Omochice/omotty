@@ -445,6 +445,7 @@ mod tests {
     use super::*;
     use crate::app::fake_clipboard::FakeClipboard;
     use crate::app::fake_default_browser::FakeDefaultBrowser;
+    use crate::app::fake_editor::FakeEditor;
     use crate::app::fake_notifier::FakeNotifier;
     use crate::app::fake_page::{FakePages, PageLog};
     use crate::app::fake_strip_store::left_behind;
@@ -503,6 +504,7 @@ mod tests {
             Desktop {
                 browser: Box::new(FakeDefaultBrowser::default()),
                 notifier: Box::new(FakeNotifier::default()),
+                editor: Box::new(FakeEditor::default()),
             },
             Settings::default(),
             Locality {

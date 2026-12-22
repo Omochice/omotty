@@ -163,7 +163,7 @@ pub const READ_FIELD: &str = r#"(() => {
   return text;
 })()"#;
 
-/// Puts the text it is called with in the field [`READ_FIELD`] kept, and answers whether that field was still on the page.
+/// Puts the text it is called with in the field [`READ_FIELD`] kept, and answers whether that field was still on the page and has changed.
 const WRITE_FIELD: &str = r#"(text) => {
   const field = window.__omottyField;
   if (!field) return false;
@@ -182,18 +182,21 @@ const WRITE_FIELD: &str = r#"(text) => {
   const inputType = "insertReplacementText";
   if (field.localName === "input" || field.localName === "textarea") {
     const { prototype } = field.localName === "input" ? view.HTMLInputElement : view.HTMLTextAreaElement;
+    const before = field.value;
     // Assigning to the field itself could go through a property that a framework put there to track the value, which would then take the event for no change.
     Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, text);
     field.dispatchEvent(new view.InputEvent("input", { bubbles: true, composed: true, inputType }));
     field.dispatchEvent(new view.Event("change", { bubbles: true }));
-    return true;
+    // Compared with what it was rather than with the text, as a page may well bring the text into a form of its own.
+    return field.value !== before;
   }
   const selection = view.getSelection();
   selection.selectAllChildren(field);
   // The text goes as data rather than as the dataTransfer that is due for this kind of change, which Servo leaves out of the event.
   const change = { bubbles: true, composed: true, inputType, data: text };
-  // An editor that keeps the text itself cancels this and makes the change from what the event carries.
-  if (!field.dispatchEvent(new view.InputEvent("beforeinput", { ...change, cancelable: true }))) return true;
+  const before = field.innerHTML;
+  // An editor that keeps the text itself cancels this and makes the change from what the event carries, but so does one that wants no change.
+  if (!field.dispatchEvent(new view.InputEvent("beforeinput", { ...change, cancelable: true }))) return field.innerHTML !== before;
   // A break at the very end shows no line of its own, so a last empty line takes one more.
   field.innerText = text.replace(/\n$/, "\n\n");
   selection.selectAllChildren(field);

@@ -46,6 +46,15 @@ pub enum Overlay {
     },
 }
 
+/// What a key press on a page leaves for the app to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageAsks {
+    /// Nothing, as the press was the page's own or is done with.
+    Nothing,
+    /// To have the text of the field that holds the focus edited.
+    EditField,
+}
+
 /// The keys of one page and whatever they have open over it.
 #[derive(Debug, Default)]
 pub struct PageControl {
@@ -72,35 +81,37 @@ impl PageControl {
         bound: &PageKeys,
         chord: Option<Chord<'_>>,
         stroke: &KeyStroke,
-    ) {
+    ) -> PageAsks {
         if !stroke.pressed {
             if self.forwarded.remove(&stroke.code) {
                 page.key(stroke);
             }
-            return;
+            return PageAsks::Nothing;
         }
         match self.overlay {
             // The UI edits the prompt text from the same key events.
-            Overlay::Prompt { .. } => return,
+            Overlay::Prompt { .. } => return PageAsks::Nothing,
             Overlay::Hints { .. } => {
                 self.pick(page, stroke);
-                return;
+                return PageAsks::Nothing;
             }
             Overlay::None => {}
         }
         let escape = stroke.input.key == Key::Escape;
+        let command = chord.and_then(|chord| bound.pressed.action(chord));
         if page.editing() {
             if escape {
                 page.leave_editing();
+            } else if command == Some(PageCommand::EditField) {
+                return PageAsks::EditField;
             } else {
                 self.forward(page, stroke);
             }
-            return;
+            return PageAsks::Nothing;
         }
-        if let Some(command) = chord.and_then(|chord| bound.pressed.action(chord)) {
+        if let Some(command) = command {
             self.typing.cancel();
-            self.run(page, browser, command);
-            return;
+            return self.run(page, browser, command);
         }
         let modifiers = stroke.input.modifiers;
         let chorded = modifiers.control || modifiers.alt || modifiers.platform;
@@ -112,14 +123,15 @@ impl PageControl {
                     self.awaited = None;
                 }
                 self.forward(page, stroke);
-                return;
+                return PageAsks::Nothing;
             }
         };
         match self.typing.press(&bound.typed, typed) {
-            Typed::Complete(command) => self.run(page, browser, command),
+            Typed::Complete(command) => return self.run(page, browser, command),
             Typed::Begun => {}
             Typed::Unbound => self.forward(page, stroke),
         }
+        PageAsks::Nothing
     }
 
     /// Labels `targets`, the page's answer to `request`, unless the answer is no longer wanted.
@@ -182,7 +194,12 @@ impl PageControl {
         page.key(stroke);
     }
 
-    fn run(&mut self, page: &impl Page, browser: &dyn DefaultBrowser, command: PageCommand) {
+    fn run(
+        &mut self,
+        page: &impl Page,
+        browser: &dyn DefaultBrowser,
+        command: PageCommand,
+    ) -> PageAsks {
         match command {
             PageCommand::Scroll(by) => page.scroll(by),
             PageCommand::Back => page.back(),
@@ -207,12 +224,14 @@ impl PageControl {
                 self.awaited = Some(self.last_request);
                 page.find_clickables(self.last_request);
             }
+            PageCommand::EditField => return PageAsks::EditField,
             PageCommand::OpenOutside => {
                 if let Some(url) = page.url() {
                     browser.open(&url);
                 }
             }
         }
+        PageAsks::Nothing
     }
 
     fn pick(&mut self, page: &impl Page, stroke: &KeyStroke) {
@@ -247,7 +266,7 @@ mod tests {
     use crate::domain::key_stroke::Code;
     use crate::domain::pane_id::PaneIds;
     use crate::domain::scroll::Scroll;
-    use crate::domain::strip_keys::Modifiers;
+    use crate::domain::strip_keys::{ALT, Modifiers};
     use crate::port::pages::Url;
 
     const CONTROL: Modifiers = Modifiers {
@@ -281,7 +300,7 @@ mod tests {
     }
 
     impl Rig {
-        fn key(&mut self, stroke: &KeyStroke) {
+        fn key(&mut self, stroke: &KeyStroke) -> PageAsks {
             let input = &stroke.input;
             let chord = match &input.key {
                 Key::Character(text) => Some(text.as_str()),
@@ -292,7 +311,7 @@ mod tests {
                 key,
             });
             self.control
-                .key(&self.page, &self.browser, &self.keys, chord, stroke);
+                .key(&self.page, &self.browser, &self.keys, chord, stroke)
         }
 
         fn type_text(&mut self, text: &str) {
@@ -487,6 +506,17 @@ mod tests {
         rig.state.editing.set(true);
         rig.key(&control_u);
         assert_eq!(rig.forwarded(), [control_u]);
+    }
+
+    #[test]
+    fn alt_e_asks_to_have_the_field_edited_while_it_takes_keys_or_not() {
+        for editing in [true, false] {
+            let mut rig = rig();
+            rig.state.editing.set(editing);
+            let asks = rig.key(&with_modifiers("e", ALT));
+            assert_eq!(asks, PageAsks::EditField);
+            assert_eq!(rig.calls(), []);
+        }
     }
 
     #[test]

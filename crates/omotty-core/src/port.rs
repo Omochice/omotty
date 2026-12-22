@@ -6,6 +6,7 @@ pub mod clipboard;
 pub mod column_request;
 pub mod default_browser;
 pub mod desktop;
+pub mod editor;
 pub mod event;
 pub mod event_sink;
 pub mod notifier;

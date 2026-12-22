@@ -2,6 +2,7 @@
 
 mod cli;
 mod default_browser;
+mod draft_files;
 mod event_loop_sink;
 mod input;
 mod locality;
@@ -40,6 +41,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::cli::Invocation;
 use crate::default_browser::SystemBrowser;
+use crate::draft_files::DraftFiles;
 use crate::event_loop_sink::EventLoopSink;
 use crate::input::chord::chord;
 use crate::input::key_input::key_stroke;
@@ -201,6 +203,7 @@ impl App {
             Desktop {
                 browser: Box::new(SystemBrowser),
                 notifier: Box::new(SystemNotifier),
+                editor: Box::new(DraftFiles::new()),
             },
             settings,
             locality::current(),

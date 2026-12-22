@@ -50,12 +50,12 @@ pub enum AppEvent {
         /// The text of the field, or `None` when nothing that can be edited as text has the focus.
         text: Option<String>,
     },
-    /// The field that `text` was to go in is no longer on the page in column `pane`.
-    FieldGone {
+    /// The page in column `pane` was given a text for the field read last.
+    FieldWritten {
         /// The column of the page.
         pane: PaneId,
-        /// The text that did not get there.
-        text: String,
+        /// Whether the text is in the field, as far as the page tells.
+        taken: bool,
     },
     /// The page in column `opener` asks for a page beside it, as a link that names a new window does.
     PageRequested {

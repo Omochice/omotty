@@ -4,6 +4,7 @@ use crate::domain::action_name::name_actions;
 use crate::domain::bindings::Bindings;
 use crate::domain::scroll::Scroll;
 use crate::domain::sequences::Sequences;
+use crate::domain::strip_keys::{ALT, Chord};
 
 /// What a key sequence asks of a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,8 @@ pub enum PageCommand {
     PreviousMatch,
     /// Opens the page's address in the machine's default browser.
     OpenOutside,
+    /// Opens the text of the focused field in the user's editor.
+    EditField,
 }
 
 name_actions!(PageCommand {
@@ -46,6 +49,7 @@ name_actions!(PageCommand {
     NextMatch => "next-match",
     PreviousMatch => "previous-match",
     OpenOutside => "open-outside",
+    EditField => "edit-field",
 });
 
 /// The keys that ask for page commands.
@@ -61,7 +65,14 @@ impl Default for PageKeys {
     fn default() -> Self {
         Self {
             typed: page_sequences(),
-            pressed: Bindings::new(&[]),
+            // Held with Alt, as every other key belongs to the field while it has the focus.
+            pressed: Bindings::new(&[(
+                Chord {
+                    modifiers: ALT,
+                    key: "e",
+                },
+                PageCommand::EditField,
+            )]),
         }
     }
 }

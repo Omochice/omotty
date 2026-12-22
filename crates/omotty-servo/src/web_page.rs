@@ -379,12 +379,11 @@ impl Page for WebPage {
     fn write_field(&self, text: &str) {
         let pane = self.pane;
         let events = Arc::clone(&self.events);
-        let script = scripts::write_field(text);
-        let text = text.to_owned();
-        self.evaluate(script, move |value| {
-            if !value.is_some_and(scripts::field_written) {
-                let _ = events.send(AppEvent::FieldGone { pane, text });
-            }
+        // Before the text goes in, because the field is told of the focus once more when the page gains it, and may empty itself at that.
+        self.set_focused(true);
+        self.evaluate(scripts::write_field(text), move |value| {
+            let taken = value.is_some_and(scripts::field_written);
+            let _ = events.send(AppEvent::FieldWritten { pane, taken });
         });
         self.ask_editable_focused();
     }
