@@ -1,7 +1,7 @@
 //! The chords omotty answers to on a terminal, ahead of the program in it.
 
 use crate::domain::bindings::Bindings;
-use crate::domain::scroll::Scroll;
+use crate::domain::scroll::{PromptJump, Scroll};
 use crate::domain::strip_keys::{ALT, CMD, Chord, SHIFT};
 
 /// What a chord asks of the focused terminal.
@@ -13,6 +13,8 @@ pub enum TerminalAction {
     Paste,
     /// Scrolls through what the terminal showed before.
     Scroll(Scroll),
+    /// Shows another prompt of the shell, with what the command after it wrote.
+    JumpToPrompt(PromptJump),
 }
 
 /// The chords bound to terminal actions unless the user says otherwise.
@@ -35,6 +37,12 @@ pub fn terminal_bindings() -> Bindings<TerminalAction> {
         ),
         bound(CMD, "home", TerminalAction::Scroll(Scroll::Top)),
         bound(CMD, "end", TerminalAction::Scroll(Scroll::Bottom)),
+        bound(
+            CMD,
+            "up",
+            TerminalAction::JumpToPrompt(PromptJump::Previous),
+        ),
+        bound(CMD, "down", TerminalAction::JumpToPrompt(PromptJump::Next)),
     ])
 }
 
@@ -67,6 +75,24 @@ mod tests {
                 Some(TerminalAction::Scroll(scroll))
             );
         }
+    }
+
+    #[test]
+    fn cmd_with_the_vertical_arrows_jumps_between_prompts() {
+        let asked = |key| {
+            terminal_bindings().action(Chord {
+                modifiers: CMD,
+                key,
+            })
+        };
+        assert_eq!(
+            asked("up"),
+            Some(TerminalAction::JumpToPrompt(PromptJump::Previous))
+        );
+        assert_eq!(
+            asked("down"),
+            Some(TerminalAction::JumpToPrompt(PromptJump::Next))
+        );
     }
 
     #[test]

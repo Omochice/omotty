@@ -1,4 +1,4 @@
-//! How far the content of a column is asked to scroll.
+//! How far the content of a column is asked to scroll, and which prompt of a shell a terminal is asked to show.
 
 /// A way to scroll a page or a terminal, in steps it sizes itself, because only it knows its height and the size of what it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,4 +15,13 @@ pub enum Scroll {
     Top,
     /// To the bottom.
     Bottom,
+}
+
+/// A prompt of the shell in a terminal, told from the top of what the terminal shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptJump {
+    /// The nearest one above.
+    Previous,
+    /// The nearest one below.
+    Next,
 }

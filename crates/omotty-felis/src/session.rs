@@ -12,7 +12,7 @@ use felis_protocol::messages::{InputMsg, RequestedDims};
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::parked_sessions::{ListedSession, sessions_to_reattach};
-use omotty_core::domain::scroll::Scroll;
+use omotty_core::domain::scroll::{PromptJump, Scroll};
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::{PasteTooLong, Start};
@@ -121,12 +121,20 @@ impl Session {
             let shadow = self.shadow();
             (shadow.screen().rows(), shadow.viewport())
         };
-        let mut intent = self.intent.get();
         // Asked for on every key typed, nearly all of which find the terminal at the bottom already.
-        if scroll == Scroll::Bottom && intent.is_live(shown) {
+        if scroll == Scroll::Bottom && self.intent.get().is_live(shown) {
             return;
         }
-        let request = viewport::request(scroll, rows);
+        self.send_viewport(viewport::request(scroll, rows));
+    }
+
+    /// Has the daemon show another prompt of the shell, as far as the shell reports where they are.
+    pub fn jump_to_prompt(&self, jump: PromptJump) {
+        self.send_viewport(viewport::prompt_request(jump));
+    }
+
+    fn send_viewport(&self, request: InputMsg) {
+        let mut intent = self.intent.get();
         intent.note(&request);
         self.intent.set(intent);
         let _ = self.input.send(request);

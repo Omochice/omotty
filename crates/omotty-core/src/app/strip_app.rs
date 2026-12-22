@@ -599,6 +599,7 @@ mod tests {
     use crate::domain::program_status::{Record, State};
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{hard, screen};
+    use crate::domain::scroll::PromptJump;
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
     use crate::port::pages::{ClickablesRequest, Scroll};
@@ -641,6 +642,8 @@ mod tests {
         fn scroll(&self, scroll: Scroll) {
             self.log.borrow_mut().scrolled.push(scroll);
         }
+
+        fn jump_to_prompt(&self, _jump: PromptJump) {}
 
         fn snapshot(&mut self) -> ScreenText {
             self.log.borrow().screen.clone()

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::PaneId;
 use crate::domain::screen_text::ScreenText;
-use crate::domain::scroll::Scroll;
+use crate::domain::scroll::{PromptJump, Scroll};
 
 /// Where a terminal gets its daemon session from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,9 @@ pub trait Terminal {
     ///
     /// A scrolled terminal stays where it is while the program goes on writing, and only scrolling to the bottom has it follow the program again.
     fn scroll(&self, scroll: Scroll);
+
+    /// Scrolls to another prompt of the shell, or stays when there is none that way or the shell does not tell where its prompts are.
+    fn jump_to_prompt(&self, jump: PromptJump);
 
     /// The text on the screen as it is now, for a copy mode to move over.
     ///

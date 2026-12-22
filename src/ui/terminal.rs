@@ -17,7 +17,7 @@ use omotty_core::domain::copy_mode::{CopyMode, RowSpan};
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::screen_text::ScreenText;
-use omotty_core::domain::scroll::Scroll;
+use omotty_core::domain::scroll::{PromptJump, Scroll};
 use omotty_core::port::terminals::{PasteTooLong, Start, Terminal, Terminals};
 use omotty_felis::daemon::Daemon;
 use omotty_felis::key_event::AltKey;
@@ -138,6 +138,10 @@ impl Terminal for TerminalPane {
 
     fn scroll(&self, scroll: Scroll) {
         self.session.scroll(scroll);
+    }
+
+    fn jump_to_prompt(&self, jump: PromptJump) {
+        self.session.jump_to_prompt(jump);
     }
 
     // The picture is rebuilt here, from the same lock as the text, rather than kept from the last frame, so that output arriving since that frame cannot make the two differ.

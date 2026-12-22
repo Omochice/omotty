@@ -1,7 +1,7 @@
 //! Turns the ways to scroll a terminal into requests to the daemon, which holds the history and says what of it is shown.
 
-use felis_protocol::messages::InputMsg;
-use omotty_core::domain::scroll::Scroll;
+use felis_protocol::messages::{InputMsg, PromptJump as WireJump};
+use omotty_core::domain::scroll::{PromptJump, Scroll};
 
 /// The request that scrolls a terminal of `rows` rows as `scroll` says.
 ///
@@ -16,6 +16,16 @@ pub(crate) fn request(scroll: Scroll, rows: u16) -> InputMsg {
         // The daemon stops at the oldest row it has.
         Scroll::Top => to(u32::MAX),
         Scroll::Bottom => to(0),
+    }
+}
+
+/// The request that scrolls a terminal to another prompt.
+pub(crate) fn prompt_request(jump: PromptJump) -> InputMsg {
+    InputMsg::JumpPrompt {
+        direction: match jump {
+            PromptJump::Previous => WireJump::Previous,
+            PromptJump::Next => WireJump::Next,
+        },
     }
 }
 

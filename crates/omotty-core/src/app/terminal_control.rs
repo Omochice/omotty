@@ -84,6 +84,10 @@ impl TerminalControl {
                     terminal.scroll(scroll);
                     Pressed::Scrolled
                 }
+                Some(TerminalAction::JumpToPrompt(jump)) => {
+                    terminal.jump_to_prompt(jump);
+                    Pressed::Scrolled
+                }
                 None => {
                     // What the program makes of the key shows at the bottom, and typing blindly into a terminal scrolled away from it is how commands get run by accident.
                     if reaches_program(&stroke.input) {
@@ -156,6 +160,7 @@ mod tests {
     use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{at, hard, screen};
+    use crate::domain::scroll::PromptJump;
     use crate::domain::strip_keys::{ALT, CMD, Modifiers};
 
     #[derive(Default)]
@@ -164,6 +169,7 @@ mod tests {
         keys: RefCell<Vec<KeyInput>>,
         pasted: RefCell<Vec<String>>,
         scrolled: RefCell<Vec<Scroll>>,
+        jumped: RefCell<Vec<PromptJump>>,
         full: bool,
     }
 
@@ -186,6 +192,10 @@ mod tests {
 
         fn scroll(&self, scroll: Scroll) {
             self.scrolled.borrow_mut().push(scroll);
+        }
+
+        fn jump_to_prompt(&self, jump: PromptJump) {
+            self.jumped.borrow_mut().push(jump);
         }
 
         fn snapshot(&mut self) -> ScreenText {
@@ -332,6 +342,14 @@ mod tests {
         assert_eq!(rig.press(up, &typed("u", ALT)), Ok(Pressed::Scrolled));
         assert_eq!(*rig.terminal.scrolled.borrow(), vec![Scroll::HalfPageUp]);
         assert!(rig.terminal.keys.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_bound_chord_jumps_to_another_prompt() {
+        let mut rig = rig(two_rows());
+        let previous = Some(TerminalAction::JumpToPrompt(PromptJump::Previous));
+        assert_eq!(rig.press(previous, &typed("k", CMD)), Ok(Pressed::Scrolled));
+        assert_eq!(*rig.terminal.jumped.borrow(), vec![PromptJump::Previous]);
     }
 
     #[test]
