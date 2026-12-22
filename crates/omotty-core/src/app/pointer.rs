@@ -667,6 +667,15 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_the_dashboard_is_a_visit_to_go_back_from() {
+        let mut rig = rig();
+        rig.click_at(FIRST, 50.0);
+        rig.click_at(DASHBOARD, 90.0);
+        rig.key("a", ALT);
+        assert_eq!(rig.focused(), 1);
+    }
+
+    #[test]
     fn two_clicks_on_different_rows_are_no_double_click() {
         let mut rig = rig();
         rig.click_at(DASHBOARD, 50.0);

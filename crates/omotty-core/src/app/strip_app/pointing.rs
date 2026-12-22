@@ -14,7 +14,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     pub fn focus_dashboard(&mut self) {
         self.workspace
             .focus_where(|pane| matches!(pane, Pane::Dashboard));
-        self.dismiss_overlays_off_focus();
+        self.follow_focus();
     }
 
     /// Selects the row of the dashboard that stands for the column named `pane`.

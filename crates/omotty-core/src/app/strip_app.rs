@@ -13,6 +13,7 @@ use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::attention::{Attention, Gaze};
 use crate::domain::display_text;
+use crate::domain::focus_trail::FocusTrail;
 use crate::domain::font_size::{FontSize, FontSizeChange};
 use crate::domain::key_input::reaches_program;
 use crate::domain::key_stroke::KeyStroke;
@@ -156,6 +157,8 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     attention: Attention,
     window_focused: bool,
     here: Locality,
+    /// The columns by the names of their panes, of which the dashboard has none.
+    trail: FocusTrail<Option<PaneId>>,
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
@@ -190,6 +193,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             attention: Attention::default(),
             window_focused: false,
             here,
+            trail: FocusTrail::default(),
         };
         if parked.is_empty() {
             app.open_new_terminal()?;
@@ -197,6 +201,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         for &session in parked {
             app.open_terminal(Start::Attach(session))?;
         }
+        app.follow_focus();
         Ok(app)
     }
 
@@ -213,7 +218,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.notice.clear();
         }
         let flow = self.press(chord, stroke);
-        self.dismiss_overlays_off_focus();
+        self.follow_focus();
         flow
     }
 
@@ -244,7 +249,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Focuses the column named `pane`, staying put when no column has that name.
     pub fn focus_pane(&mut self, pane: PaneId) {
         self.workspace.focus_where(|item| item.id() == Some(pane));
-        self.dismiss_overlays_off_focus();
+        self.follow_focus();
     }
 
     /// Acts on the prompt open over the focused column and closes it; nothing happens when no prompt is open.
@@ -298,7 +303,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             control: PageControl::default(),
             asked_by: None,
         });
-        self.dismiss_overlays_off_focus();
+        self.follow_focus();
         Ok(())
     }
 
@@ -482,7 +487,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         } else {
             strip.open_right_of(index, opened);
         }
-        self.dismiss_overlays_off_focus();
+        self.follow_focus();
     }
 
     /// Keeps `records` as what `session` reports now, and calls the user when that is worth it.
@@ -634,7 +639,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         if let Some(closed) = self.workspace.strip_mut().close(index) {
             self.release(closed);
         }
-        self.dismiss_overlays_off_focus();
+        self.follow_focus();
         self.flow()
     }
 
@@ -719,6 +724,17 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.attention.see(session);
     }
 
+    /// Keeps up with where the focus is, after anything that may have moved it.
+    fn follow_focus(&mut self) {
+        self.dismiss_overlays_off_focus();
+        let strip = self.workspace.strip();
+        if let Some(focused) = strip.focused() {
+            self.trail.visit(focused.id());
+        }
+        self.trail
+            .retain(|column| strip.items().any(|pane| pane.id() == *column));
+    }
+
     /// Closes what is open over every pane but the focused one, as a prompt, hints or copy mode belong to the pane being worked on.
     fn dismiss_overlays_off_focus(&mut self) {
         let focused = self.workspace.strip().focused_index();
@@ -757,8 +773,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             StripAction::Close => return Ok(self.close_focused()),
             StripAction::FontSize(change) => self.change_font_size(change),
             StripAction::FocusNumber(number) => self.focus_number(number),
-            StripAction::FocusDashboard => {
-                self.workspace.focus_where(|pane| pane.id().is_none());
+            StripAction::FocusDashboard => self.focus_dashboard(),
+            StripAction::FocusPrevious => {
+                if let Some(&previous) = self.trail.previous() {
+                    self.workspace.focus_where(|pane| pane.id() == previous);
+                }
             }
         }
         Ok(Flow::Continue)
@@ -1744,6 +1763,43 @@ mod tests {
         assert_eq!(app.strip().focused_index(), 0);
         press(&mut app, ALT, "0");
         assert_eq!(app.strip().focused_index(), 1);
+    }
+
+    #[test]
+    fn alt_a_goes_back_to_the_column_before_and_pressed_again_returns() {
+        let (mut app, _log) = app_with(&[1, 2, 3]);
+        press(&mut app, ALT, "1");
+        press(&mut app, ALT, "a");
+        assert_eq!(app.strip().focused_index(), 3);
+        press(&mut app, ALT, "a");
+        assert_eq!(app.strip().focused_index(), 1);
+        press(&mut app, ALT, "0");
+        press(&mut app, ALT, "a");
+        press(&mut app, ALT, "a");
+        assert_eq!(app.strip().focused_index(), 0);
+    }
+
+    #[test]
+    fn alt_a_finds_the_column_before_where_it_was_moved_and_passes_over_a_closed_one() {
+        let (mut app, _log) = app_with(&[1, 2, 3]);
+        press(&mut app, ALT, "1");
+        press(&mut app, ALT_SHIFT, "l");
+        press(&mut app, ALT, "3");
+        press(&mut app, ALT, "a");
+        assert_eq!(app.strip().focused_index(), 2);
+        press(&mut app, CMD, "w");
+        press(&mut app, ALT, "0");
+        press(&mut app, ALT, "a");
+        assert_eq!(app.strip().focused_index(), 2);
+    }
+
+    #[test]
+    fn a_column_focused_by_the_pointer_is_gone_back_from_as_well() {
+        let (mut app, log) = app_with(&[1, 2]);
+        let (first, _) = log.borrow().opened[0];
+        app.focus_pane(first);
+        press(&mut app, ALT, "a");
+        assert_eq!(app.strip().focused_index(), 2);
     }
 
     /// The panes in their columns, from left to right, without the dashboard.
