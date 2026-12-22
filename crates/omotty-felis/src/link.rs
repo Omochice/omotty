@@ -1,9 +1,11 @@
 //! The daemon connection of one session: starting the session over it, mirroring what arrives and writing what is asked for.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use felis_client_core::env_base;
 use felis_client_core::local_socket::resolve_local_socket;
 use felis_client_core::{
     AttachIntent, Carrier, CarrierConnection, CarrierReader, ConnectError, Connection, DialError,
@@ -231,14 +233,7 @@ async fn open(
     match start {
         Start::Create { cwd } => {
             let info = conn
-                .create_with(SpawnArgs {
-                    cwd: cwd
-                        .and_then(|dir| dir.into_os_string().into_string().ok())
-                        .unwrap_or_default(),
-                    dims: Some(dims),
-                    tags: vec![SESSION_TAG.to_owned()],
-                    ..SpawnArgs::default()
-                })
+                .create_with(spawn_args(cwd, dims))
                 .await
                 .context("create a session")
                 .map_err(unreachable)?;
@@ -260,6 +255,19 @@ async fn open(
         }
     }
     Ok(conn)
+}
+
+/// A session of omotty's whose shell starts in `cwd`, on a screen of `dims`.
+fn spawn_args(cwd: Option<PathBuf>, dims: RequestedDims) -> SpawnArgs {
+    SpawnArgs {
+        cwd: cwd
+            .and_then(|dir| dir.into_os_string().into_string().ok())
+            .unwrap_or_default(),
+        dims: Some(dims),
+        env_base: env_base::capture(),
+        tags: vec![SESSION_TAG.to_owned()],
+        ..SpawnArgs::default()
+    }
 }
 
 /// How the service of one connection came to an end.
@@ -372,6 +380,13 @@ mod tests {
 
     fn typed(byte: u8) -> InputMsg {
         InputMsg::KeyBytes(vec![byte])
+    }
+
+    #[test]
+    fn a_session_starts_with_the_environment_of_the_app() {
+        let base = spawn_args(None, dims(24, 80)).env_base.unwrap();
+        let path = std::env::var("PATH").unwrap().into_bytes();
+        assert!(base.contains(&(b"PATH".to_vec(), path)));
     }
 
     #[tokio::test]
