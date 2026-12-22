@@ -5,7 +5,8 @@ use std::time::Instant;
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 use omotty_core::app::copying::Copying;
 use omotty_core::app::pointer::{Area, OnPage, Outcome, Pointer, Shows};
-use omotty_core::app::strip_app::{Pane, StripApp};
+use omotty_core::app::strip_app::{Origin, Pane, StripApp};
+use omotty_core::app::terminal_control::TerminalControl;
 use omotty_core::domain::geometry::{self, Point};
 use omotty_core::domain::pointer::PointerButton;
 use omotty_core::domain::strip::GAP;
@@ -23,7 +24,7 @@ use crate::ui::finder::FinderView;
 use crate::ui::notice;
 use crate::ui::page::PageViews;
 use crate::ui::prompt::{self, Prompt, PromptAction};
-use crate::ui::terminal::TerminalSpawner;
+use crate::ui::terminal::{TerminalPane, TerminalSpawner};
 
 /// The app of one window with the adapters the binary runs it on.
 pub type WindowApp = StripApp<TerminalSpawner, Browser, SystemClipboard>;
@@ -105,35 +106,11 @@ impl StripView {
                     origin,
                     ..
                 } => {
-                    // Left rather than kept over the old picture, as the programs are told the new size at once and the cells copy mode points at are no longer where it drew them.
-                    if view.fit(inner, pixels_per_point) {
-                        control.leave();
-                    }
-                    view.paint(
-                        &painter,
-                        inner,
-                        pixels_per_point,
-                        is_focused,
-                        control.reading(),
-                    );
-                    if let Some(notice) = origin.notice(control) {
-                        notice::paint(&notice, &painter, inner);
-                    }
-                    if let Some((direction, text)) =
-                        control.copying_mut().and_then(Copying::prompt_mut)
-                    {
+                    let search = &mut self.search;
+                    let prompt =
+                        paint_terminal(view, control, origin, search, &painter, inner, is_focused);
+                    if let Some(shown) = prompt {
                         searching = true;
-                        let caption = match direction {
-                            Direction::Down => "/",
-                            Direction::Up => "?",
-                        };
-                        let shown = self.search.show(
-                            egui::Id::unique("search prompt"),
-                            painter.ctx(),
-                            prompt::along_bottom(inner),
-                            caption,
-                            text,
-                        );
                         prompt_action = shown.inner.or(prompt_action);
                         prompt_px = Some(shown.response.rect * pixels_per_point);
                     }
@@ -307,6 +284,45 @@ fn settle(
     }
     // A page with something new to show asks for its own redraw.
     false
+}
+
+/// Paints a terminal into `rect` with all that is open over it, and returns the prompt a search is typed in as it was shown, if one is open.
+fn paint_terminal(
+    view: &mut TerminalPane,
+    control: &mut TerminalControl,
+    origin: &Origin,
+    search: &mut Prompt,
+    painter: &egui::Painter,
+    rect: Rect,
+    is_focused: bool,
+) -> Option<egui::InnerResponse<Option<PromptAction>>> {
+    let pixels_per_point = painter.ctx().pixels_per_point();
+    // Left rather than kept over the old picture, as the programs are told the new size at once and the cells copy mode points at are no longer where it drew them.
+    if view.fit(rect, pixels_per_point) {
+        control.leave();
+    }
+    view.paint(
+        painter,
+        rect,
+        pixels_per_point,
+        is_focused,
+        control.reading(),
+    );
+    if let Some(notice) = origin.notice(control) {
+        notice::paint(&notice, painter, rect);
+    }
+    let (direction, text) = control.copying_mut().and_then(Copying::prompt_mut)?;
+    let caption = match direction {
+        Direction::Down => "/",
+        Direction::Up => "?",
+    };
+    Some(search.show(
+        egui::Id::unique("search prompt"),
+        painter.ctx(),
+        prompt::along_bottom(rect),
+        caption,
+        text,
+    ))
 }
 
 /// `rect` as the core has rectangles.
