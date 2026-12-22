@@ -24,12 +24,13 @@ pub struct DraftFiles {
 }
 
 impl DraftFiles {
-    /// Has the drafts opened with the editor the environment names.
-    pub fn new() -> Self {
+    /// Has the drafts opened with `editor`, a command for the user's shell, or with the one the environment names when that is `None`.
+    pub fn new(editor: Option<String>) -> Self {
         Self {
             directory: xdg::state().map(|state| state.join("drafts")),
             shell: named_by("SHELL").unwrap_or_else(|| "/bin/sh".to_owned()),
-            editor: named_by("VISUAL")
+            editor: editor
+                .or_else(|| named_by("VISUAL"))
                 .or_else(|| named_by("EDITOR"))
                 .unwrap_or_else(|| "vim".to_owned()),
         }

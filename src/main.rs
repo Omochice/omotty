@@ -133,6 +133,7 @@ impl App {
     fn start(&self, event_loop: &ActiveEventLoop) -> anyhow::Result<Running> {
         let settings_file::Loaded {
             settings,
+            editor,
             window: window_settings,
             mut problems,
         } = settings_file::load();
@@ -203,7 +204,7 @@ impl App {
             Desktop {
                 browser: Box::new(SystemBrowser),
                 notifier: Box::new(SystemNotifier),
-                editor: Box::new(DraftFiles::new()),
+                editor: Box::new(DraftFiles::new(editor)),
             },
             settings,
             locality::current(),
