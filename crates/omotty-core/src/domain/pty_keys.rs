@@ -1,8 +1,8 @@
-//! The bytes a key press writes into a terminal's PTY.
+//! What a key press types, and whether the program in a terminal is to hear of it.
 
 use crate::domain::strip_keys::Modifiers;
 
-/// A key as the PTY encoding tells keys apart.
+/// A key, as far as a terminal or a page tells keys apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Key {
     /// Enter or Return.
@@ -62,73 +62,23 @@ pub struct KeyInput {
     pub modifiers: Modifiers,
 }
 
-/// The bytes `input` writes into the PTY, or `None` for a press that writes nothing.
+/// Whether the program in a terminal is to hear of `input`.
 ///
-/// `application_cursor` tells whether the terminal asked for application cursor keys, which changes what the arrows send.
-/// A press with the platform modifier held writes nothing.
-pub fn key_bytes(input: &KeyInput, application_cursor: bool) -> Option<Vec<u8>> {
+/// The press of a modifier key alone says nothing yet, a key that neither has a name nor types anything has nothing to say, and what is pressed with the platform modifier is meant for omotty.
+pub fn reaches_program(input: &KeyInput) -> bool {
     if input.modifiers.platform {
-        return None;
+        return false;
     }
-    let arrow = |letter: u8| {
-        let lead = if application_cursor { b'O' } else { b'[' };
-        vec![0x1b, lead, letter]
-    };
-    match &input.key {
-        Key::Enter => Some(b"\r".to_vec()),
-        Key::Backspace => Some(vec![0x7f]),
-        Key::Tab => Some(b"\t".to_vec()),
-        Key::Escape => Some(vec![0x1b]),
-        Key::ArrowUp => Some(arrow(b'A')),
-        Key::ArrowDown => Some(arrow(b'B')),
-        Key::ArrowRight => Some(arrow(b'C')),
-        Key::ArrowLeft => Some(arrow(b'D')),
-        Key::Space => Some(b" ".to_vec()),
-        Key::Character(text) if input.modifiers.control => {
-            let mut chars = text.chars();
-            match (chars.next(), chars.next()) {
-                (Some(c), None) if c.is_ascii_alphabetic() => {
-                    Some(vec![c.to_ascii_lowercase() as u8 - b'a' + 1])
-                }
-                _ => None,
-            }
-        }
-        _ => input.text.as_ref().map(|text| text.as_bytes().to_vec()),
+    match input.key {
+        Key::Shift | Key::Control | Key::Alt | Key::Meta => false,
+        Key::Other => input.text.is_some(),
+        _ => true,
     }
-}
-
-/// Whether `input` writes anything into the PTY, which the press of a modifier key alone does not.
-pub fn writes_to_pty(input: &KeyInput) -> bool {
-    // The cursor keys a terminal asked for change the bytes of an arrow, not whether it sends any.
-    key_bytes(input, false).is_some()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_modifier_pressed_alone_writes_nothing() {
-        let alt = Modifiers {
-            alt: true,
-            ..Modifiers::default()
-        };
-        assert!(!writes_to_pty(&press(Key::Alt, None, alt)));
-        assert!(writes_to_pty(&plain(Key::ArrowUp)));
-        assert!(writes_to_pty(&press(
-            Key::Character("a".to_owned()),
-            Some("a"),
-            Modifiers::default()
-        )));
-    }
-
-    const CONTROL: Modifiers = Modifiers {
-        control: true,
-        alt: false,
-        shift: false,
-        platform: false,
-        function: false,
-    };
 
     const PLATFORM: Modifiers = Modifiers {
         control: false,
@@ -150,133 +100,38 @@ mod tests {
         press(key, None, Modifiers::default())
     }
 
-    fn typed(text: &str) -> KeyInput {
-        press(
-            Key::Character(text.to_owned()),
-            Some(text),
-            Modifiers::default(),
-        )
-    }
-
     #[test]
-    fn editing_keys_send_their_control_characters() {
-        assert_eq!(key_bytes(&plain(Key::Enter), false), Some(b"\r".to_vec()));
-        assert_eq!(key_bytes(&plain(Key::Backspace), false), Some(vec![0x7f]));
-        assert_eq!(key_bytes(&plain(Key::Tab), false), Some(b"\t".to_vec()));
-        assert_eq!(key_bytes(&plain(Key::Escape), false), Some(vec![0x1b]));
-        assert_eq!(key_bytes(&plain(Key::Space), false), Some(b" ".to_vec()));
-    }
-
-    #[test]
-    fn arrows_send_csi_sequences_in_normal_cursor_mode() {
-        assert_eq!(
-            key_bytes(&plain(Key::ArrowUp), false),
-            Some(b"\x1b[A".to_vec())
-        );
-        assert_eq!(
-            key_bytes(&plain(Key::ArrowDown), false),
-            Some(b"\x1b[B".to_vec())
-        );
-        assert_eq!(
-            key_bytes(&plain(Key::ArrowRight), false),
-            Some(b"\x1b[C".to_vec())
-        );
-        assert_eq!(
-            key_bytes(&plain(Key::ArrowLeft), false),
-            Some(b"\x1b[D".to_vec())
-        );
-    }
-
-    #[test]
-    fn arrows_send_ss3_sequences_in_application_cursor_mode() {
-        assert_eq!(
-            key_bytes(&plain(Key::ArrowUp), true),
-            Some(b"\x1bOA".to_vec())
-        );
-        assert_eq!(
-            key_bytes(&plain(Key::ArrowLeft), true),
-            Some(b"\x1bOD".to_vec())
-        );
-    }
-
-    #[test]
-    fn a_character_sends_the_text_it_produces() {
-        assert_eq!(key_bytes(&typed("a"), false), Some(b"a".to_vec()));
-        assert_eq!(
-            key_bytes(&typed("ち"), false),
-            Some("ち".as_bytes().to_vec())
-        );
-    }
-
-    #[test]
-    fn control_with_a_letter_sends_its_control_code_whatever_the_case() {
-        let ctrl_c = press(Key::Character("c".to_owned()), Some("c"), CONTROL);
-        let ctrl_shift_c = press(Key::Character("C".to_owned()), Some("C"), CONTROL);
-        assert_eq!(key_bytes(&ctrl_c, false), Some(vec![0x03]));
-        assert_eq!(key_bytes(&ctrl_shift_c, false), Some(vec![0x03]));
-    }
-
-    #[test]
-    fn control_with_anything_but_a_single_letter_sends_nothing_rather_than_its_text() {
-        let ctrl_digit = press(Key::Character("1".to_owned()), Some("1"), CONTROL);
-        let ctrl_two_chars = press(Key::Character("ab".to_owned()), Some("ab"), CONTROL);
-        assert_eq!(key_bytes(&ctrl_digit, false), None);
-        assert_eq!(key_bytes(&ctrl_two_chars, false), None);
-    }
-
-    #[test]
-    fn control_leaves_the_editing_keys_alone() {
-        assert_eq!(
-            key_bytes(&press(Key::Enter, None, CONTROL), false),
-            Some(b"\r".to_vec())
-        );
-    }
-
-    #[test]
-    fn any_other_key_sends_its_text_or_nothing() {
-        assert_eq!(
-            key_bytes(&press(Key::Other, Some("é"), Modifiers::default()), false),
-            Some("é".as_bytes().to_vec())
-        );
-        assert_eq!(key_bytes(&plain(Key::Other), false), None);
-    }
-
-    #[test]
-    fn keys_the_encoding_has_no_sequence_for_send_what_any_other_key_sends() {
-        let keys = [
-            Key::Home,
-            Key::End,
-            Key::PageUp,
-            Key::PageDown,
-            Key::Delete,
-            Key::Shift,
-            Key::Control,
-            Key::Alt,
-            Key::Meta,
-        ];
-        for key in keys {
-            assert_eq!(
-                key_bytes(&plain(key.clone()), false),
-                key_bytes(&plain(Key::Other), false),
-                "{key:?}"
-            );
-            assert_eq!(
-                key_bytes(&press(key.clone(), Some("x"), CONTROL), false),
-                key_bytes(&press(Key::Other, Some("x"), CONTROL), false),
-                "{key:?}"
-            );
+    fn a_modifier_pressed_alone_is_kept_from_the_program() {
+        for key in [Key::Shift, Key::Control, Key::Alt, Key::Meta] {
+            assert!(!reaches_program(&plain(key.clone())), "{key:?}");
         }
     }
 
     #[test]
-    fn nothing_pressed_with_the_platform_modifier_reaches_the_pty() {
-        assert_eq!(key_bytes(&press(Key::Enter, None, PLATFORM), false), None);
-        assert_eq!(
-            key_bytes(
-                &press(Key::Character("v".to_owned()), Some("v"), PLATFORM),
-                false
-            ),
-            None
-        );
+    fn characters_and_named_keys_reach_the_program() {
+        let keys = [
+            Key::Character("a".to_owned()),
+            Key::Enter,
+            Key::ArrowUp,
+            Key::PageUp,
+            Key::F(1),
+        ];
+        for key in keys {
+            assert!(reaches_program(&plain(key.clone())), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_without_a_name_reaches_the_program_only_with_the_text_it_types() {
+        let typed = press(Key::Other, Some("§"), Modifiers::default());
+        assert!(reaches_program(&typed));
+        assert!(!reaches_program(&plain(Key::Other)));
+    }
+
+    #[test]
+    fn nothing_pressed_with_the_platform_modifier_reaches_the_program() {
+        assert!(!reaches_program(&press(Key::Enter, None, PLATFORM)));
+        let v = Key::Character("v".to_owned());
+        assert!(!reaches_program(&press(v, Some("v"), PLATFORM)));
     }
 }

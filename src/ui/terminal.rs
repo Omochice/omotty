@@ -16,15 +16,22 @@ use felis_shaping::{GlyphPixels, Shaper};
 use omotty_core::domain::copy_mode::{CopyMode, RowSpan};
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
-use omotty_core::domain::pty_keys::key_bytes;
 use omotty_core::domain::screen_text::ScreenText;
 use omotty_core::port::terminals::{Start, Terminal, Terminals};
 use omotty_felis::daemon::Daemon;
+use omotty_felis::key_event::AltKey;
 use omotty_felis::screen_text::screen_text;
 use omotty_felis::session::Session;
 
 use crate::look::Look;
 use crate::ui::image_textures::{ImageTextures, source_uv};
+
+/// What Alt does to the characters of this platform's keyboards.
+const ALT_KEY: AltKey = if cfg!(target_os = "macos") {
+    AltKey::Composes
+} else {
+    AltKey::Modifies
+};
 
 /// One felis session drawn through felis-render-core's cell painter into egui meshes.
 pub struct TerminalPane {
@@ -122,10 +129,7 @@ impl Terminal for TerminalPane {
     }
 
     fn key(&self, stroke: &KeyStroke) {
-        let application_cursor = self.session.shadow().application_cursor();
-        if let Some(bytes) = key_bytes(&stroke.input, application_cursor) {
-            self.session.send_bytes(bytes);
-        }
+        self.session.send_key(stroke, ALT_KEY);
     }
 
     // The picture is rebuilt here, from the same lock as the text, rather than kept from the last frame, so that output arriving since that frame cannot make the two differ.

@@ -9,7 +9,7 @@ use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::program_status::StatusEvent;
-use crate::domain::pty_keys::writes_to_pty;
+use crate::domain::pty_keys::reaches_program;
 use crate::domain::strip::Strip;
 use crate::domain::strip_keys::{Chord, StripAction, strip_action};
 use crate::domain::working_dir::Locality;
@@ -336,7 +336,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                     .map_err(KeyFailed::Clipboard)?;
                 typed_into = match pressed {
                     // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.
-                    Pressed::Terminal => view.session().filter(|_| writes_to_pty(&stroke.input)),
+                    Pressed::Terminal => view.session().filter(|_| reaches_program(&stroke.input)),
                     // Starting copy mode writes nothing into the PTY, yet setting out to read the terminal says as much as typing into it.
                     Pressed::EnteredCopyMode => view.session(),
                     Pressed::CopyMode => None,
