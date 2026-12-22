@@ -115,6 +115,7 @@ mod tests {
             content: SavedPane::Terminal(SavedTerminal {
                 session,
                 command: None,
+                directory: None,
             }),
             place: Place {
                 index: 0,

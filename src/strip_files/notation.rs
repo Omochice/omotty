@@ -5,13 +5,15 @@
 //!   "version": 1,
 //!   "columns": [
 //!     { "width": "half", "shows": "dashboard" },
-//!     { "width": "full", "shows": { "terminal": { "session": "0190…", "command": ["make", "test"] } } },
+//!     { "width": "full", "shows": { "terminal": { "session": "0190…", "command": ["make", "test"], "directory": "/src" } } },
 //!     { "width": "half", "shows": { "page": "https://example.com/" } }
 //!   ],
 //!   "focused": 1,
 //!   "closing": []
 //! }
 //! ```
+
+use std::path::PathBuf;
 
 use anyhow::Context as _;
 use omotty_core::domain::strip::{Column, Width};
@@ -66,6 +68,8 @@ struct TerminalText {
     /// The program and its arguments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     command: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory: Option<PathBuf>,
 }
 
 /// `strip` as text for [`strip`] to read.
@@ -99,6 +103,11 @@ fn terminal_text(terminal: &SavedTerminal) -> TerminalText {
             let program = std::iter::once(&command.program);
             program.chain(&command.args).cloned().collect()
         }),
+        // JSON has no way to write a path that is no text, and the rest is worth keeping without it.
+        directory: terminal
+            .directory
+            .clone()
+            .filter(|directory| directory.to_str().is_some()),
     }
 }
 
@@ -142,6 +151,7 @@ fn column(written: ColumnText) -> anyhow::Result<Column<SavedPane>> {
             PaneText::Terminal(terminal) => SavedPane::Terminal(SavedTerminal {
                 session: session(&terminal.session)?,
                 command: terminal.command.map(command).transpose()?,
+                directory: terminal.directory,
             }),
             PaneText::Page(address) => SavedPane::Page(
                 Url::parse(&address).with_context(|| format!("{address} is no address"))?,
@@ -180,6 +190,7 @@ mod tests {
                             program: "claude".to_owned(),
                             args: vec!["say \"hi\"\n".to_owned(), String::new()],
                         }),
+                        directory: Some(PathBuf::from("/srv/ちぃ")),
                     }),
                 ),
                 column(
@@ -195,6 +206,22 @@ mod tests {
     #[test]
     fn a_strip_is_read_as_it_was_written() {
         assert_eq!(strip(&text(&every_kind())).unwrap(), every_kind());
+    }
+
+    #[test]
+    fn a_directory_that_is_no_text_is_left_out() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let mut saved = every_kind();
+        let SavedPane::Terminal(terminal) = &mut saved.columns[2].item else {
+            panic!("the third column is a terminal");
+        };
+        terminal.directory = Some(std::ffi::OsString::from_vec(vec![b'/', 0xff]).into());
+        let read = strip(&text(&saved)).unwrap();
+        let SavedPane::Terminal(terminal) = &mut saved.columns[2].item else {
+            panic!("the third column is a terminal");
+        };
+        terminal.directory = None;
+        assert_eq!(read, saved);
     }
 
     #[test]

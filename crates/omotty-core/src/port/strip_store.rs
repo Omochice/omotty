@@ -1,5 +1,7 @@
 //! Where the columns of a window are kept for its next start.
 
+use std::path::PathBuf;
+
 use crate::domain::strip::Column;
 use crate::port::pages::Url;
 use crate::port::terminals::Command;
@@ -18,10 +20,7 @@ pub enum SavedPane {
 impl SavedPane {
     /// A terminal of which nothing but its `session` is known.
     pub fn attached_to(session: u128) -> Self {
-        Self::Terminal(SavedTerminal {
-            session,
-            command: None,
-        })
+        Self::Terminal(SavedTerminal::of(session))
     }
 }
 
@@ -32,6 +31,19 @@ pub struct SavedTerminal {
     pub session: u128,
     /// The command it ran in place of a shell.
     pub command: Option<Command>,
+    /// The directory to start in once the session is gone, as far as one is known.
+    pub directory: Option<PathBuf>,
+}
+
+impl SavedTerminal {
+    /// A terminal of which nothing but its `session` is known.
+    pub fn of(session: u128) -> Self {
+        Self {
+            session,
+            command: None,
+            directory: None,
+        }
+    }
 }
 
 /// The strip of a window as it is kept.

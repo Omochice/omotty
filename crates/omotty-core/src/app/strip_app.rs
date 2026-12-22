@@ -12,7 +12,7 @@ use crate::app::column_finder::{Candidate, ColumnFinder};
 use crate::app::dashboard::{Dashboard, Row, terminal_headline};
 use crate::app::notice::Notice;
 use crate::app::page_control::PageControl;
-use crate::app::restore;
+use crate::app::restore::{self, Opening};
 use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::attention::{Attention, Gaze};
@@ -318,7 +318,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Opens the columns of `strip` in place of those there are, telling which could not be opened.
-    fn restore(&mut self, strip: Strip<SavedPane>) -> Result<Vec<String>, T::Error>
+    fn restore(&mut self, strip: Strip<Opening>) -> Result<Vec<String>, T::Error>
     where
         P::Error: fmt::Display,
     {
@@ -328,9 +328,13 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let was_focused = strip.focused_index();
         for (index, Column { item, width }) in strip.into_columns().into_iter().enumerate() {
             let item = match item {
-                SavedPane::Dashboard => Pane::Dashboard,
-                SavedPane::Terminal(terminal) => self.attach_again(terminal)?,
-                SavedPane::Page(url) => match self.load_again(url.clone()) {
+                Opening::Dashboard => Pane::Dashboard,
+                Opening::Session(terminal) => self.attach_again(terminal)?,
+                Opening::Shell(directory) => {
+                    let cwd = directory.or_else(|| self.here.home.clone());
+                    self.terminal(Start::Create { cwd })?
+                }
+                Opening::Page(url) => match self.load_again(url.clone()) {
                     Ok(page) => page,
                     // The window is of use without the page.
                     Err(err) => {
@@ -370,7 +374,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let mut columns = Vec::new();
         let mut focused = 0;
         for (index, column) in strip.columns().iter().enumerate() {
-            let Some(item) = saved(&column.item) else {
+            let Some(item) = self.saved(&column.item) else {
                 continue;
             };
             if index <= strip.focused_index() {
@@ -1123,7 +1127,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Opens a terminal on a new session whose shell starts where the shell of the focused terminal is.
     fn open_new_terminal(&mut self) -> Result<(), T::Error> {
         let cwd = self.new_shell_directory();
-        self.open_terminal(Start::Create { cwd })
+        let terminal = self.terminal(Start::Create { cwd })?;
+        self.workspace.strip_mut().open(terminal);
+        Ok(())
     }
 
     /// Where a new shell starts: the directory the focused terminal is in, or the home directory.
@@ -1199,17 +1205,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         Ok(())
     }
 
-    fn open_terminal(&mut self, start: Start) -> Result<(), T::Error> {
+    /// A terminal whose session starts as `start` says, in no column yet.
+    fn terminal(&mut self, start: Start) -> Result<PaneOf<T, P>, T::Error> {
         let origin = Origin::of(&start);
         let id = self.ids.allocate();
-        let view = Box::new(self.terminals.open(id, start, self.font_size)?);
-        self.workspace.strip_mut().open(Pane::Terminal {
+        Ok(Pane::Terminal {
             id,
-            view,
+            view: Box::new(self.terminals.open(id, start, self.font_size)?),
             control: Box::default(),
             origin,
-        });
-        Ok(())
+        })
     }
 
     fn close_focused(&mut self) -> Flow {
@@ -1232,7 +1237,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let content = if self.settings.bring_back_within.is_zero() {
             None
         } else {
-            saved_unless_lost(&pane)
+            self.saved_unless_lost(&pane)
         };
         match (pane, &content) {
             // Dropped alone, which leaves the session running.
@@ -1272,19 +1277,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Shows the session of `saved` again.
     // Under a new name rather than its old one, as events of the terminal that showed it before may still be on their way.
     fn attach_again(&mut self, saved: SavedTerminal) -> Result<PaneOf<T, P>, T::Error> {
-        let SavedTerminal { session, command } = saved;
-        let id = self.ids.allocate();
-        let start = Start::Attach(session);
-        let origin = Origin {
-            command,
-            ..Origin::of(&start)
-        };
-        Ok(Pane::Terminal {
-            id,
-            view: Box::new(self.terminals.open(id, start, self.font_size)?),
-            control: Box::default(),
-            origin,
-        })
+        let mut terminal = self.terminal(Start::Attach(saved.session))?;
+        if let Pane::Terminal { origin, .. } = &mut terminal {
+            origin.command = saved.command;
+            origin.directory = saved.directory;
+        }
+        Ok(terminal)
     }
 
     /// Loads the page at `url` anew.
@@ -1295,6 +1293,33 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             view: Box::new(self.pages.open(id, url)?),
             control: PageControl::default(),
             asked_by: None,
+        })
+    }
+
+    /// What it takes to bring `pane` back once it is closed, or `None` when closing it takes nothing away.
+    fn saved_unless_lost(&self, pane: &PaneOf<T, P>) -> Option<SavedPane> {
+        match pane {
+            // One that lost its session has nothing left that closing it would take away.
+            Pane::Terminal { control, .. } if control.lost().is_some() => None,
+            _ => self.saved(pane),
+        }
+    }
+
+    /// What it takes to show `pane` again, or `None` while that is not known yet and once there is nothing to show.
+    fn saved(&self, pane: &PaneOf<T, P>) -> Option<SavedPane> {
+        Some(match pane {
+            Pane::Terminal { origin, .. } if origin.ended => return None,
+            Pane::Terminal { origin, .. } => SavedPane::Terminal(SavedTerminal {
+                session: pane.session()?,
+                command: origin.command.clone(),
+                directory: match origin.command {
+                    // It runs again where it was started, wherever it went from there.
+                    Some(_) => origin.directory.clone(),
+                    None => self.directory(pane),
+                },
+            }),
+            Pane::Page { view, .. } => SavedPane::Page(view.url()?),
+            Pane::Dashboard => SavedPane::Dashboard,
         })
     }
 
@@ -1313,28 +1338,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             Pane::Dashboard => {}
         }
     }
-}
-
-/// What it takes to bring `pane` back once it is closed, or `None` when closing it takes nothing away.
-fn saved_unless_lost(pane: &Pane<impl Terminal, impl Page>) -> Option<SavedPane> {
-    match pane {
-        // One that lost its session has nothing left that closing it would take away.
-        Pane::Terminal { control, .. } if control.lost().is_some() => None,
-        _ => saved(pane),
-    }
-}
-
-/// What it takes to show `pane` again, or `None` while that is not known yet and once there is nothing to show.
-fn saved(pane: &Pane<impl Terminal, impl Page>) -> Option<SavedPane> {
-    Some(match pane {
-        Pane::Terminal { origin, .. } if origin.ended => return None,
-        Pane::Terminal { origin, .. } => SavedPane::Terminal(SavedTerminal {
-            session: pane.session()?,
-            command: origin.command.clone(),
-        }),
-        Pane::Page { view, .. } => SavedPane::Page(view.url()?),
-        Pane::Dashboard => SavedPane::Dashboard,
-    })
 }
 
 #[cfg(test)]
@@ -2677,10 +2680,11 @@ mod tests {
         assert_eq!(store.borrow().kept[0].focused, 0);
         log.borrow().sessions[0].set(Some(9));
         app.keep_columns().unwrap();
-        assert_eq!(
-            store.borrow().kept[1].columns[1].item,
-            SavedPane::attached_to(9)
-        );
+        let shell = SavedPane::Terminal(SavedTerminal {
+            directory: Some(PathBuf::from("/home/me")),
+            ..SavedTerminal::of(9)
+        });
+        assert_eq!(store.borrow().kept[1].columns[1].item, shell);
         assert_eq!(store.borrow().kept[1].focused, 1);
     }
 
@@ -2712,12 +2716,35 @@ mod tests {
         let running = SavedPane::Terminal(SavedTerminal {
             session: 5,
             command: Some(command),
+            directory: Some(PathBuf::from("/srv")),
         });
         assert_eq!(store.borrow().kept[0].columns[2].item, running);
         let (pane, _) = log.borrow().opened[1];
         end_session(&mut app, pane, SessionEnd::Exited);
         app.keep_columns().unwrap();
         assert_eq!(store.borrow().kept[1].columns.len(), 2);
+    }
+
+    #[test]
+    fn after_the_daemon_restarted_shells_start_where_they_were_and_a_command_is_offered() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, log, _) = app_that_recalls(&store, &[4], &Rc::default());
+        report_cwd(&mut app, &log, "file:///srv/work");
+        ask(&mut app, 4, Wanted::Terminal(run_make()));
+        log.borrow().sessions[1].set(Some(5));
+        app.keep_columns().unwrap();
+        close_window(&store);
+        let (mut app, log, _) = app_that_recalls(&store, &[], &Rc::default());
+        assert_eq!(starts(&log), [create_in("/srv/work"), Start::Attach(5)]);
+        assert_eq!(app.strip().focused_index(), 1);
+        let (command, _) = log.borrow().opened[1];
+        end_session(&mut app, command, lost(false));
+        app.keep_columns().unwrap();
+        let kept = store.borrow().kept[0].columns.last().unwrap().item.clone();
+        assert!(matches!(kept, SavedPane::Terminal(terminal) if terminal.command.is_some()));
+        press(&mut app, ALT, "l");
+        press_enter(&mut app);
+        assert_eq!(log.borrow().opened[2], (command, run_make()));
     }
 
     #[test]
