@@ -19,6 +19,7 @@ use winit::keyboard::ModifiersState;
 use crate::input::chord::modifiers as held;
 use crate::system_clipboard::SystemClipboard;
 use crate::ui::dashboard;
+use crate::ui::finder::FinderView;
 use crate::ui::notice;
 use crate::ui::page::PageViews;
 use crate::ui::prompt::{self, Prompt, PromptAction};
@@ -39,6 +40,7 @@ pub struct StripView {
     pages: PageViews,
     /// The text typed to look for in the focused terminal.
     search: Prompt,
+    finder: FinderView,
     pointer: Pointer,
 }
 
@@ -50,6 +52,7 @@ impl StripView {
             opacity,
             pages: PageViews::default(),
             search: Prompt::default(),
+            finder: FinderView::default(),
             pointer: Pointer::new(lines_per_notch),
         }
     }
@@ -171,6 +174,10 @@ impl StripView {
         }
         if !searching {
             self.search.hide();
+        }
+        if self.finder.paint(app, ui) {
+            // All of the window rather than the finder alone, because a press beside it closes it and is not meant for what lies there.
+            prompt_px = Some(area * pixels_per_point);
         }
         self.pointer.painted(areas, prompt_px.map(core_rect));
         // Applied once the panes are no longer borrowed, because acting on the prompt reaches into the strip.

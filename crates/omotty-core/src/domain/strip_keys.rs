@@ -55,6 +55,8 @@ pub enum StripAction {
     FocusDashboard,
     /// Asks for the focus back on the column that had it before.
     FocusPrevious,
+    /// Asks for the prompt that finds a column by its name, or for it to go when it is open.
+    FindColumn,
 }
 
 /// The place of a column counted from the left, with the dashboard left out.
@@ -102,6 +104,7 @@ name_actions!(StripAction {
     FocusNumber(ColumnNumber::Nine) => "focus-9",
     FocusDashboard => "focus-dashboard",
     FocusPrevious => "focus-previous",
+    FindColumn => "find-column",
 });
 
 /// The chords bound to strip actions unless the user says otherwise.
@@ -135,6 +138,7 @@ pub fn strip_bindings() -> Bindings<StripAction> {
         // The digit left over, as the dashboard is the one column without a number.
         bound(ALT, "0", StripAction::FocusDashboard),
         bound(ALT, "a", StripAction::FocusPrevious),
+        bound(ALT, "g", StripAction::FindColumn),
     ])
 }
 
@@ -252,6 +256,11 @@ mod tests {
     #[test]
     fn alt_a_goes_back_to_the_column_before() {
         assert_eq!(asked(keystroke("a", ALT)), Some(StripAction::FocusPrevious));
+    }
+
+    #[test]
+    fn alt_g_finds_a_column() {
+        assert_eq!(asked(keystroke("g", ALT)), Some(StripAction::FindColumn));
     }
 
     #[test]
