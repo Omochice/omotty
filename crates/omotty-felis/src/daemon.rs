@@ -13,16 +13,24 @@ use crate::session::{self, Session};
 pub struct Daemon {
     runtime: tokio::runtime::Handle,
     events: Arc<dyn EventSink>,
+    environment: Vec<(String, String)>,
     /// Destroy requests of closed columns, kept so that quitting waits for them rather than dropping them with the runtime.
     destroying: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl Daemon {
     /// Reaches the daemon with connections run on `runtime`, whose events go to `events`.
-    pub fn new(runtime: tokio::runtime::Handle, events: Arc<dyn EventSink>) -> Self {
+    ///
+    /// New sessions start with the variables in `environment` on top of the environment of this process.
+    pub fn new(
+        runtime: tokio::runtime::Handle,
+        events: Arc<dyn EventSink>,
+        environment: Vec<(String, String)>,
+    ) -> Self {
         Self {
             runtime,
             events,
+            environment,
             destroying: Vec::new(),
         }
     }
@@ -45,7 +53,15 @@ impl Daemon {
 
     /// Creates or attaches a session of `rows` by `cols` cells as `start` says, whose events name `pane`.
     pub fn session(&self, pane: PaneId, start: Start, rows: u16, cols: u16) -> Session {
-        Session::spawn(&self.runtime, self.events.clone(), pane, start, rows, cols)
+        Session::spawn(
+            &self.runtime,
+            self.events.clone(),
+            pane,
+            start,
+            self.environment.clone(),
+            rows,
+            cols,
+        )
     }
 
     /// Asks the daemon to end `session` and its shell, keeping the request for [`Self::wait_for_destroys`].

@@ -8,6 +8,7 @@ mod locality;
 mod look;
 mod page_directory;
 mod request;
+mod session_environment;
 mod system_clipboard;
 mod system_notifier;
 mod ui;
@@ -147,7 +148,11 @@ impl App {
         );
         let spawner = TerminalSpawner {
             egui: egui.clone(),
-            daemon: Daemon::new(self.runtime.handle().clone(), self.events.clone()),
+            daemon: Daemon::new(
+                self.runtime.handle().clone(),
+                self.events.clone(),
+                session_environment::added(),
+            ),
             scale_factor: window.scale_factor() as f32,
             max_texture_side: gpu.max_texture_side(),
             look,

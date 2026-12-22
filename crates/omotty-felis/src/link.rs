@@ -65,6 +65,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 ///
 /// A connection that breaks is made again, and only when that fails is the session lost.
 ///
+/// A session created starts with the variables in `environment` on top of the environment of this process.
 /// `id` is set once the daemon has answered for the session, and what arrives on `input` is written to it.
 /// Returns nothing once nobody is left to tell.
 pub(crate) async fn run(
@@ -73,10 +74,11 @@ pub(crate) async fn run(
     input: mpsc::UnboundedReceiver<InputMsg>,
     events: &dyn EventSink,
     start: Start,
+    environment: Vec<(String, String)>,
     dims: RequestedDims,
 ) -> Option<SessionEnd> {
     let mut outbox = Outbox::new(input, dims);
-    let mut conn = match open(id, start, dims).await {
+    let mut conn = match open(id, start, environment, dims).await {
         Ok(conn) => conn,
         Err(NotOpened { reason, may_go_on }) => return Some(lost(&reason, may_go_on)),
     };
@@ -214,6 +216,7 @@ struct NotOpened {
 async fn open(
     id: &OnceLock<u128>,
     start: Start,
+    environment: Vec<(String, String)>,
     dims: RequestedDims,
 ) -> Result<CarrierConnection, NotOpened> {
     let attaching = matches!(start, Start::Attach(_));
@@ -250,7 +253,10 @@ async fn open(
         }
     };
     let info = conn
-        .create_with(args)
+        .create_with(SpawnArgs {
+            env: environment,
+            ..args
+        })
         .await
         .context("create a session")
         .map_err(unreachable)?;
