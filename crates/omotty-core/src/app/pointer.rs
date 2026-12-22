@@ -1,6 +1,9 @@
 //! What the pointer is on in the strip as it was painted last, and where a press, a release or a move of it goes.
 
+use std::time::Instant;
+
 use crate::app::strip_app::StripApp;
+use crate::domain::click_streak::ClickStreak;
 use crate::domain::geometry::{Point, Rect};
 use crate::domain::pane_id::PaneId;
 use crate::domain::pointer::{HeldButtons, PointerButton};
@@ -26,7 +29,10 @@ pub enum Shows {
         pane: PaneId,
     },
     /// The dashboard.
-    Dashboard,
+    Dashboard {
+        /// The rows, each with the column it stands for.
+        rows: Vec<(PaneId, Rect)>,
+    },
     /// A page.
     Page {
         /// Names the column.
@@ -55,6 +61,7 @@ pub struct Pointer {
     /// The columns in view.
     areas: Vec<Area>,
     held: HeldButtons<PaneId>,
+    clicks: ClickStreak<PaneId>,
 }
 
 impl Default for Pointer {
@@ -63,6 +70,7 @@ impl Default for Pointer {
             at: Point { x: 0.0, y: 0.0 },
             areas: Vec::new(),
             held: HeldButtons::default(),
+            clicks: ClickStreak::default(),
         }
     }
 }
@@ -86,11 +94,13 @@ impl Pointer {
 
     /// Presses `button`, which focuses the column under the pointer and which a page there hears of.
     ///
+    /// On a row of the dashboard the left button selects the row, and a double click focuses the column the row stands for.
     /// While another button is held, the press goes where the press of that one went.
     pub fn press<T: Terminals, P: Pages, C: Clipboard>(
         &mut self,
         app: &mut StripApp<T, P, C>,
         button: PointerButton,
+        now: Instant,
     ) -> Option<OnPage> {
         let on_page = self.target();
         if let Some(OnPage { pane, .. }) = on_page {
@@ -99,9 +109,21 @@ impl Pointer {
         } else if self.held.first().is_none()
             && let Some(area) = self.area()
         {
-            match area.shows {
-                Shows::Terminal { pane } | Shows::Page { pane, .. } => app.focus_pane(pane),
-                Shows::Dashboard => app.focus_dashboard(),
+            match &area.shows {
+                Shows::Terminal { pane } | Shows::Page { pane, .. } => app.focus_pane(*pane),
+                Shows::Dashboard { rows } => {
+                    app.focus_dashboard();
+                    let row = rows.iter().find(|(_, row)| row.contains(self.at));
+                    if let Some(&(pane, _)) = row
+                        && button == PointerButton::Left
+                    {
+                        app.select_on_dashboard(pane);
+                        // A double click rather than a click on the row selected already, because one is selected before anybody has clicked.
+                        if self.clicks.click(pane, now) == 2 {
+                            app.focus_pane(pane);
+                        }
+                    }
+                }
             }
         }
         on_page
@@ -189,7 +211,9 @@ mod tests {
     use crate::domain::settings::Settings;
     use crate::domain::working_dir::Locality;
     use crate::port::desktop::Desktop;
+    use crate::port::event::AppEvent;
     use crate::port::pages::Url;
+    use crate::port::terminals::SessionEnd;
     use PointerButton::{Left, Right};
 
     /// A strip of the dashboard, two terminals and a page, each 100 pixels wide and right of the one before, with the pointer over it.
@@ -198,6 +222,7 @@ mod tests {
         pointer: Pointer,
         terminals: [PaneId; 2],
         page: PaneId,
+        now: Instant,
     }
 
     const DASHBOARD: f64 = 50.0;
@@ -233,7 +258,9 @@ mod tests {
             pointer: Pointer::default(),
             terminals,
             page,
+            now: Instant::now(),
         };
+        rig.app.list_columns_on_the_dashboard();
         rig.paint();
         rig
     }
@@ -243,7 +270,12 @@ mod tests {
             let column = |index: u8| rect(100.0 * f64::from(index), 0.0, 100.0, 100.0);
             let [first, second] = self.terminals;
             let shown = [
-                Shows::Dashboard,
+                Shows::Dashboard {
+                    rows: vec![
+                        (first, rect(0.0, 20.0, 100.0, 20.0)),
+                        (second, rect(0.0, 40.0, 100.0, 20.0)),
+                    ],
+                },
                 Shows::Terminal { pane: first },
                 Shows::Terminal { pane: second },
                 Shows::Page {
@@ -261,7 +293,17 @@ mod tests {
 
         fn press_at(&mut self, x: f64, y: f64, button: PointerButton) -> Option<OnPage> {
             self.pointer.moved(point(x, y));
-            self.pointer.press(&mut self.app, button)
+            self.pointer.press(&mut self.app, button, self.now)
+        }
+
+        fn click_at(&mut self, x: f64, y: f64) {
+            self.press_at(x, y, Left);
+            self.pointer.release(Left);
+        }
+
+        fn selected(&mut self) -> Option<PaneId> {
+            let dashboard = self.app.panes_mut().1;
+            Some(dashboard.rows()[dashboard.selected()?].key)
         }
 
         fn focused(&self) -> usize {
@@ -279,6 +321,49 @@ mod tests {
                 assert_eq!(rig.focused(), index, "{x} {button:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_click_on_a_row_of_the_dashboard_selects_it_and_a_double_click_focuses_its_column() {
+        let mut rig = rig();
+        rig.click_at(DASHBOARD, 50.0);
+        assert_eq!(rig.focused(), 0);
+        assert_eq!(rig.selected(), Some(rig.terminals[1]));
+        rig.click_at(DASHBOARD, 50.0);
+        assert_eq!(rig.focused(), 2);
+    }
+
+    #[test]
+    fn two_clicks_on_different_rows_are_no_double_click() {
+        let mut rig = rig();
+        rig.click_at(DASHBOARD, 50.0);
+        rig.click_at(DASHBOARD, 30.0);
+        assert_eq!(rig.focused(), 0);
+        assert_eq!(rig.selected(), Some(rig.terminals[0]));
+    }
+
+    #[test]
+    fn another_button_or_a_click_off_the_rows_selects_nothing() {
+        let mut rig = rig();
+        rig.click_at(DASHBOARD, 50.0);
+        rig.press_at(DASHBOARD, 30.0, Right);
+        rig.click_at(DASHBOARD, 90.0);
+        assert_eq!(rig.selected(), Some(rig.terminals[1]));
+    }
+
+    #[test]
+    fn a_click_on_the_dashboard_goes_by_the_rows_painted_last() {
+        let mut rig = rig();
+        let [first, second] = rig.terminals;
+        rig.app.focus_pane(first);
+        let end = SessionEnd::Exited;
+        rig.app.handle(AppEvent::SessionEnded { pane: first, end });
+        rig.app.list_columns_on_the_dashboard();
+        rig.click_at(DASHBOARD, 50.0);
+        assert_eq!(rig.selected(), Some(second));
+        rig.click_at(DASHBOARD, 30.0);
+        rig.click_at(DASHBOARD, 30.0);
+        assert_eq!(rig.focused(), 0);
     }
 
     #[test]
@@ -307,7 +392,7 @@ mod tests {
             at: point(0.0, 48.0),
         });
         assert_eq!(rig.pointer.moved(point(FIRST, 50.0)), on_edge);
-        assert_eq!(rig.pointer.press(&mut rig.app, Right), on_edge);
+        assert_eq!(rig.pointer.press(&mut rig.app, Right, rig.now), on_edge);
         assert_eq!(rig.focused(), 3);
         assert_eq!(rig.pointer.release(Left), on_edge);
         assert_eq!(rig.pointer.release(Right), on_edge);

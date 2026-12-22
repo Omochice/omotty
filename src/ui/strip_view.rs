@@ -1,5 +1,7 @@
 //! Terminals, pages and the dashboard in columns side by side that scroll horizontally to keep the focused one in view.
 
+use std::time::Instant;
+
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 use omotty_core::app::copying::Copying;
 use omotty_core::app::pointer::{Area, OnPage, Pointer, Shows};
@@ -142,8 +144,13 @@ impl StripView {
                     }
                 }
                 Pane::Dashboard => {
-                    dashboard::paint(state, &painter, inner, self.opacity);
-                    Shows::Dashboard
+                    let rows = dashboard::paint(state, &painter, inner, self.opacity);
+                    Shows::Dashboard {
+                        rows: rows
+                            .into_iter()
+                            .map(|(pane, row)| (pane, core_rect(row * pixels_per_point)))
+                            .collect(),
+                    }
                 }
             };
             areas.push(Area {
@@ -206,7 +213,7 @@ impl StripView {
             MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => return,
         };
         let on_page = if pressed {
-            self.pointer.press(app, button)
+            self.pointer.press(app, button, Instant::now())
         } else {
             self.pointer.release(button)
         };
