@@ -790,6 +790,7 @@ mod tests {
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{hard, screen};
     use crate::domain::scroll::PromptJump;
+    use crate::domain::settings::KeyPlace;
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
     use crate::port::column_request::Reply;
@@ -1228,6 +1229,20 @@ mod tests {
         press(&mut app, ALT, "h");
         press(&mut app, Modifiers::default(), "b");
         assert_eq!(log.borrow().keys, vec![typed("a")]);
+    }
+
+    #[test]
+    fn a_strip_chord_the_user_gave_back_goes_to_the_focused_terminal() {
+        let (mut app, log) = app_with(&[]);
+        let keys = &mut app.settings.keys;
+        keys.set(KeyPlace::Strip, "alt+b", "unbind").unwrap();
+        press(&mut app, ALT, "b");
+        assert_eq!(app.strip().len(), 2);
+        let alt_b = KeyInput {
+            modifiers: ALT,
+            ..typed("b")
+        };
+        assert_eq!(log.borrow().keys, vec![alt_b]);
     }
 
     /// Reports `state` for the session of the terminal opened first.

@@ -1,11 +1,33 @@
 //! omotty's own settings file, `omotty/config.toml` in the XDG configuration directory.
+//!
+//! Everything in it is optional.
+//! A key in it is added to those omotty has from the start or takes the place of one, and `unbind` gives one back.
+//!
+//! ```toml
+//! home = "https://example.com/"
+//!
+//! [keys.strip]
+//! "alt+left" = "focus-left"
+//! "alt+b" = "unbind"
+//!
+//! [keys.terminal]
+//! "cmd+shift+c" = "copy-mode"
+//!
+//! # The keys of a page and of copy mode are named by the text they type.
+//! [keys.page]
+//! "ge" = "bottom"
+//!
+//! [keys.copy-mode]
+//! "Y" = "copy"
+//! "ctrl+f" = "half-screen-down"
+//! ```
 
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::Path;
 
-use omotty_core::domain::settings::Settings;
+use omotty_core::domain::settings::{KeyPlace, Keys, Settings};
 use omotty_core::port::pages::Url;
 use toml::de::{DeTable, DeValue};
 
@@ -115,9 +137,59 @@ impl<'a> Reader<'a> {
         for entry in self.entries(document) {
             match entry.key {
                 "home" => self.home(&entry, settings),
-                key => self.report(entry.line, format!("there is no setting \"{key}\"")),
+                "keys" => {
+                    if let Some(places) = self.table(&entry) {
+                        self.keys(places, &mut settings.keys);
+                    }
+                }
+                _ => self.unknown(&entry, ""),
             }
         }
+    }
+
+    fn keys(&mut self, places: &DeTable<'_>, keys: &mut Keys) {
+        for entry in self.entries(places) {
+            let place = match entry.key {
+                "strip" => KeyPlace::Strip,
+                "terminal" => KeyPlace::Terminal,
+                "page" => KeyPlace::Page,
+                "copy-mode" => KeyPlace::CopyMode,
+                _ => {
+                    self.unknown(&entry, "keys.");
+                    continue;
+                }
+            };
+            let Some(bindings) = self.table(&entry) else {
+                continue;
+            };
+            for binding in self.entries(bindings) {
+                let Some(action) = binding.value.as_str() else {
+                    self.report(
+                        binding.line,
+                        format!("\"{}\" needs the name of an action", binding.key),
+                    );
+                    continue;
+                };
+                if let Err(bad) = keys.set(place, binding.key, action) {
+                    self.report(binding.line, format!("\"{}\": {bad}", binding.key));
+                }
+            }
+        }
+    }
+
+    /// The table `entry` holds, or `None` once it is reported to hold something else.
+    fn table<'t>(&mut self, entry: &Entry<'t>) -> Option<&'t DeTable<'t>> {
+        let table = entry.value.as_table();
+        if table.is_none() {
+            self.report(entry.line, format!("{} is not a table", entry.key));
+        }
+        table
+    }
+
+    /// Reports that no setting has the key of `entry`, found in the table that `prefix` leads to.
+    fn unknown(&mut self, entry: &Entry<'_>, prefix: &str) {
+        let key = entry.key;
+        self.report(entry.line, format!("there is no setting \"{prefix}{key}\""));
     }
 
     fn home(&mut self, entry: &Entry<'_>, settings: &mut Settings) {
@@ -191,6 +263,74 @@ mod tests {
         assert_eq!(
             loaded.problems,
             vec!["config.toml line 1: there is no setting \"colour\""]
+        );
+    }
+
+    #[test]
+    fn keys_are_set_where_their_table_says() {
+        let loaded = parse(
+            r#"
+[keys.strip]
+"alt+b" = "unbind"
+"alt+left" = "focus-left"
+
+[keys.terminal]
+"alt+v" = "copy-mode"
+
+[keys.page]
+"ge" = "bottom"
+
+[keys.copy-mode]
+"Y" = "copy"
+"#,
+        );
+        let mut keys = Keys::default();
+        for (place, written, action) in [
+            (KeyPlace::Strip, "alt+b", "unbind"),
+            (KeyPlace::Strip, "alt+left", "focus-left"),
+            (KeyPlace::Terminal, "alt+v", "copy-mode"),
+            (KeyPlace::Page, "ge", "bottom"),
+            (KeyPlace::CopyMode, "Y", "copy"),
+        ] {
+            keys.set(place, written, action).unwrap();
+        }
+        assert_eq!(loaded.settings.keys, keys);
+        assert_eq!(loaded.problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_bound_is_a_problem_and_the_others_apply() {
+        let loaded = parse(
+            r#"
+[keys.strip]
+"alt+x" = "explode"
+"hyper+x" = "close"
+"alt+y" = 3
+"alt+z" = "close"
+
+[keys.menu]
+"#,
+        );
+        let mut keys = Keys::default();
+        keys.set(KeyPlace::Strip, "alt+z", "close").unwrap();
+        assert_eq!(loaded.settings.keys, keys);
+        assert_eq!(
+            loaded.problems,
+            vec![
+                "config.toml line 3: \"alt+x\": there is no action \"explode\"",
+                "config.toml line 4: \"hyper+x\": there is no modifier \"hyper\", only ctrl, alt, shift and cmd",
+                "config.toml line 5: \"alt+y\" needs the name of an action",
+                "config.toml line 8: there is no setting \"keys.menu\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_value_where_a_table_belongs_is_a_problem() {
+        let loaded = parse("keys = 1");
+        assert_eq!(
+            loaded.problems,
+            vec!["config.toml line 1: keys is not a table"]
         );
     }
 

@@ -1,5 +1,6 @@
 //! The chords omotty answers to on a terminal, ahead of the program in it.
 
+use crate::domain::action_name::NamedAction;
 use crate::domain::bindings::Bindings;
 use crate::domain::scroll::{PromptJump, Scroll};
 use crate::domain::strip_keys::{ALT, CMD, Chord, SHIFT};
@@ -17,6 +18,22 @@ pub enum TerminalAction {
     JumpToPrompt(PromptJump),
     /// Labels the links on screen, for one to be opened by typing its label.
     Links,
+}
+
+impl NamedAction for TerminalAction {
+    const NAMES: &'static [(&'static str, Self)] = &[
+        ("copy-mode", Self::CopyMode),
+        ("paste", Self::Paste),
+        ("scroll-down", Self::Scroll(Scroll::StepDown)),
+        ("scroll-up", Self::Scroll(Scroll::StepUp)),
+        ("half-page-down", Self::Scroll(Scroll::HalfPageDown)),
+        ("half-page-up", Self::Scroll(Scroll::HalfPageUp)),
+        ("top", Self::Scroll(Scroll::Top)),
+        ("bottom", Self::Scroll(Scroll::Bottom)),
+        ("previous-prompt", Self::JumpToPrompt(PromptJump::Previous)),
+        ("next-prompt", Self::JumpToPrompt(PromptJump::Next)),
+        ("links", Self::Links),
+    ];
 }
 
 /// The chords bound to terminal actions unless the user says otherwise.

@@ -52,6 +52,12 @@ impl<A: Copy> Sequences<A> {
         }
         Typed::Unbound
     }
+
+    /// Every action some sequence asks for.
+    #[cfg(test)]
+    pub(crate) fn actions(&self) -> impl Iterator<Item = A> {
+        self.bound.iter().map(|&(_, action)| action)
+    }
 }
 
 #[cfg(test)]

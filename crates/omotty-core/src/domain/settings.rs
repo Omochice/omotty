@@ -1,9 +1,13 @@
 //! What the user can have otherwise than omotty has it from the start.
 
+use std::fmt;
+
 use url::Url;
 
+use crate::domain::action_name::NamedAction;
 use crate::domain::bindings::Bindings;
 use crate::domain::copy_mode_keys::{CopyCommand, copy_bindings};
+use crate::domain::key_notation::{BadKeys, WrittenChord, typed_sequence};
 use crate::domain::page_keys::{PageCommand, page_sequences};
 use crate::domain::sequences::Sequences;
 use crate::domain::strip_keys::{StripAction, strip_bindings};
@@ -53,12 +57,176 @@ impl Default for Keys {
     }
 }
 
+/// Where a key works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyPlace {
+    /// Where [`Keys::strip`] do.
+    Strip,
+    /// Where [`Keys::terminal`] do.
+    Terminal,
+    /// Where [`Keys::page`] do.
+    Page,
+    /// Where [`Keys::copy_mode`] do.
+    CopyMode,
+}
+
+/// Why a key the user chose for an action cannot have it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BadBinding {
+    /// The keys are not written as keys are at that place.
+    Keys(BadKeys),
+    /// No action has this name at that place.
+    Action(String),
+}
+
+impl fmt::Display for BadBinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Keys(bad) => bad.fmt(f),
+            Self::Action(name) => write!(f, "there is no action \"{name}\""),
+        }
+    }
+}
+
+/// The name that stands for no action, so that a key omotty has bound from the start can be given back.
+const UNBIND: &str = "unbind";
+
+impl Keys {
+    /// Has `keys` ask for the action named `action` at `place`, or for nothing when that is `unbind`.
+    ///
+    /// # Errors
+    /// Fails when `keys` or `action` name nothing there, which leaves every key as it was.
+    pub fn set(&mut self, place: KeyPlace, keys: &str, action: &str) -> Result<(), BadBinding> {
+        match place {
+            KeyPlace::Strip => set_chord(&mut self.strip, &pressed(keys)?, action),
+            KeyPlace::Terminal => set_chord(&mut self.terminal, &pressed(keys)?, action),
+            KeyPlace::CopyMode => {
+                let chord = WrittenChord::typed(keys).map_err(BadBinding::Keys)?;
+                set_chord(&mut self.copy_mode, &chord, action)
+            }
+            KeyPlace::Page => {
+                let keys = typed_sequence(keys).map_err(BadBinding::Keys)?;
+                match named(action)? {
+                    Some(action) => self.page.bind(keys, action),
+                    None => self.page.unbind(keys),
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn pressed(keys: &str) -> Result<WrittenChord, BadBinding> {
+    WrittenChord::pressed(keys).map_err(BadBinding::Keys)
+}
+
+fn set_chord<A: NamedAction>(
+    bindings: &mut Bindings<A>,
+    written: &WrittenChord,
+    action: &str,
+) -> Result<(), BadBinding> {
+    match named(action)? {
+        Some(action) => bindings.bind(written.chord(), action),
+        None => bindings.unbind(written.chord()),
+    }
+    Ok(())
+}
+
+/// The action called `name`, or `None` when that says to bind nothing.
+fn named<A: NamedAction>(name: &str) -> Result<Option<A>, BadBinding> {
+    if name == UNBIND {
+        return Ok(None);
+    }
+    A::named(name)
+        .map(Some)
+        .ok_or_else(|| BadBinding::Action(name.to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::scroll::Scroll;
+    use crate::domain::sequences::Typed;
+    use crate::domain::strip_keys::{ALT, Chord, Modifiers};
 
     #[test]
     fn the_default_home_is_an_address() {
         assert_eq!(Settings::default().home.as_str(), DEFAULT_HOME);
+    }
+
+    fn alt(key: &str) -> Chord<'_> {
+        Chord {
+            modifiers: ALT,
+            key,
+        }
+    }
+
+    #[test]
+    fn a_key_is_added_replaced_or_given_back() {
+        let mut keys = Keys::default();
+        keys.set(KeyPlace::Strip, "alt+left", "focus-left").unwrap();
+        keys.set(KeyPlace::Strip, "alt+c", "close").unwrap();
+        keys.set(KeyPlace::Strip, "alt+b", "unbind").unwrap();
+        assert_eq!(keys.strip.action(alt("left")), Some(StripAction::FocusLeft));
+        assert_eq!(keys.strip.action(alt("c")), Some(StripAction::Close));
+        assert_eq!(keys.strip.action(alt("b")), None);
+        assert_eq!(keys.strip.action(alt("h")), Some(StripAction::FocusLeft));
+    }
+
+    #[test]
+    fn each_place_has_its_own_keys_and_actions() {
+        let mut keys = Keys::default();
+        keys.set(KeyPlace::Terminal, "alt+v", "copy-mode").unwrap();
+        keys.set(KeyPlace::Page, "ge", "bottom").unwrap();
+        keys.set(KeyPlace::Page, "G", "unbind").unwrap();
+        keys.set(KeyPlace::CopyMode, "Y", "copy").unwrap();
+        assert_eq!(
+            keys.terminal.action(alt("v")),
+            Some(TerminalAction::CopyMode)
+        );
+        assert_eq!(
+            keys.page.typed("ge"),
+            Typed::Complete(PageCommand::Scroll(Scroll::Bottom))
+        );
+        assert_eq!(keys.page.typed("G"), Typed::Unbound);
+        let capital_y = Chord {
+            modifiers: Modifiers::default(),
+            key: "Y",
+        };
+        assert_eq!(keys.copy_mode.action(capital_y), Some(CopyCommand::Copy));
+    }
+
+    #[test]
+    fn a_name_that_means_nothing_at_its_place_changes_no_key() {
+        let mut keys = Keys::default();
+        for (place, written, action, bad) in [
+            (
+                KeyPlace::Strip,
+                "alt+c",
+                "paste",
+                BadBinding::Action("paste".to_owned()),
+            ),
+            (
+                KeyPlace::Terminal,
+                "hyper+c",
+                "paste",
+                BadBinding::Keys(BadKeys::Modifier("hyper".to_owned())),
+            ),
+            (
+                KeyPlace::Page,
+                "ctrl+d",
+                "half-page-down",
+                BadBinding::Keys(BadKeys::NotText),
+            ),
+            (
+                KeyPlace::CopyMode,
+                "shift+v",
+                "select-rows",
+                BadBinding::Keys(BadKeys::Shift),
+            ),
+        ] {
+            assert_eq!(keys.set(place, written, action), Err(bad));
+        }
+        assert_eq!(keys, Keys::default());
     }
 }

@@ -91,6 +91,14 @@ impl Key {
     }
 }
 
+/// The name written as `text` in upper or lower case, if a key has it.
+pub(crate) fn key_name(text: &str) -> Option<&'static str> {
+    let names = NAMES.iter().map(|&(_, name)| name);
+    names
+        .chain(FUNCTION_KEYS)
+        .find(|name| name.eq_ignore_ascii_case(text))
+}
+
 /// A key press as the focused terminal receives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyInput {

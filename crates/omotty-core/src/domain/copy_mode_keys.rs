@@ -1,5 +1,6 @@
 //! The keys that run copy mode, bound as Vim binds its own.
 
+use crate::domain::action_name::NamedAction;
 use crate::domain::bindings::Bindings;
 use crate::domain::copy_mode::{Motion, SelectionKind};
 use crate::domain::key_input::{Key, KeyInput};
@@ -16,6 +17,26 @@ pub enum CopyCommand {
     Copy,
     /// Leaves without copying.
     Leave,
+}
+
+impl NamedAction for CopyCommand {
+    const NAMES: &'static [(&'static str, Self)] = &[
+        ("left", Self::Go(Motion::Left)),
+        ("down", Self::Go(Motion::Down)),
+        ("up", Self::Go(Motion::Up)),
+        ("right", Self::Go(Motion::Right)),
+        ("row-start", Self::Go(Motion::RowStart)),
+        ("row-end", Self::Go(Motion::RowEnd)),
+        ("next-word", Self::Go(Motion::NextWord)),
+        ("previous-word", Self::Go(Motion::PreviousWord)),
+        ("word-end", Self::Go(Motion::WordEnd)),
+        ("half-screen-down", Self::Go(Motion::HalfScreenDown)),
+        ("half-screen-up", Self::Go(Motion::HalfScreenUp)),
+        ("select-characters", Self::Select(SelectionKind::Characters)),
+        ("select-rows", Self::Select(SelectionKind::Rows)),
+        ("copy", Self::Copy),
+        ("leave", Self::Leave),
+    ];
 }
 
 /// The keys bound to copy-mode commands unless the user says otherwise, each named by the text it types.

@@ -1,5 +1,6 @@
 //! The chords that change the strip of columns.
 
+use crate::domain::action_name::NamedAction;
 use crate::domain::bindings::Bindings;
 
 /// The modifier keys held down with a key.
@@ -45,6 +46,19 @@ pub enum StripAction {
     CycleWidth,
     /// Asks for a page to be opened with [`crate::domain::strip::Strip::open`].
     OpenPage,
+}
+
+impl NamedAction for StripAction {
+    const NAMES: &'static [(&'static str, Self)] = &[
+        ("focus-left", Self::FocusLeft),
+        ("focus-right", Self::FocusRight),
+        ("move-left", Self::MoveLeft),
+        ("move-right", Self::MoveRight),
+        ("open-terminal", Self::Open),
+        ("open-page", Self::OpenPage),
+        ("close", Self::Close),
+        ("cycle-width", Self::CycleWidth),
+    ];
 }
 
 /// The chords bound to strip actions unless the user says otherwise.
