@@ -7,6 +7,7 @@ mod input;
 mod locality;
 mod look;
 mod page_directory;
+mod private_directory;
 mod request;
 mod session_environment;
 mod settings_file;
