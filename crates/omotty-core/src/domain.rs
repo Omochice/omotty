@@ -4,6 +4,7 @@
 
 pub mod ad_hosts;
 pub mod address;
+pub mod bindings;
 pub mod copy_mode;
 pub mod copy_mode_keys;
 pub mod display_text;

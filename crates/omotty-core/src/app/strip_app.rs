@@ -6,12 +6,13 @@ use crate::app::dashboard::{Dashboard, Row};
 use crate::app::page_control::PageControl;
 use crate::app::terminal_control::{Pressed, TerminalControl};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
+use crate::domain::bindings::Bindings;
 use crate::domain::key_input::reaches_program;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::program_status::StatusEvent;
 use crate::domain::strip::Strip;
-use crate::domain::strip_keys::{Chord, StripAction, strip_action};
+use crate::domain::strip_keys::{Chord, StripAction, strip_bindings};
 use crate::domain::working_dir::Locality;
 use crate::port::clipboard::Clipboard;
 use crate::port::event::AppEvent;
@@ -107,6 +108,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     ids: PaneIds,
     clipboard: C,
     here: Locality,
+    strip_keys: Bindings<StripAction>,
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
@@ -134,6 +136,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             ids: PaneIds::default(),
             clipboard,
             here,
+            strip_keys: strip_bindings(),
         };
         if parked.is_empty() {
             app.open_new_terminal()?;
@@ -325,7 +328,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     fn press(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> KeyResult<T, P, C> {
-        if let Some(action) = chord.and_then(strip_action) {
+        if let Some(action) = chord.and_then(|chord| self.strip_keys.action(chord)) {
             return self.apply(action);
         }
         let mut typed_into = None;
