@@ -392,8 +392,13 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         else {
             return Flow::Continue;
         };
+        // Closed as the user would close it, because the daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
+        self.close_column(index)
+    }
+
+    /// Closes the column at `index`, whose content ended by itself, leaving the focus where it is when another column has it.
+    fn close_column(&mut self, index: usize) -> Flow {
         if let Some(closed) = self.workspace.strip_mut().close(index) {
-            // The daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
             self.release(closed);
         }
         self.dismiss_overlays_off_focus();
