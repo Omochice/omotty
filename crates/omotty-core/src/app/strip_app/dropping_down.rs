@@ -1,6 +1,7 @@
 //! The terminal over the columns.
 
-use super::{Pane, PaneOf, StripApp};
+use super::{PaneOf, StripApp};
+use crate::app::drop_down::Slot;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Pages;
 use crate::port::terminals::{Start, Terminals};
@@ -16,26 +17,27 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.workspace.drop_down_mut().shown_mut()
     }
 
-    /// Whether the terminal over the columns, in sight or not, shows `session`.
+    /// Whether a terminal over the columns, in sight or not, shows `session`.
     pub(super) fn drops_down(&self, session: u128) -> bool {
-        self.workspace.drop_down().held().and_then(Pane::session) == Some(session)
+        let shows = |pane: &PaneOf<T, P>| pane.session() == Some(session);
+        self.workspace.drop_down().slot_where(shows).is_some()
     }
 
     /// Brings up the terminal over the columns, which starts on a new shell the first time, or puts it away.
     pub(super) fn toggle_drop_down(&mut self) -> Result<(), T::Error> {
         let drop_down = self.workspace.drop_down_mut();
-        if drop_down.put_away() || drop_down.bring_up() {
+        if drop_down.put_away() || drop_down.bring_up(Slot::Shell) {
             return Ok(());
         }
         let cwd = self.new_shell_directory();
         let opened = self.terminal(Start::Create { cwd })?;
-        self.workspace.drop_down_mut().open(opened);
+        self.workspace.drop_down_mut().open(Slot::Shell, opened);
         Ok(())
     }
 
-    /// Ends the terminal over the columns.
-    pub(super) fn close_drop_down(&mut self) {
-        if let Some(closed) = self.workspace.drop_down_mut().close() {
+    /// Ends the terminal over the columns in `slot`.
+    pub(super) fn close_drop_down(&mut self, slot: Slot) {
+        if let Some(closed) = self.workspace.drop_down_mut().close(slot) {
             self.release(closed);
         }
     }

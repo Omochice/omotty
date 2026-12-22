@@ -11,6 +11,7 @@ use crate::app::call;
 use crate::app::closed_columns::{ClosedColumn, ClosedColumns, Place};
 use crate::app::column_finder::{Candidate, ColumnFinder};
 use crate::app::dashboard::{Dashboard, Row, terminal_headline};
+use crate::app::drop_down::Slot;
 use crate::app::notice::Notice;
 use crate::app::page_control::PageControl;
 use crate::app::restore::{self, Beginning, Opening};
@@ -336,7 +337,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         problems.extend(app.restore(columns)?);
         if let Some(terminal) = drop_down {
             let terminal = app.attach_again(terminal)?;
-            app.workspace.drop_down_mut().hold(terminal);
+            app.workspace.drop_down_mut().hold(Slot::Shell, terminal);
         }
         if app.workspace.strip().len() == 1 {
             app.open_new_terminal(app.new_shell_directory())?;
@@ -413,7 +414,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 width: column.width,
             });
         }
-        let over = self.workspace.drop_down().held();
+        let over = self.workspace.drop_down().held(Slot::Shell);
         SavedStrip {
             columns,
             focused,
@@ -847,9 +848,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             }
             return Flow::Continue;
         }
-        let over = self.workspace.drop_down().held();
-        if over.and_then(Pane::terminal_id) == Some(pane) {
-            self.close_drop_down();
+        let ended = |item: &PaneOf<T, P>| item.terminal_id() == Some(pane);
+        if let Some(slot) = self.workspace.drop_down().slot_where(ended) {
+            self.close_drop_down(slot);
             return Flow::Continue;
         }
         let Some(index) = self
@@ -1134,8 +1135,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             StripAction::OpenPage => self
                 .open_page(self.settings.home.clone())
                 .map_err(KeyFailed::Page)?,
-            StripAction::Close if self.drop_down().is_some() => self.close_drop_down(),
-            StripAction::Close => return Ok(self.close_focused()),
+            StripAction::Close => match self.workspace.drop_down().shown_slot() {
+                Some(slot) => self.close_drop_down(slot),
+                None => return Ok(self.close_focused()),
+            },
             StripAction::FontSize(change) => self.change_font_size(change),
             StripAction::FocusNumber(number) => self.focus_number(number),
             StripAction::FocusDashboard => self.focus_dashboard(),
