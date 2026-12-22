@@ -868,6 +868,7 @@ mod tests {
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::links::Link;
+    use crate::domain::mouse_report::MouseReport;
     use crate::domain::program_status::{Record, State};
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{hard, screen};
@@ -927,6 +928,8 @@ mod tests {
         }
 
         fn press_pager_key(&self, _: PagerKey, _: u32) {}
+
+        fn report_mouse(&self, _: MouseReport) {}
 
         fn scroll_lines(&self, _lines: i32) {}
 

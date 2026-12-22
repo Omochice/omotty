@@ -10,6 +10,7 @@ use felis_client_core::{ImageShadow, Offer, ShadowScreen, connect_or_spawn_daemo
 use felis_protocol::limits::MAX_PASTE_BYTES;
 use felis_protocol::messages::{InputMsg, RequestedDims};
 use omotty_core::domain::key_stroke::KeyStroke;
+use omotty_core::domain::mouse_report::MouseReport;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::parked_sessions::{ListedSession, sessions_to_reattach};
 use omotty_core::domain::screen_text::ScreenText;
@@ -22,6 +23,7 @@ use tokio::sync::mpsc;
 use crate::history::History;
 use crate::key_event::{AltKey, key_event};
 use crate::link::{self, Mirror};
+use crate::mouse_event::mouse_event;
 use crate::pager_key::pager_key_event;
 use crate::viewport;
 
@@ -123,6 +125,12 @@ impl Session {
         for _ in 0..times {
             let _ = self.input.send(InputMsg::Key(pager_key_event(key)));
         }
+    }
+
+    /// Tells the session's program what the mouse did, unless it did not ask to hear of that.
+    // Encoded by the daemon, which also leaves out what the program did not ask for, as only it knows how much the program wants to hear and in which form.
+    pub fn report_mouse(&self, report: MouseReport) {
+        let _ = self.input.send(InputMsg::Mouse(mouse_event(report)));
     }
 
     /// Has the daemon write `text` into the session's PTY, between the markers of a paste when the program asked for them.

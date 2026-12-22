@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use crate::app::strip_app::StripApp;
-use crate::app::terminal_control::Wheel;
+use crate::app::terminal_control::{Spot, Wheel};
 use crate::domain::cell_grid::CellGrid;
 use crate::domain::click_streak::ClickStreak;
 use crate::domain::geometry::{Point, Rect};
@@ -175,8 +175,8 @@ impl Pointer {
         let wheel = Wheel {
             turn,
             lines_per_notch: self.lines_per_notch,
-            shift: modifiers.shift,
-            cell_height: grid.cell_height,
+            modifiers,
+            spot: Spot { at: self.at, grid },
         };
         if app.wheel_on_terminal(pane, wheel) {
             Outcome::Strip
@@ -257,8 +257,9 @@ mod tests {
     use crate::domain::copy_mode::CopyMode;
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{Code, KeyCode, KeyStroke};
+    use crate::domain::mouse_report::{MouseAction, MouseReport};
     use crate::domain::pane_id::PaneIds;
-    use crate::domain::screen_text::tests::{hard, screen};
+    use crate::domain::screen_text::tests::{at, hard, screen};
     use crate::domain::settings::Settings;
     use crate::domain::strip_keys::{ALT, Chord, SHIFT};
     use crate::domain::working_dir::Locality;
@@ -557,11 +558,50 @@ mod tests {
     }
 
     #[test]
-    fn copy_mode_over_the_alternate_screen_keeps_the_wheel() {
+    fn a_program_that_asked_for_the_mouse_hears_of_every_notch_where_the_pointer_is() {
+        let mut rig = rig();
+        for alternate_screen in [false, true] {
+            rig.log.borrow_mut().calls.clear();
+            rig.log.borrow_mut().modes = Modes {
+                alternate_screen,
+                mouse: true,
+            };
+            rig.modifiers = ALT;
+            rig.wheel_at(FIRST, Turn::Notches(2.0));
+            rig.wheel_at(FIRST, Turn::Notches(-1.0));
+            let report = |action| {
+                Call::Mouse(MouseReport {
+                    action,
+                    modifiers: ALT,
+                    cell: at(2, 4),
+                    pixel: point(48.0, 48.0),
+                })
+            };
+            let up = report(MouseAction::WheelUp);
+            let down = report(MouseAction::WheelDown);
+            assert_eq!(rig.calls(), [up.clone(), up, down]);
+        }
+    }
+
+    #[test]
+    fn shift_keeps_the_wheel_with_the_history_as_long_as_there_is_one() {
+        let mut rig = rig();
+        rig.log.borrow_mut().modes.mouse = true;
+        rig.modifiers = SHIFT;
+        rig.wheel_at(FIRST, Turn::Notches(1.0));
+        assert_eq!(rig.calls(), [Call::ScrollLines(3)]);
+        rig.log.borrow_mut().modes.alternate_screen = true;
+        rig.wheel_at(FIRST, Turn::Notches(1.0));
+        assert!(matches!(rig.calls()[1], Call::Mouse(_)));
+    }
+
+    #[test]
+    fn copy_mode_keeps_the_wheel_from_a_program_that_asked_for_it() {
         let mut rig = rig();
         copy_mode_on(&mut rig, 0);
         rig.log.borrow_mut().modes = Modes {
             alternate_screen: true,
+            mouse: true,
         };
         rig.wheel_at(FIRST, Turn::Notches(1.0));
         assert_eq!(rig.copy_mode(0).map(CopyMode::top), Some(3));

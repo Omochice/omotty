@@ -20,6 +20,7 @@ pub mod key_notation;
 pub mod key_stroke;
 pub mod links;
 pub mod logical_line;
+pub mod mouse_report;
 pub mod page_keys;
 pub mod pane_id;
 pub mod parked_sessions;

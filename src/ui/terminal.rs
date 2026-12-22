@@ -21,6 +21,7 @@ use omotty_core::domain::font_size::FontSize;
 use omotty_core::domain::geometry::Point;
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::links::Link;
+use omotty_core::domain::mouse_report::MouseReport;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::screen_text::{RowSpan, ScreenText};
 use omotty_core::domain::scroll::{PromptJump, Scroll};
@@ -193,11 +194,16 @@ impl Terminal for TerminalPane {
         let shadow = self.session.shadow();
         Modes {
             alternate_screen: shadow.alt_screen(),
+            mouse: shadow.mouse_protocol_active(),
         }
     }
 
     fn press_pager_key(&self, key: PagerKey, times: u32) {
         self.session.press_pager_key(key, times);
+    }
+
+    fn report_mouse(&self, report: MouseReport) {
+        self.session.report_mouse(report);
     }
 
     fn paste(&self, text: String) -> Result<(), PasteTooLong> {

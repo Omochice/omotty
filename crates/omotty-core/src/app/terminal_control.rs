@@ -2,7 +2,7 @@
 
 mod pointing;
 
-pub use pointing::Wheel;
+pub use pointing::{Spot, Wheel};
 
 use crate::app::copying::{After, Copying};
 use crate::app::link_hints::{LinkHints, LinkPick};
@@ -248,6 +248,7 @@ mod tests {
     use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::links::Link;
+    use crate::domain::mouse_report::MouseReport;
     use crate::domain::screen_text::tests::{at, hard, screen};
     use crate::domain::screen_text::{RowSpan, ScreenText};
     use crate::domain::scroll::PromptJump;
@@ -293,6 +294,8 @@ mod tests {
         }
 
         fn press_pager_key(&self, _: PagerKey, _: u32) {}
+
+        fn report_mouse(&self, _: MouseReport) {}
 
         fn scroll_lines(&self, _: i32) {}
 

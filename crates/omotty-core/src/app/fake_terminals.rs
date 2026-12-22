@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::domain::font_size::FontSize;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::links::Link;
+use crate::domain::mouse_report::MouseReport;
 use crate::domain::pane_id::PaneId;
 use crate::domain::screen_text::ScreenText;
 use crate::domain::scroll::{PromptJump, Scroll};
@@ -30,6 +31,7 @@ pub(crate) struct TerminalLog {
 pub(crate) enum Call {
     ScrollLines(i32),
     PagerKey(PagerKey, u32),
+    Mouse(MouseReport),
 }
 
 pub(crate) struct FakeTerminal {
@@ -57,6 +59,10 @@ impl Terminal for FakeTerminal {
 
     fn press_pager_key(&self, key: PagerKey, times: u32) {
         self.record(Call::PagerKey(key, times));
+    }
+
+    fn report_mouse(&self, report: MouseReport) {
+        self.record(Call::Mouse(report));
     }
 
     fn paste(&self, _: String) -> Result<(), PasteTooLong> {

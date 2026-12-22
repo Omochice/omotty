@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::domain::font_size::FontSize;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::links::Link;
+use crate::domain::mouse_report::MouseReport;
 use crate::domain::pane_id::PaneId;
 use crate::domain::screen_text::ScreenText;
 use crate::domain::scroll::{PromptJump, Scroll};
@@ -73,6 +74,8 @@ pub struct History {
 pub struct Modes {
     /// Whether it draws on the alternate screen, which keeps nothing of what it showed before.
     pub alternate_screen: bool,
+    /// Whether it asked to be told of the mouse.
+    pub mouse: bool,
 }
 
 /// A key that scrolls in pagers and editors.
@@ -101,6 +104,9 @@ pub trait Terminal {
 
     /// Presses `key` for the user, `times` times.
     fn press_pager_key(&self, key: PagerKey, times: u32);
+
+    /// Tells the program what the mouse did, as far as it asked to hear of that.
+    fn report_mouse(&self, report: MouseReport);
 
     /// Gives `text` to the program as pasted rather than typed, which programs that care are told of.
     ///
