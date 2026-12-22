@@ -1,6 +1,6 @@
 //! The Vim-like keys a page answers to while nothing on it takes text, in the manner of Surfingkeys.
 
-use crate::domain::action_name::NamedAction;
+use crate::domain::action_name::name_actions;
 use crate::domain::scroll::Scroll;
 use crate::domain::sequences::{Sequences, Typed};
 
@@ -29,25 +29,23 @@ pub enum PageCommand {
     OpenOutside,
 }
 
-impl NamedAction for PageCommand {
-    const NAMES: &'static [(&'static str, Self)] = &[
-        ("scroll-down", Self::Scroll(Scroll::StepDown)),
-        ("scroll-up", Self::Scroll(Scroll::StepUp)),
-        ("half-page-down", Self::Scroll(Scroll::HalfPageDown)),
-        ("half-page-up", Self::Scroll(Scroll::HalfPageUp)),
-        ("top", Self::Scroll(Scroll::Top)),
-        ("bottom", Self::Scroll(Scroll::Bottom)),
-        ("back", Self::Back),
-        ("forward", Self::Forward),
-        ("reload", Self::Reload),
-        ("open-address", Self::OpenAddress),
-        ("hints", Self::Hints),
-        ("search", Self::Search),
-        ("next-match", Self::NextMatch),
-        ("previous-match", Self::PreviousMatch),
-        ("open-outside", Self::OpenOutside),
-    ];
-}
+name_actions!(PageCommand {
+    Scroll(Scroll::StepDown) => "scroll-down",
+    Scroll(Scroll::StepUp) => "scroll-up",
+    Scroll(Scroll::HalfPageDown) => "half-page-down",
+    Scroll(Scroll::HalfPageUp) => "half-page-up",
+    Scroll(Scroll::Top) => "top",
+    Scroll(Scroll::Bottom) => "bottom",
+    Back => "back",
+    Forward => "forward",
+    Reload => "reload",
+    OpenAddress => "open-address",
+    Hints => "hints",
+    Search => "search",
+    NextMatch => "next-match",
+    PreviousMatch => "previous-match",
+    OpenOutside => "open-outside",
+});
 
 /// The key sequences bound to page commands unless the user says otherwise.
 pub fn page_sequences() -> Sequences<PageCommand> {

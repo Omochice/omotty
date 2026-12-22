@@ -1,6 +1,6 @@
 //! The chords omotty answers to on a terminal, ahead of the program in it.
 
-use crate::domain::action_name::NamedAction;
+use crate::domain::action_name::name_actions;
 use crate::domain::bindings::Bindings;
 use crate::domain::scroll::{PromptJump, Scroll};
 use crate::domain::strip_keys::{ALT, CMD, Chord, SHIFT};
@@ -20,21 +20,19 @@ pub enum TerminalAction {
     Links,
 }
 
-impl NamedAction for TerminalAction {
-    const NAMES: &'static [(&'static str, Self)] = &[
-        ("copy-mode", Self::CopyMode),
-        ("paste", Self::Paste),
-        ("scroll-down", Self::Scroll(Scroll::StepDown)),
-        ("scroll-up", Self::Scroll(Scroll::StepUp)),
-        ("half-page-down", Self::Scroll(Scroll::HalfPageDown)),
-        ("half-page-up", Self::Scroll(Scroll::HalfPageUp)),
-        ("top", Self::Scroll(Scroll::Top)),
-        ("bottom", Self::Scroll(Scroll::Bottom)),
-        ("previous-prompt", Self::JumpToPrompt(PromptJump::Previous)),
-        ("next-prompt", Self::JumpToPrompt(PromptJump::Next)),
-        ("links", Self::Links),
-    ];
-}
+name_actions!(TerminalAction {
+    CopyMode => "copy-mode",
+    Paste => "paste",
+    Scroll(Scroll::StepDown) => "scroll-down",
+    Scroll(Scroll::StepUp) => "scroll-up",
+    Scroll(Scroll::HalfPageDown) => "half-page-down",
+    Scroll(Scroll::HalfPageUp) => "half-page-up",
+    Scroll(Scroll::Top) => "top",
+    Scroll(Scroll::Bottom) => "bottom",
+    JumpToPrompt(PromptJump::Previous) => "previous-prompt",
+    JumpToPrompt(PromptJump::Next) => "next-prompt",
+    Links => "links",
+});
 
 /// The chords bound to terminal actions unless the user says otherwise.
 pub fn terminal_bindings() -> Bindings<TerminalAction> {

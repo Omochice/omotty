@@ -1,6 +1,6 @@
 //! The keys that run copy mode, bound as Vim binds its own.
 
-use crate::domain::action_name::NamedAction;
+use crate::domain::action_name::name_actions;
 use crate::domain::bindings::Bindings;
 use crate::domain::copy_mode::{Motion, SelectionKind};
 use crate::domain::key_input::{Key, KeyInput};
@@ -19,25 +19,23 @@ pub enum CopyCommand {
     Leave,
 }
 
-impl NamedAction for CopyCommand {
-    const NAMES: &'static [(&'static str, Self)] = &[
-        ("left", Self::Go(Motion::Left)),
-        ("down", Self::Go(Motion::Down)),
-        ("up", Self::Go(Motion::Up)),
-        ("right", Self::Go(Motion::Right)),
-        ("row-start", Self::Go(Motion::RowStart)),
-        ("row-end", Self::Go(Motion::RowEnd)),
-        ("next-word", Self::Go(Motion::NextWord)),
-        ("previous-word", Self::Go(Motion::PreviousWord)),
-        ("word-end", Self::Go(Motion::WordEnd)),
-        ("half-screen-down", Self::Go(Motion::HalfScreenDown)),
-        ("half-screen-up", Self::Go(Motion::HalfScreenUp)),
-        ("select-characters", Self::Select(SelectionKind::Characters)),
-        ("select-rows", Self::Select(SelectionKind::Rows)),
-        ("copy", Self::Copy),
-        ("leave", Self::Leave),
-    ];
-}
+name_actions!(CopyCommand {
+    Go(Motion::Left) => "left",
+    Go(Motion::Down) => "down",
+    Go(Motion::Up) => "up",
+    Go(Motion::Right) => "right",
+    Go(Motion::RowStart) => "row-start",
+    Go(Motion::RowEnd) => "row-end",
+    Go(Motion::NextWord) => "next-word",
+    Go(Motion::PreviousWord) => "previous-word",
+    Go(Motion::WordEnd) => "word-end",
+    Go(Motion::HalfScreenDown) => "half-screen-down",
+    Go(Motion::HalfScreenUp) => "half-screen-up",
+    Select(SelectionKind::Characters) => "select-characters",
+    Select(SelectionKind::Rows) => "select-rows",
+    Copy => "copy",
+    Leave => "leave",
+});
 
 /// The keys bound to copy-mode commands unless the user says otherwise, each named by the text it types.
 pub fn copy_bindings() -> Bindings<CopyCommand> {

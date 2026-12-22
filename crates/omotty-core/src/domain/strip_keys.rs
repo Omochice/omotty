@@ -1,6 +1,6 @@
 //! The chords that change the strip of columns.
 
-use crate::domain::action_name::NamedAction;
+use crate::domain::action_name::name_actions;
 use crate::domain::bindings::Bindings;
 use crate::domain::font_size::FontSizeChange;
 
@@ -51,21 +51,19 @@ pub enum StripAction {
     FontSize(FontSizeChange),
 }
 
-impl NamedAction for StripAction {
-    const NAMES: &'static [(&'static str, Self)] = &[
-        ("focus-left", Self::FocusLeft),
-        ("focus-right", Self::FocusRight),
-        ("move-left", Self::MoveLeft),
-        ("move-right", Self::MoveRight),
-        ("open-terminal", Self::Open),
-        ("open-page", Self::OpenPage),
-        ("close", Self::Close),
-        ("cycle-width", Self::CycleWidth),
-        ("font-larger", Self::FontSize(FontSizeChange::Larger)),
-        ("font-smaller", Self::FontSize(FontSizeChange::Smaller)),
-        ("font-reset", Self::FontSize(FontSizeChange::Reset)),
-    ];
-}
+name_actions!(StripAction {
+    FocusLeft => "focus-left",
+    FocusRight => "focus-right",
+    MoveLeft => "move-left",
+    MoveRight => "move-right",
+    Open => "open-terminal",
+    OpenPage => "open-page",
+    Close => "close",
+    CycleWidth => "cycle-width",
+    FontSize(FontSizeChange::Larger) => "font-larger",
+    FontSize(FontSizeChange::Smaller) => "font-smaller",
+    FontSize(FontSizeChange::Reset) => "font-reset",
+});
 
 /// The chords bound to strip actions unless the user says otherwise.
 pub fn strip_bindings() -> Bindings<StripAction> {
