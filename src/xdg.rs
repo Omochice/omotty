@@ -14,6 +14,16 @@ pub fn base(variable: Option<OsString>, home: Option<PathBuf>, fallback: &str) -
         .or_else(|| Some(home?.join(fallback)))
 }
 
+/// The directory omotty keeps what it has under way in, or `None` when no home is known.
+pub fn state() -> Option<PathBuf> {
+    let base = base(
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::home_dir(),
+        ".local/state",
+    )?;
+    Some(base.join("omotty"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
