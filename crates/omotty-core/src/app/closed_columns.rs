@@ -4,22 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::domain::pane_id::PaneId;
 use crate::domain::strip::{Strip, Width};
-use crate::port::pages::Url;
-use crate::port::terminals::Command;
-
-/// What a closed column showed, as far as it takes to show it again.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Content {
-    /// A terminal, whose session goes on without it.
-    Terminal {
-        /// The session it showed.
-        session: u128,
-        /// The command it ran in place of a shell.
-        command: Option<Command>,
-    },
-    /// The page at an address.
-    Page(Url),
-}
+use crate::port::strip_store::SavedPane;
 
 /// Where in the strip a column was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +46,7 @@ impl Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedColumn {
     /// What it showed.
-    pub content: Content,
+    pub content: SavedPane,
     /// Where it was.
     pub place: Place,
 }
@@ -109,9 +94,9 @@ impl ClosedColumns {
     pub fn sessions(&self) -> impl Iterator<Item = u128> {
         self.columns
             .iter()
-            .filter_map(|(column, _)| match column.content {
-                Content::Terminal { session, .. } => Some(session),
-                Content::Page(_) => None,
+            .filter_map(|(column, _)| match &column.content {
+                SavedPane::Terminal(terminal) => Some(terminal.session),
+                SavedPane::Page(_) | SavedPane::Dashboard => None,
             })
     }
 }
@@ -121,15 +106,16 @@ mod tests {
     use super::*;
     use crate::domain::pane_id::PaneIds;
     use crate::domain::strip::Column;
+    use crate::port::strip_store::SavedTerminal;
 
     const SECOND: Duration = Duration::from_secs(1);
 
     fn closed(session: u128) -> ClosedColumn {
         ClosedColumn {
-            content: Content::Terminal {
+            content: SavedPane::Terminal(SavedTerminal {
                 session,
                 command: None,
-            },
+            }),
             place: Place {
                 index: 0,
                 left: None,

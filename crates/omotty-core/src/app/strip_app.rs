@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::app::call;
-use crate::app::closed_columns::{ClosedColumn, ClosedColumns, Content, Place};
+use crate::app::closed_columns::{ClosedColumn, ClosedColumns, Place};
 use crate::app::column_finder::{Candidate, ColumnFinder};
 use crate::app::dashboard::{Dashboard, Row, terminal_headline};
 use crate::app::notice::Notice;
@@ -32,6 +32,7 @@ use crate::port::column_request::{Answer, ColumnRequest, Wanted};
 use crate::port::desktop::Desktop;
 use crate::port::event::AppEvent;
 use crate::port::pages::{Page, Pages, Url};
+use crate::port::strip_store::{SavedPane, SavedTerminal};
 use crate::port::terminals::{Command, Lost, SessionEnd, Start, Terminal, Terminals};
 
 /// How many of the columns programs asked for may be open at a time.
@@ -85,6 +86,18 @@ impl<TE, PE, CE> From<TerminalKeyFailed<CE>> for KeyFailed<TE, PE, CE> {
 type KeyResult<T, P, C> =
     Result<Flow, KeyFailed<<T as Terminals>::Error, <P as Pages>::Error, <C as Clipboard>::Error>>;
 
+/// What the strip of a window shows in one column.
+type PaneOf<T, P> = Pane<<T as Terminals>::Terminal, <P as Pages>::Page>;
+
+/// What omotty knows of the session of a terminal by itself, as the terminal knows only what the daemon has answered.
+#[derive(Debug, Default)]
+pub struct Origin {
+    /// The session the terminal was to attach to.
+    session: Option<u128>,
+    /// The command the session runs in place of a shell, as a program asked for.
+    command: Option<Command>,
+}
+
 /// What one column shows.
 pub enum Pane<V, W> {
     /// A terminal.
@@ -96,8 +109,8 @@ pub enum Pane<V, W> {
         view: Box<V>,
         /// The keys omotty answers to on the terminal, and the copy mode they start.
         control: TerminalControl,
-        /// The command it runs in place of a shell, as a program asked for.
-        command: Option<Command>,
+        /// Where its session came from.
+        origin: Origin,
     },
     /// A web page.
     Page {
@@ -118,8 +131,8 @@ pub enum Pane<V, W> {
 impl<V: Terminal, W: Page> Pane<V, W> {
     fn facts(&self) -> Facts {
         match self {
-            Self::Terminal { view, .. } => Facts::Terminal {
-                session: view.session(),
+            Self::Terminal { .. } => Facts::Terminal {
+                session: self.session(),
             },
             Self::Page { view, .. } => Facts::Page {
                 title: view.title(),
@@ -131,6 +144,14 @@ impl<V: Terminal, W: Page> Pane<V, W> {
     fn terminal_id(&self) -> Option<PaneId> {
         match self {
             Self::Terminal { id, .. } => Some(*id),
+            Self::Page { .. } | Self::Dashboard => None,
+        }
+    }
+
+    /// The session shown, from when it is asked for rather than from when the daemon has answered.
+    fn session(&self) -> Option<u128> {
+        match self {
+            Self::Terminal { view, origin, .. } => view.session().or(origin.session),
             Self::Page { .. } | Self::Dashboard => None,
         }
     }
@@ -414,8 +435,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     pub fn end_closed(&mut self, now: Instant) {
         let within = self.settings.bring_back_within;
         for column in self.closed.expire(now, within) {
-            if let Content::Terminal { session, .. } = column.content {
-                self.terminals.destroy(session);
+            if let SavedPane::Terminal(terminal) = column.content {
+                self.terminals.destroy(terminal.session);
             }
         }
     }
@@ -566,7 +587,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                         id,
                         view: Box::new(view),
                         control: TerminalControl::default(),
-                        command,
+                        origin: Origin {
+                            session: None,
+                            command,
+                        },
                     })
             }
         };
@@ -592,9 +616,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Where the terminal showing `session` is in the strip.
     fn index_of_session(&self, session: u128) -> Option<usize> {
-        self.workspace.strip().items().position(
-            |item| matches!(item, Pane::Terminal { view, .. } if view.session() == Some(session)),
-        )
+        self.workspace
+            .strip()
+            .items()
+            .position(|item| item.session() == Some(session))
     }
 
     /// Where the user looks, as seen from the terminal showing `session`, or `None` when no column shows it.
@@ -636,7 +661,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         if let Some(Pane::Terminal {
             view,
             control,
-            command: Some(_),
+            origin: Origin {
+                command: Some(_), ..
+            },
             ..
         }) = self.workspace.strip_mut().items_mut().nth(index)
         {
@@ -804,8 +831,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// What a column is found by: what the dashboard says of a terminal, and the title and the address of a page.
     fn name(&self, pane: &Pane<T::Terminal, P::Page>) -> String {
         match pane {
-            Pane::Terminal { view, .. } => {
-                let session = view.session();
+            Pane::Terminal { .. } => {
+                let session = pane.session();
                 let status = session.and_then(|session| self.workspace.status(session));
                 let directory = session.and_then(|session| self.workspace.label(session));
                 terminal_headline(status.as_ref(), directory.map(String::as_str))
@@ -950,29 +977,38 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             id,
             view,
             control,
-            command,
+            origin,
         }) = self.workspace.strip_mut().focused_mut()
         else {
             return Ok(());
         };
-        let start = match (control.lost(), view.session()) {
-            (Some(lost), Some(session)) if lost.may_go_on => Start::Attach(session),
-            _ => Start::Create { cwd },
-        };
+        let session = view.session().or(origin.session);
+        let again = session.filter(|_| control.lost().is_some_and(|lost| lost.may_go_on));
+        let start = again.map_or(Start::Create { cwd }, Start::Attach);
         **view = self.terminals.open(*id, start, self.font_size)?;
         *control = TerminalControl::default();
-        *command = None;
+        *origin = Origin {
+            session: again,
+            command: None,
+        };
         Ok(())
     }
 
     fn open_terminal(&mut self, start: Start) -> Result<(), T::Error> {
+        let attached = match start {
+            Start::Attach(session) => Some(session),
+            Start::Create { .. } | Start::Run { .. } => None,
+        };
         let id = self.ids.allocate();
         let view = Box::new(self.terminals.open(id, start, self.font_size)?);
         self.workspace.strip_mut().open(Pane::Terminal {
             id,
             view,
             control: TerminalControl::default(),
-            command: None,
+            origin: Origin {
+                session: attached,
+                command: None,
+            },
         });
         Ok(())
     }
@@ -997,7 +1033,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let content = if self.settings.bring_back_within.is_zero() {
             None
         } else {
-            content(&pane)
+            saved_unless_lost(&pane)
         };
         match (pane, &content) {
             // Dropped alone, which leaves the session running.
@@ -1015,29 +1051,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             return Ok(Flow::Continue);
         };
         let ClosedColumn { content, place } = closed.clone();
-        // Not the name it had before, as events of its old terminal or page may still be on their way.
-        let id = self.ids.allocate();
         let opened = match content {
-            Content::Terminal { session, command } => self
-                .terminals
-                .open(id, Start::Attach(session), self.font_size)
-                .map(|view| Pane::Terminal {
-                    id,
-                    view: Box::new(view),
-                    control: TerminalControl::default(),
-                    command,
-                })
-                .map_err(KeyFailed::Terminal),
-            Content::Page(url) => self
-                .pages
-                .open(id, url)
-                .map(|view| Pane::Page {
-                    id,
-                    view: Box::new(view),
-                    control: PageControl::default(),
-                    asked_by: None,
-                })
-                .map_err(KeyFailed::Page),
+            SavedPane::Terminal(terminal) => {
+                self.attach_again(terminal).map_err(KeyFailed::Terminal)
+            }
+            SavedPane::Page(url) => self.load_again(url).map_err(KeyFailed::Page),
+            SavedPane::Dashboard => Ok(Pane::Dashboard),
         };
         // Kept for another try, for as long again as at first.
         let item = opened.inspect_err(|_| self.closed.keep(closed))?;
@@ -1051,14 +1070,42 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         Ok(Flow::Continue)
     }
 
+    /// Shows the session of `saved` again.
+    // Under a new name rather than its old one, as events of the terminal that showed it before may still be on their way.
+    fn attach_again(&mut self, saved: SavedTerminal) -> Result<PaneOf<T, P>, T::Error> {
+        let SavedTerminal { session, command } = saved;
+        let id = self.ids.allocate();
+        let start = Start::Attach(session);
+        Ok(Pane::Terminal {
+            id,
+            view: Box::new(self.terminals.open(id, start, self.font_size)?),
+            control: TerminalControl::default(),
+            origin: Origin {
+                session: Some(session),
+                command,
+            },
+        })
+    }
+
+    /// Loads the page at `url` anew.
+    fn load_again(&mut self, url: Url) -> Result<PaneOf<T, P>, P::Error> {
+        let id = self.ids.allocate();
+        Ok(Pane::Page {
+            id,
+            view: Box::new(self.pages.open(id, url)?),
+            control: PageControl::default(),
+            asked_by: None,
+        })
+    }
+
     /// Hands the content of a closed column back to the adapter that opened it.
     fn release(&mut self, closed: Pane<T::Terminal, P::Page>) {
         match closed {
             // A lost session is left alone: it is gone already, or another window may have taken it over.
-            Pane::Terminal { control, .. } if control.lost().is_some() => {}
-            Pane::Terminal { view, .. } => {
-                // One the daemon has not answered for yet cannot be named to it.
-                if let Some(session) = view.session() {
+            Pane::Terminal { ref control, .. } if control.lost().is_some() => {}
+            Pane::Terminal { .. } => {
+                // A new one the daemon has not answered for yet cannot be named to it.
+                if let Some(session) = closed.session() {
                     self.terminals.destroy(session);
                 }
             }
@@ -1068,18 +1115,25 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 }
 
-/// What it takes to bring `pane` back once it is closed, or `None` when there is nothing to come back to.
-fn content(pane: &Pane<impl Terminal, impl Page>) -> Option<Content> {
+/// What it takes to bring `pane` back once it is closed, or `None` when closing it takes nothing away.
+fn saved_unless_lost(pane: &Pane<impl Terminal, impl Page>) -> Option<SavedPane> {
     match pane {
         // One that lost its session has nothing left that closing it would take away.
         Pane::Terminal { control, .. } if control.lost().is_some() => None,
-        Pane::Terminal { view, command, .. } => Some(Content::Terminal {
-            session: view.session()?,
-            command: command.clone(),
-        }),
-        Pane::Page { view, .. } => view.url().map(Content::Page),
-        Pane::Dashboard => None,
+        _ => saved(pane),
     }
+}
+
+/// What it takes to show `pane` again, or `None` while that is not known yet.
+fn saved(pane: &Pane<impl Terminal, impl Page>) -> Option<SavedPane> {
+    Some(match pane {
+        Pane::Terminal { origin, .. } => SavedPane::Terminal(SavedTerminal {
+            session: pane.session()?,
+            command: origin.command.clone(),
+        }),
+        Pane::Page { view, .. } => SavedPane::Page(view.url()?),
+        Pane::Dashboard => SavedPane::Dashboard,
+    })
 }
 
 #[cfg(test)]
@@ -2093,11 +2147,11 @@ mod tests {
 
     /// The sessions of the terminals in their columns, from left to right.
     fn shown_sessions(app: &App) -> Vec<Option<u128>> {
-        let terminal = |pane: &Pane<FakeTerminal, _>| match pane {
-            Pane::Terminal { view, .. } => Some(view.session()),
-            _ => None,
-        };
-        app.strip().items().filter_map(terminal).collect()
+        let terminals = app
+            .strip()
+            .items()
+            .filter(|pane| pane.terminal_id().is_some());
+        terminals.map(Pane::session).collect()
     }
 
     #[test]
@@ -2126,11 +2180,18 @@ mod tests {
         press(&mut app, ALT, "0");
         press(&mut app, CMD_SHIFT, "t");
         assert_eq!(last_start(&log), Some(Start::Attach(5)));
-        assert_eq!(shown_sessions(&app), [Some(4), None, Some(6)]);
+        assert_eq!(shown_sessions(&app), [Some(4), Some(5), Some(6)]);
         assert_eq!(app.strip().focused_index(), 2);
         assert_eq!(app.strip().columns()[2].width, Width::TwoThirds);
         app.end_closed(Instant::now() + 2 * MINUTE);
         assert!(log.borrow().destroyed.is_empty());
+    }
+
+    #[test]
+    fn a_terminal_can_be_closed_before_the_daemon_has_answered_for_it() {
+        let (mut app, log) = app_with(&[4]);
+        press(&mut app, CMD, "w");
+        assert_eq!(log.borrow().destroyed, vec![4]);
     }
 
     #[test]
