@@ -5,6 +5,8 @@ pub struct Record {
     pub id: String,
     /// The reported state, such as `"working"`, kept as text because programs may send states this app does not know.
     pub state: String,
+    /// What the program waits for, kept as text like the state.
+    pub kind: Option<String>,
     /// The program that set the record.
     pub app: Option<String>,
     /// A short title.
@@ -47,11 +49,24 @@ pub enum State {
     Blocked,
 }
 
+/// What a blocked program waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Leave to do something.
+    Permission,
+    /// An answer to a question.
+    Question,
+    /// Signing in.
+    Auth,
+}
+
 /// The one status a session is shown with, taken from its strongest record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
     /// The state of the strongest record.
     pub state: State,
+    /// What the record waits for, only when it is blocked and says so in a known word.
+    pub kind: Option<Kind>,
     /// The program that sent the record.
     pub app: Option<String>,
     /// The record's short title.
@@ -110,6 +125,11 @@ impl Reports {
             .max_by_key(|(state, _)| *state)?;
         Some(Summary {
             state,
+            kind: record
+                .kind
+                .as_deref()
+                .filter(|_| state == State::Blocked)
+                .and_then(parse_kind),
             app: app_of(record, &self.records),
             title: record.title.clone(),
             msg: record.msg.clone(),
@@ -142,6 +162,15 @@ fn parse_state(state: &str) -> Option<State> {
     }
 }
 
+fn parse_kind(kind: &str) -> Option<Kind> {
+    match kind {
+        "permission" => Some(Kind::Permission),
+        "question" => Some(Kind::Question),
+        "auth" => Some(Kind::Auth),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +179,7 @@ mod tests {
         Record {
             id: id.to_owned(),
             state: state.to_owned(),
+            kind: None,
             app: None,
             title: None,
             msg: None,
@@ -250,6 +280,49 @@ mod tests {
             reports(&records).summary().and_then(|summary| summary.app),
             Some("cargo".to_owned())
         );
+    }
+
+    fn waiting_for(state: &str, kind: &str) -> Record {
+        let mut record = record("", state);
+        record.kind = Some(kind.to_owned());
+        record
+    }
+
+    fn kind_of(records: &[Record]) -> Option<Kind> {
+        reports(records).summary().and_then(|summary| summary.kind)
+    }
+
+    #[test]
+    fn a_blocked_record_says_what_it_waits_for() {
+        for (word, kind) in [
+            ("permission", Kind::Permission),
+            ("question", Kind::Question),
+            ("auth", Kind::Auth),
+        ] {
+            assert_eq!(
+                kind_of(&[waiting_for("blocked", word)]),
+                Some(kind),
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kind_on_a_record_that_is_not_blocked_is_ignored() {
+        for state in ["idle", "done", "working", "error"] {
+            assert_eq!(
+                kind_of(&[waiting_for(state, "permission")]),
+                None,
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_kind_leaves_the_record_blocked_on_nothing_in_particular() {
+        let records = [waiting_for("blocked", "coffee")];
+        assert_eq!(state_of(&records), Some(State::Blocked));
+        assert_eq!(kind_of(&records), None);
     }
 
     #[test]
