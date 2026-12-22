@@ -4,6 +4,7 @@ mod event_loop_sink;
 mod input;
 mod locality;
 mod look;
+mod page_directory;
 mod system_clipboard;
 mod ui;
 
@@ -120,7 +121,15 @@ impl App {
         };
         let parked = spawner.daemon.parked_sessions();
         let sink = Arc::clone(&self.events);
-        let mut browser = Browser::new(self.events.clone(), Arc::new(move || sink.wake_servo()));
+        // Pages without a directory still work, so its absence is no reason to refuse to start.
+        let page_directory = page_directory::prepare()
+            .inspect_err(|err| eprintln!("omotty: pages will forget their logins: {err:#}"))
+            .ok();
+        let mut browser = Browser::new(
+            self.events.clone(),
+            Arc::new(move || sink.wake_servo()),
+            page_directory,
+        );
         browser.set_viewport(window.inner_size(), window.scale_factor());
         let app = StripApp::start(
             spawner,
@@ -209,7 +218,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    // Quitting from the macOS app menu closes the window without `CloseRequested`, so the pending destroy requests are waited on here as well.
+    // Quitting from the macOS app menu closes the window without `CloseRequested`, so the pending destroy requests are waited on and the cookies of the pages written here as well.
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
         self.shut_down(event_loop);
     }

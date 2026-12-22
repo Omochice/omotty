@@ -1,5 +1,6 @@
 //! The one Servo of a window, started for the first page it is asked for.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use omotty_core::domain::pane_id::PaneId;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::pages::{Pages, Url};
 use servo::{
-    Preferences, RenderingContext, Servo, ServoBuilder, UserContentManager, WebViewBuilder,
+    Opts, Preferences, RenderingContext, Servo, ServoBuilder, UserContentManager, WebViewBuilder,
 };
 
 use crate::context::PageContext;
@@ -23,6 +24,8 @@ pub struct Browser {
     /// The window's inner size, which sizes a new page until its column has been laid out.
     size: PhysicalSize<u32>,
     scale_factor: f64,
+    /// Where the pages keep what they remember between starts, if anywhere.
+    directory: Option<PathBuf>,
     // Started on demand, because Servo is slow to start and many windows never show a page.
     engine: Option<Engine>,
 }
@@ -34,10 +37,14 @@ struct Engine {
 }
 
 impl Engine {
-    fn start(waker: &Arc<dyn Fn() + Send + Sync>) -> Self {
+    fn start(waker: &Arc<dyn Fn() + Send + Sync>, directory: Option<PathBuf>) -> Self {
         // A second install fails only because a provider is already in place, which is what is needed.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let servo = ServoBuilder::default()
+            .opts(Opts {
+                config_dir: directory,
+                ..Opts::default()
+            })
             .preferences(Preferences {
                 // A script of GitHub stops at the first of these two that is missing, and the parts of a page it loads later never arrive.
                 // The other experimental preferences stay off, because each turns on an implementation Servo calls partial and no page was seen to need one.
@@ -55,12 +62,20 @@ impl Engine {
 
 impl Browser {
     /// A browser reporting through `events`, whose `waker` is called from any thread when Servo has work for [`Self::spin`].
-    pub fn new(events: Arc<dyn EventSink>, waker: Arc<dyn Fn() + Send + Sync>) -> Self {
+    ///
+    /// Pages keep their cookies and storage in `directory`, which must exist and be writable, and with `None` forget them when the browser is dropped.
+    /// The cookies are written there only as the browser is dropped.
+    pub fn new(
+        events: Arc<dyn EventSink>,
+        waker: Arc<dyn Fn() + Send + Sync>,
+        directory: Option<PathBuf>,
+    ) -> Self {
         Self {
             events,
             waker,
             size: PhysicalSize::new(1, 1),
             scale_factor: 1.0,
+            directory,
             engine: None,
         }
     }
@@ -88,8 +103,9 @@ impl Pages for Browser {
     /// # Errors
     /// Fails when the page's OpenGL context cannot be made.
     fn open(&mut self, pane: PaneId, url: Url) -> anyhow::Result<WebPage> {
-        let waker = &self.waker;
-        let engine = self.engine.get_or_insert_with(|| Engine::start(waker));
+        let engine = self
+            .engine
+            .get_or_insert_with(|| Engine::start(&self.waker, self.directory.clone()));
         // Servo refuses an empty surface; the first paint resizes it to the column.
         let size = PhysicalSize::new((self.size.width / 2).max(1), self.size.height.max(1));
         let context = Rc::new(PageContext::new(size).context("create the page's GL context")?);
