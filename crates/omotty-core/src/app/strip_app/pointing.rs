@@ -91,7 +91,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         items.find_map(|item| match item {
             Pane::Terminal {
                 id, view, control, ..
-            } if *id == pane => Some((view.as_mut(), control)),
+            } if *id == pane => Some((view.as_mut(), control.as_mut())),
             _ => None,
         })
     }

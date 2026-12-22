@@ -99,7 +99,11 @@ impl StripView {
             let inner = outer.shrink(BORDER);
             let shows = match pane {
                 Pane::Terminal {
-                    id, view, control, ..
+                    id,
+                    view,
+                    control,
+                    origin,
+                    ..
                 } => {
                     // Left rather than kept over the old picture, as the programs are told the new size at once and the cells copy mode points at are no longer where it drew them.
                     if view.fit(inner, pixels_per_point) {
@@ -112,7 +116,7 @@ impl StripView {
                         is_focused,
                         control.reading(),
                     );
-                    if let Some(notice) = control.notice() {
+                    if let Some(notice) = origin.notice(control) {
                         notice::paint(&notice, &painter, inner);
                     }
                     if let Some((direction, text)) =
