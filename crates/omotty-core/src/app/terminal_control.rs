@@ -59,45 +59,7 @@ impl TerminalControl {
         clipboard: &mut C,
     ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
         let Some(copy_mode) = &mut self.copy_mode else {
-            return Ok(match action {
-                Some(TerminalAction::CopyMode) => {
-                    self.copy_mode = Some(CopyMode::new(terminal.snapshot()));
-                    terminal.read_history();
-                    Pressed::EnteredCopyMode
-                }
-                _ if self.lost.is_some() => {
-                    if stroke.input.key == Key::Enter {
-                        Pressed::Reopen
-                    } else {
-                        Pressed::Nowhere
-                    }
-                }
-                Some(TerminalAction::Paste) => {
-                    if let Some(text) = clipboard.paste().map_err(TerminalKeyFailed::Clipboard)? {
-                        terminal.scroll(Scroll::Bottom);
-                        terminal
-                            .paste(text)
-                            .map_err(|PasteTooLong| TerminalKeyFailed::PasteTooLong)?;
-                    }
-                    Pressed::Pasted
-                }
-                Some(TerminalAction::Scroll(scroll)) => {
-                    terminal.scroll(scroll);
-                    Pressed::Scrolled
-                }
-                Some(TerminalAction::JumpToPrompt(jump)) => {
-                    terminal.jump_to_prompt(jump);
-                    Pressed::Scrolled
-                }
-                None => {
-                    // What the program makes of the key shows at the bottom, and typing blindly into a terminal scrolled away from it is how commands get run by accident.
-                    if reaches_program(&stroke.input) {
-                        terminal.scroll(Scroll::Bottom);
-                    }
-                    terminal.key(stroke);
-                    Pressed::Terminal
-                }
-            });
+            return self.act(terminal, action, stroke, clipboard);
         };
         match copy_command(&stroke.input) {
             Some(CopyCommand::Go(motion)) => copy_mode.go(motion),
@@ -116,6 +78,55 @@ impl TerminalControl {
             None => {}
         }
         Ok(Pressed::CopyMode)
+    }
+
+    /// Does what a key press asks for while copy mode is off.
+    fn act<C: Clipboard>(
+        &mut self,
+        terminal: &mut impl Terminal,
+        action: Option<TerminalAction>,
+        stroke: &KeyStroke,
+        clipboard: &mut C,
+    ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
+        Ok(match action {
+            Some(TerminalAction::CopyMode) => {
+                self.copy_mode = Some(CopyMode::new(terminal.snapshot()));
+                terminal.read_history();
+                Pressed::EnteredCopyMode
+            }
+            _ if self.lost.is_some() => {
+                if stroke.input.key == Key::Enter {
+                    Pressed::Reopen
+                } else {
+                    Pressed::Nowhere
+                }
+            }
+            Some(TerminalAction::Paste) => {
+                if let Some(text) = clipboard.paste().map_err(TerminalKeyFailed::Clipboard)? {
+                    terminal.scroll(Scroll::Bottom);
+                    terminal
+                        .paste(text)
+                        .map_err(|PasteTooLong| TerminalKeyFailed::PasteTooLong)?;
+                }
+                Pressed::Pasted
+            }
+            Some(TerminalAction::Scroll(scroll)) => {
+                terminal.scroll(scroll);
+                Pressed::Scrolled
+            }
+            Some(TerminalAction::JumpToPrompt(jump)) => {
+                terminal.jump_to_prompt(jump);
+                Pressed::Scrolled
+            }
+            None => {
+                // What the program makes of the key shows at the bottom, and typing blindly into a terminal scrolled away from it is how commands get run by accident.
+                if reaches_program(&stroke.input) {
+                    terminal.scroll(Scroll::Bottom);
+                }
+                terminal.key(stroke);
+                Pressed::Terminal
+            }
+        })
     }
 
     /// Leaves copy mode, or does nothing when it is off.
