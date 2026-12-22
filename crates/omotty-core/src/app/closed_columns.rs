@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crate::domain::pane_id::PaneId;
 use crate::domain::strip::{Strip, Width};
 use crate::port::pages::Url;
+use crate::port::terminals::Command;
 
 /// What a closed column showed, as far as it takes to show it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,8 +14,8 @@ pub enum Content {
     Terminal {
         /// The session it showed.
         session: u128,
-        /// Whether it ran a command a program asked for rather than a shell.
-        command: bool,
+        /// The command it ran in place of a shell.
+        command: Option<Command>,
     },
     /// The page at an address.
     Page(Url),
@@ -127,7 +128,7 @@ mod tests {
         ClosedColumn {
             content: Content::Terminal {
                 session,
-                command: false,
+                command: None,
             },
             place: Place {
                 index: 0,

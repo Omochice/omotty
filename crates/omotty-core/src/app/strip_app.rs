@@ -32,7 +32,7 @@ use crate::port::column_request::{Answer, ColumnRequest, Wanted};
 use crate::port::desktop::Desktop;
 use crate::port::event::AppEvent;
 use crate::port::pages::{Page, Pages, Url};
-use crate::port::terminals::{Lost, SessionEnd, Start, Terminal, Terminals};
+use crate::port::terminals::{Command, Lost, SessionEnd, Start, Terminal, Terminals};
 
 /// How many of the columns programs asked for may be open at a time.
 // Counted over all of them rather than per terminal, because a program can ask for terminals and have each of those ask in turn.
@@ -96,8 +96,8 @@ pub enum Pane<V, W> {
         view: Box<V>,
         /// The keys omotty answers to on the terminal, and the copy mode they start.
         control: TerminalControl,
-        /// Whether it runs a command a program asked for rather than a shell.
-        command: bool,
+        /// The command it runs in place of a shell, as a program asked for.
+        command: Option<Command>,
     },
     /// A web page.
     Page {
@@ -555,7 +555,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 asked_by: Some(self.asker_notice(asker)),
             }),
             Wanted::Terminal(start) => {
-                let command = matches!(start, Start::Run { .. });
+                let command = match &start {
+                    Start::Run { command, .. } => Some(command.clone()),
+                    Start::Create { .. } | Start::Attach(_) => None,
+                };
                 self.terminals
                     .open(id, start, self.font_size)
                     .ok()
@@ -633,7 +636,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         if let Some(Pane::Terminal {
             view,
             control,
-            command: true,
+            command: Some(_),
             ..
         }) = self.workspace.strip_mut().items_mut().nth(index)
         {
@@ -958,7 +961,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         };
         **view = self.terminals.open(*id, start, self.font_size)?;
         *control = TerminalControl::default();
-        *command = false;
+        *command = None;
         Ok(())
     }
 
@@ -969,7 +972,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             id,
             view,
             control: TerminalControl::default(),
-            command: false,
+            command: None,
         });
         Ok(())
     }
@@ -1072,7 +1075,7 @@ fn content(pane: &Pane<impl Terminal, impl Page>) -> Option<Content> {
         Pane::Terminal { control, .. } if control.lost().is_some() => None,
         Pane::Terminal { view, command, .. } => Some(Content::Terminal {
             session: view.session()?,
-            command: *command,
+            command: command.clone(),
         }),
         Pane::Page { view, .. } => view.url().map(Content::Page),
         Pane::Dashboard => None,
