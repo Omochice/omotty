@@ -366,6 +366,27 @@ impl Page for WebPage {
         self.shared.editable_focused.set(false);
         self.evaluate(scripts::BLUR, |_| {});
     }
+
+    fn read_field(&self) {
+        let pane = self.pane;
+        let events = Arc::clone(&self.events);
+        self.evaluate(scripts::READ_FIELD, move |value| {
+            let text = value.and_then(scripts::field_text);
+            let _ = events.send(AppEvent::FieldRead { pane, text });
+        });
+    }
+
+    fn write_field(&self, text: &str) {
+        let pane = self.pane;
+        let events = Arc::clone(&self.events);
+        let script = scripts::write_field(text);
+        let text = text.to_owned();
+        self.evaluate(script, move |value| {
+            if !value.is_some_and(scripts::field_written) {
+                let _ = events.send(AppEvent::FieldGone { pane, text });
+            }
+        });
+    }
 }
 
 /// Asks the page in `webview` whether an element it made editable holds the focus, and keeps the answer in `answer`.

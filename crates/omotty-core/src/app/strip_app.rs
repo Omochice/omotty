@@ -585,6 +585,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 }
                 Flow::Continue
             }
+            AppEvent::FieldRead { .. } | AppEvent::FieldGone { .. } => Flow::Continue,
             AppEvent::PageRequested { opener } => {
                 self.open_requested_page(opener);
                 Flow::Continue

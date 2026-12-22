@@ -24,6 +24,8 @@ pub(crate) enum Call {
     NextMatch,
     PreviousMatch,
     LeaveEditing,
+    ReadField,
+    WriteField(String),
 }
 
 /// What a fake page answers, set by the test as the engine would.
@@ -143,6 +145,14 @@ impl Page for FakePage {
 
     fn leave_editing(&self) {
         self.record(Call::LeaveEditing);
+    }
+
+    fn read_field(&self) {
+        self.record(Call::ReadField);
+    }
+
+    fn write_field(&self, text: &str) {
+        self.record(Call::WriteField(text.to_owned()));
     }
 }
 
