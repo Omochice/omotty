@@ -7,5 +7,6 @@ pub mod default_browser;
 pub mod desktop;
 pub mod event;
 pub mod event_sink;
+pub mod notifier;
 pub mod pages;
 pub mod terminals;

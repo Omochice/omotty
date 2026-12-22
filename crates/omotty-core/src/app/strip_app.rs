@@ -2,15 +2,17 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::app::call;
 use crate::app::dashboard::{Dashboard, Row};
 use crate::app::page_control::PageControl;
 use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
+use crate::domain::attention::{Attention, Gaze};
 use crate::domain::bindings::Bindings;
 use crate::domain::key_input::reaches_program;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
-use crate::domain::program_status::StatusEvent;
+use crate::domain::program_status::{Record, StatusEvent};
 use crate::domain::strip::Strip;
 use crate::domain::strip_keys::{Chord, StripAction, strip_bindings};
 use crate::domain::terminal_keys::{TerminalAction, terminal_bindings};
@@ -121,6 +123,8 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     ids: PaneIds,
     clipboard: C,
     desktop: Desktop,
+    attention: Attention,
+    window_focused: bool,
     here: Locality,
     strip_keys: Bindings<StripAction>,
     terminal_keys: Bindings<TerminalAction>,
@@ -152,6 +156,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             ids: PaneIds::default(),
             clipboard,
             desktop,
+            attention: Attention::default(),
+            window_focused: false,
             here,
             strip_keys: strip_bindings(),
             terminal_keys: terminal_bindings(),
@@ -187,6 +193,13 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 control.key(view.as_ref(), self.desktop.browser.as_ref(), stroke);
             }
         }
+    }
+
+    /// Notes whether the window has the keyboard, without which the user is taken to look at something else.
+    ///
+    /// A window is taken not to have it until told otherwise.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
     }
 
     /// Focuses the column named `pane`, staying put when no column has that name.
@@ -247,7 +260,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 Flow::Continue
             }
             AppEvent::Status(StatusEvent::Changed { session, records }) => {
-                self.workspace.record_status(session, records);
+                self.status_changed(session, records);
                 Flow::Continue
             }
             AppEvent::Status(StatusEvent::Unavailable(reason)) => {
@@ -380,6 +393,36 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.dismiss_overlays_off_focus();
     }
 
+    /// Keeps `records` as what `session` reports now, and calls the user when that is worth it.
+    fn status_changed(&mut self, session: u128, records: Vec<Record>) {
+        let news = self.workspace.record_status(session, records);
+        // The daemon tells of every session it has, and one without a column here is some other window's to call for.
+        let Some(gaze) = self.gaze(session) else {
+            return;
+        };
+        if let Some(status) = self.attention.calls(session, news, gaze) {
+            let directory = self.workspace.label(session).map(String::as_str);
+            self.desktop
+                .notifier
+                .notify(&call::notification(&status, directory));
+        }
+    }
+
+    /// Where the user looks, as seen from the terminal showing `session`, or `None` when no column shows it.
+    fn gaze(&self, session: u128) -> Option<Gaze> {
+        let strip = self.workspace.strip();
+        let index = strip.items().position(
+            |item| matches!(item, Pane::Terminal { view, .. } if view.session() == Some(session)),
+        )?;
+        Some(if !self.window_focused {
+            Gaze::Away
+        } else if index == strip.focused_index() {
+            Gaze::Terminal
+        } else {
+            Gaze::Window
+        })
+    }
+
     /// Closes the column of the terminal named `pane` when its shell exited, and keeps the column with its last screen when the session was lost.
     ///
     /// A pane no longer in the strip, such as one already closed by the user, is ignored.
@@ -473,6 +516,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         // A key typed into a terminal rather than focus landing on it, because focus also passes over a terminal on the way to another and rests on one the user has walked away from.
         if let Some(session) = typed_into {
             self.workspace.see_status(session);
+            self.attention.see(session);
         }
         if reopen {
             self.reopen_focused().map_err(KeyFailed::Terminal)?;
@@ -608,6 +652,7 @@ mod tests {
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
     use crate::app::fake_default_browser::FakeDefaultBrowser;
+    use crate::app::fake_notifier::FakeNotifier;
     use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState, rect, release};
     use crate::app::page_control::Overlay;
     use crate::app::workspace::APP_TITLE;
@@ -622,6 +667,7 @@ mod tests {
     use crate::domain::scroll::PromptJump;
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
+    use crate::port::notifier::Notification;
     use crate::port::pages::{ClickablesRequest, Scroll};
     use crate::port::terminals::{History, Lost, PasteTooLong};
 
@@ -721,6 +767,7 @@ mod tests {
     fn desktop() -> Desktop {
         Desktop {
             browser: Box::new(FakeDefaultBrowser::default()),
+            notifier: Box::new(FakeNotifier::default()),
         }
     }
 
@@ -1108,6 +1155,92 @@ mod tests {
         press(&mut app, ALT, "h");
         press(&mut app, ALT, "l");
         assert_eq!(shown_state(&mut app), Some(State::Done));
+    }
+
+    /// An app holding the terminals of sessions 4 and 5, the latter focused, with the notifications it raises.
+    fn app_that_calls() -> (App, Shared<Vec<Notification>>) {
+        let raised = Rc::default();
+        let log: Shared<Log> = Rc::default();
+        let app = StripApp::start(
+            FakeTerminals(Rc::clone(&log)),
+            FakePages(Rc::default()),
+            FakeClipboard(Rc::default()),
+            Desktop {
+                notifier: Box::new(FakeNotifier(Rc::clone(&raised))),
+                ..desktop()
+            },
+            home(),
+            here(),
+            &[4, 5],
+        )
+        .unwrap_or_else(|_| panic!("the fake opens every terminal"));
+        for (opened, session) in log.borrow().sessions.iter().zip([4, 5]) {
+            opened.set(Some(session));
+        }
+        (app, raised)
+    }
+
+    fn report(app: &mut App, session: u128, state: &str) {
+        app.handle(AppEvent::Status(StatusEvent::Changed {
+            session,
+            records: vec![root_record(state)],
+        }));
+    }
+
+    #[test]
+    fn a_terminal_that_waits_off_focus_calls_with_where_it_is() {
+        let (mut app, raised) = app_that_calls();
+        app.set_window_focused(true);
+        app.handle(AppEvent::Cwd(CwdChange {
+            session: 4,
+            cwd: Some("file:///home/me/src".to_owned()),
+        }));
+        report(&mut app, 4, "blocked");
+        report(&mut app, 5, "blocked");
+        assert_eq!(
+            *raised.borrow(),
+            vec![Notification {
+                title: "A terminal waits for you".to_owned(),
+                body: "~/src".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn the_focused_terminal_calls_too_while_the_window_is_not_focused() {
+        let (mut app, raised) = app_that_calls();
+        app.set_window_focused(true);
+        app.set_window_focused(false);
+        report(&mut app, 5, "blocked");
+        assert_eq!(raised.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_calls_again_once_the_user_typed_into_it() {
+        let (mut app, raised) = app_that_calls();
+        report(&mut app, 5, "blocked");
+        report(&mut app, 5, "working");
+        report(&mut app, 5, "blocked");
+        assert_eq!(raised.borrow().len(), 1);
+        press(&mut app, Modifiers::default(), "y");
+        report(&mut app, 5, "blocked");
+        assert_eq!(raised.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_session_without_a_column_calls_nobody() {
+        let (mut app, raised) = app_that_calls();
+        report(&mut app, 6, "blocked");
+        assert!(raised.borrow().is_empty());
+    }
+
+    #[test]
+    fn what_sessions_held_before_the_status_feed_started_calls_nobody() {
+        let (mut app, raised) = app_that_calls();
+        app.handle(AppEvent::Status(StatusEvent::Available {
+            held: vec![(4, vec![root_record("blocked")])],
+        }));
+        assert!(raised.borrow().is_empty());
     }
 
     #[test]
@@ -1607,6 +1740,7 @@ mod tests {
             FakeClipboard(Rc::default()),
             Desktop {
                 browser: Box::new(FakeDefaultBrowser(Rc::clone(&shown))),
+                ..desktop()
             },
             home(),
             here(),

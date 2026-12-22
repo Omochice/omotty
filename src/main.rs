@@ -7,6 +7,7 @@ mod locality;
 mod look;
 mod page_directory;
 mod system_clipboard;
+mod system_notifier;
 mod ui;
 
 use std::sync::Arc;
@@ -33,6 +34,7 @@ use crate::event_loop_sink::EventLoopSink;
 use crate::input::chord::chord;
 use crate::input::key_input::key_stroke;
 use crate::system_clipboard::SystemClipboard;
+use crate::system_notifier::SystemNotifier;
 use crate::ui::egui_fonts;
 use crate::ui::gpu::Gpu;
 use crate::ui::strip_view::{self, StripView, WindowApp};
@@ -134,17 +136,20 @@ impl App {
             page_directory,
         );
         browser.set_viewport(window.inner_size(), window.scale_factor());
-        let app = StripApp::start(
+        let mut app = StripApp::start(
             spawner,
             browser,
             SystemClipboard::default(),
             Desktop {
                 browser: Box::new(SystemBrowser),
+                notifier: Box::new(SystemNotifier),
             },
             default_home(),
             locality::current(),
             &parked,
         )?;
+        // Asked for as well as followed, because `WindowEvent::Focused` tells of changes only.
+        app.set_window_focused(window.has_focus());
         status_feed::watch(self.runtime.handle(), self.events.clone());
         cwd_feed::watch(self.runtime.handle(), self.events.clone());
         window.request_redraw();
@@ -264,6 +269,7 @@ impl ApplicationHandler<UserEvent> for App {
                     .set_viewport(size, running.window.scale_factor());
                 running.window.request_redraw();
             }
+            WindowEvent::Focused(focused) => running.app.set_window_focused(focused),
             WindowEvent::RedrawRequested => running.redraw(),
             WindowEvent::Occluded(false) => running.window.request_redraw(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {

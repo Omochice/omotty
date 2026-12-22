@@ -78,9 +78,9 @@ impl<P> Workspace<P> {
         &mut self.strip
     }
 
-    /// Keeps `records` as everything `session` reports now.
-    pub fn record_status(&mut self, session: u128, records: Vec<Record>) {
-        self.statuses.entry(session).or_default().replace(records);
+    /// Keeps `records` as everything `session` reports now, and returns the status it is shown with when that is news.
+    pub fn record_status(&mut self, session: u128, records: Vec<Record>) -> Option<Summary> {
+        self.statuses.entry(session).or_default().replace(records)
     }
 
     /// Keeps `held` as everything the sessions report, forgetting the sessions it leaves out.
