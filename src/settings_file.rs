@@ -26,7 +26,7 @@
 //! [keys.copy-mode]
 //! "y" = "unbind"
 //! "yy" = "copy"
-//! "ctrl+f" = "half-screen-down"
+//! "ctrl+j" = "half-screen-down"
 //! ```
 
 use std::collections::HashSet;

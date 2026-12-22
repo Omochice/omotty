@@ -32,6 +32,13 @@ name_actions!(CopyCommand {
     Go(Motion::WordEnd) => "word-end",
     Go(Motion::HalfScreenDown) => "half-screen-down",
     Go(Motion::HalfScreenUp) => "half-screen-up",
+    Go(Motion::ScreenDown) => "screen-down",
+    Go(Motion::ScreenUp) => "screen-up",
+    Go(Motion::ScreenTop) => "screen-top",
+    Go(Motion::ScreenMiddle) => "screen-middle",
+    Go(Motion::ScreenBottom) => "screen-bottom",
+    Go(Motion::FirstRow) => "top",
+    Go(Motion::LastRow) => "bottom",
     Select(SelectionKind::Characters) => "select-characters",
     Select(SelectionKind::Rows) => "select-rows",
     Copy => "copy",
@@ -70,6 +77,11 @@ impl Default for CopyKeys {
                 // Vim takes these two with Control, and a page takes them bare, so both are bound.
                 ("d", CopyCommand::Go(Motion::HalfScreenDown)),
                 ("u", CopyCommand::Go(Motion::HalfScreenUp)),
+                ("H", CopyCommand::Go(Motion::ScreenTop)),
+                ("M", CopyCommand::Go(Motion::ScreenMiddle)),
+                ("L", CopyCommand::Go(Motion::ScreenBottom)),
+                ("gg", CopyCommand::Go(Motion::FirstRow)),
+                ("G", CopyCommand::Go(Motion::LastRow)),
                 ("v", CopyCommand::Select(SelectionKind::Characters)),
                 ("V", CopyCommand::Select(SelectionKind::Rows)),
                 ("y", CopyCommand::Copy),
@@ -78,6 +90,8 @@ impl Default for CopyKeys {
             pressed: Bindings::new(&[
                 held("d", CopyCommand::Go(Motion::HalfScreenDown)),
                 held("u", CopyCommand::Go(Motion::HalfScreenUp)),
+                held("f", CopyCommand::Go(Motion::ScreenDown)),
+                held("b", CopyCommand::Go(Motion::ScreenUp)),
             ]),
         }
     }

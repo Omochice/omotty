@@ -30,6 +30,20 @@ pub enum Motion {
     HalfScreenDown,
     /// Half the screen's rows up, taking the screen along, as Ctrl+U moves.
     HalfScreenUp,
+    /// A screen of rows down, taking the screen along, as Ctrl+F moves.
+    ScreenDown,
+    /// A screen of rows up, taking the screen along, as Ctrl+B moves.
+    ScreenUp,
+    /// To the first row of the screen, as `H` moves.
+    ScreenTop,
+    /// To the row in the middle of the screen, as `M` moves.
+    ScreenMiddle,
+    /// To the last row of the screen, as `L` moves.
+    ScreenBottom,
+    /// To the first row of all, as `gg` moves.
+    FirstRow,
+    /// To the last row of all, as `G` moves.
+    LastRow,
 }
 
 /// How a selection grows from where it started to the cursor.
@@ -210,6 +224,13 @@ impl CopyMode {
             Motion::WordEnd => self.land(self.word_end()),
             Motion::HalfScreenDown => self.scroll_down(self.half_screen()),
             Motion::HalfScreenUp => self.scroll_up(self.half_screen()),
+            Motion::ScreenDown => self.scroll_down(self.full_screen()),
+            Motion::ScreenUp => self.scroll_up(self.full_screen()),
+            Motion::ScreenTop => self.go_to_row(self.top),
+            Motion::ScreenMiddle => self.go_to_row(self.top + self.height.saturating_sub(1) / 2),
+            Motion::ScreenBottom => self.go_to_row(self.top + self.height.saturating_sub(1)),
+            Motion::FirstRow => self.go_to_row(0),
+            Motion::LastRow => self.go_to_row(self.text.rows.len().saturating_sub(1)),
         }
         self.keep_cursor_on_screen();
     }
@@ -321,6 +342,11 @@ impl CopyMode {
     /// Half the rows of the screen, and one row where the screen is too short to halve, so the keys still move.
     fn half_screen(&self) -> usize {
         (self.height / 2).max(1)
+    }
+
+    /// The rows of the screen but two, which stay in sight for the eye to go on from, as Vim leaves them.
+    fn full_screen(&self) -> usize {
+        self.height.saturating_sub(2).max(1)
     }
 
     fn go_to_row(&mut self, row: usize) {
@@ -536,6 +562,13 @@ mod tests {
             WordEnd,
             HalfScreenDown,
             HalfScreenUp,
+            ScreenDown,
+            ScreenUp,
+            ScreenTop,
+            ScreenMiddle,
+            ScreenBottom,
+            FirstRow,
+            LastRow,
         ] {
             mode.go(motion);
         }
@@ -684,6 +717,35 @@ mod tests {
         }
         assert_eq!((mode.top(), place(&mode)), (0, at(1, 0)));
         assert_eq!(go(&mut mode, &[HalfScreenUp]), at(0, 0));
+    }
+
+    #[test]
+    fn a_screen_up_and_down_leaves_two_rows_in_sight() {
+        let shown = numbered(5);
+        let mut mode = mode_at(shown, at(2, 0));
+        mode.widen(numbered(12), 7);
+        assert_eq!(go(&mut mode, &[ScreenDown]), at(2, 0));
+        assert_eq!(mode.top(), 3);
+        assert_eq!(go(&mut mode, &[ScreenUp]), at(2, 0));
+        assert_eq!(mode.top(), 0);
+    }
+
+    #[test]
+    fn capital_h_m_and_l_go_to_rows_of_the_screen_and_leave_it_where_it_is() {
+        let mut mode = widened(4);
+        assert_eq!(go(&mut mode, &[ScreenTop]), at(0, 0));
+        assert_eq!(go(&mut mode, &[ScreenBottom]), at(2, 0));
+        assert_eq!(go(&mut mode, &[ScreenMiddle]), at(1, 0));
+        assert_eq!(mode.top(), 3);
+    }
+
+    #[test]
+    fn the_first_and_the_last_row_of_all_are_one_motion_away() {
+        let mut mode = widened(4);
+        assert_eq!(go(&mut mode, &[FirstRow]), at(0, 0));
+        assert_eq!(mode.top(), 0);
+        assert_eq!(go(&mut mode, &[LastRow]), at(2, 0));
+        assert_eq!(mode.top(), 7);
     }
 
     #[test]
