@@ -246,6 +246,18 @@ impl StripView {
         });
     }
 
+    /// Scrolls on under a selection held beyond the edge of a terminal, telling whether the strip is to be painted anew.
+    ///
+    /// To be called whenever something happened and again at [`Self::until`].
+    pub fn tick(&mut self, app: &mut WindowApp, now: Instant) -> bool {
+        self.pointer.tick(app, now) == Outcome::Strip
+    }
+
+    /// When [`Self::tick`] has something to do again without anything else happening, if at all.
+    pub fn until(&self) -> Option<Instant> {
+        self.pointer.until()
+    }
+
     /// Scrolls the column under the pointer, telling whether the strip is to be painted anew.
     pub fn wheel(
         &self,

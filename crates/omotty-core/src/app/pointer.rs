@@ -1,6 +1,6 @@
 //! What the pointer is on in the strip as it was painted last, and where a press, a release or a move of it goes.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::app::strip_app::StripApp;
 use crate::app::terminal_control::{SelectStep, Spot, Wheel};
@@ -16,6 +16,9 @@ use crate::domain::wheel::Turn;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Pages;
 use crate::port::terminals::Terminals;
+
+/// How long a selection held beyond the edge of a terminal waits before it scrolls the terminal on.
+const SCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Where the last paint put one column, in device pixels of the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +114,8 @@ pub struct Pointer {
     clicks: ClickStreak<PaneId>,
     /// The clicks on the cells of the terminals.
     cell_clicks: ClickStreak<(PaneId, Position)>,
+    /// When the terminal scrolls on under a selection held beyond its edge.
+    scrolls_at: Option<Instant>,
     /// How many lines a notch of the wheel scrolls a terminal.
     lines_per_notch: f64,
 }
@@ -125,6 +130,7 @@ impl Pointer {
             told: None,
             clicks: ClickStreak::default(),
             cell_clicks: ClickStreak::default(),
+            scrolls_at: None,
             lines_per_notch,
         }
     }
@@ -216,7 +222,13 @@ impl Pointer {
                     self.held.press(button, Holder::Selection(pane));
                     let cell = grid.nearest_cell(self.at);
                     let clicks = self.cell_clicks.click((pane, cell), now);
-                    select(app, pane, SelectStep::Press { cell, clicks });
+                    let level = grid.rows_beyond(self.at) == 0;
+                    let press = SelectStep::Press {
+                        cell,
+                        clicks,
+                        level,
+                    };
+                    select(app, pane, press);
                 }
             }
             &Shows::Page { pane, .. } => {
@@ -241,6 +253,41 @@ impl Pointer {
             }
         }
         Outcome::Strip
+    }
+
+    /// Scrolls the terminal text is being selected in, as long as the pointer is held above or below its cells, by as many rows as it is away from them.
+    ///
+    /// To be called whenever something happened and again at [`Self::until`].
+    pub fn tick<T: Terminals, P: Pages, C: Clipboard>(
+        &mut self,
+        app: &mut StripApp<T, P, C>,
+        now: Instant,
+    ) -> Outcome {
+        let Some((pane, step)) = self.scroll_step() else {
+            self.scrolls_at = None;
+            return Outcome::Nothing;
+        };
+        if self.scrolls_at.is_some_and(|at| now < at) {
+            return Outcome::Nothing;
+        }
+        self.scrolls_at = Some(now + SCROLL_INTERVAL);
+        select(app, pane, step)
+    }
+
+    /// When [`Self::tick`] has something to do again without anything else happening, if at all.
+    pub fn until(&self) -> Option<Instant> {
+        self.scrolls_at
+    }
+
+    /// The step that scrolls the terminal text is being selected in, or nothing while the pointer is level with its cells.
+    fn scroll_step(&self) -> Option<(PaneId, SelectStep)> {
+        let Some((_, &Holder::Selection(pane))) = self.held.first() else {
+            return None;
+        };
+        let spot = self.spot(pane)?;
+        let rows = spot.grid.rows_beyond(self.at);
+        let cell = spot.cell();
+        (rows != 0).then_some((pane, SelectStep::Scroll { rows, cell }))
     }
 
     /// Lets go of `button`, which the page or the program its press went to hears of wherever the pointer is, and nobody when its press reached none.
@@ -993,6 +1040,65 @@ mod tests {
         let (x, y) = cell_of_first(0, 5);
         rig.click_at(x, y);
         assert_eq!(selected_text(&rig), None);
+    }
+
+    #[test]
+    fn a_selection_held_beyond_an_edge_scrolls_on_at_intervals_until_it_comes_back() {
+        let mut rig = rig();
+        copy_mode_on(&mut rig, 0);
+        drag(&mut rig, (3, 0), (2, 0));
+        let start = rig.now;
+        assert_eq!(rig.pointer.tick(&mut rig.app, start), Outcome::Nothing);
+        assert_eq!(rig.pointer.until(), None);
+        rig.move_to(105.0, 1.0);
+        for (waited, top) in [(0, 5), (49, 5), (50, 4), (100, 3)] {
+            let now = start + Duration::from_millis(waited);
+            rig.pointer.tick(&mut rig.app, now);
+            assert_eq!(rig.copy_mode(0).map(CopyMode::top), Some(top), "{waited}");
+        }
+        let next = start + Duration::from_millis(150);
+        assert_eq!(rig.pointer.until(), Some(next));
+        assert_eq!(selected_text(&rig).as_deref(), Some("3\n4\n5\n6\n7\n8\n9"));
+        rig.move_to(FIRST, 10.0);
+        rig.pointer.tick(&mut rig.app, next);
+        assert_eq!(rig.pointer.until(), None);
+        assert_eq!(rig.copy_mode(0).map(CopyMode::top), Some(3));
+    }
+
+    #[test]
+    fn a_press_pulled_straight_over_the_edge_selects_from_the_cell_it_was_on() {
+        let mut rig = rig();
+        copy_mode_on(&mut rig, 0);
+        rig.press_at(105.0, 5.0, Left);
+        rig.move_to(105.0, 1.0);
+        let outcome = rig.pointer.tick(&mut rig.app, rig.now);
+        assert_eq!(outcome, Outcome::Strip);
+        assert_eq!(selected_text(&rig).as_deref(), Some("5\n6"));
+    }
+
+    #[test]
+    fn the_further_beyond_the_edge_a_selection_is_held_the_faster_it_scrolls() {
+        let mut rig = rig();
+        copy_mode_on(&mut rig, 0);
+        drag(&mut rig, (3, 0), (2, 0));
+        rig.move_to(FIRST, -50.0);
+        rig.pointer.tick(&mut rig.app, rig.now);
+        assert_eq!(rig.copy_mode(0).map(CopyMode::top), Some(3));
+        rig.move_to(FIRST, 105.0);
+        rig.now += SCROLL_INTERVAL;
+        rig.pointer.tick(&mut rig.app, rig.now);
+        assert_eq!(rig.copy_mode(0).map(CopyMode::top), Some(5));
+    }
+
+    #[test]
+    fn a_press_below_the_last_row_scrolls_nothing_before_it_is_dragged() {
+        let mut rig = rig_of_text();
+        rig.press_at(FIRST, 95.0, Left);
+        assert_eq!(rig.pointer.tick(&mut rig.app, rig.now), Outcome::Nothing);
+        rig.release(Left);
+        rig.pointer.tick(&mut rig.app, rig.now);
+        assert!(rig.copy_mode(0).is_none());
+        assert_eq!(rig.pointer.until(), None);
     }
 
     #[test]

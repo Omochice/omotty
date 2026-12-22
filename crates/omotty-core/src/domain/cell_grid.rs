@@ -30,6 +30,20 @@ impl CellGrid {
             col: index(at.x, self.origin.x, self.cell_width, self.cols),
         }
     }
+
+    /// How many rows `at` lies above the cells, or below them when negative, where a part of a row counts as one.
+    pub fn rows_beyond(&self, at: Point) -> i32 {
+        let from_top = at.y - self.origin.y;
+        let from_bottom = from_top - self.rows as f64 * self.cell_height;
+        let rows = |pixels: f64| pixels / self.cell_height.max(1.0);
+        if from_top < 0.0 {
+            rows(-from_top).ceil() as i32
+        } else if from_bottom >= 0.0 {
+            -(rows(from_bottom).floor() as i32).saturating_add(1)
+        } else {
+            0
+        }
+    }
 }
 
 #[cfg(test)]
@@ -54,6 +68,14 @@ mod tests {
         assert_eq!(cell(100.0, 10.0), (0, 0));
         assert_eq!(cell(107.9, 25.9), (0, 0));
         assert_eq!(cell(108.0, 26.0), (1, 1));
+    }
+
+    #[test]
+    fn a_point_above_or_below_the_cells_is_as_many_rows_beyond_them_as_it_has_begun() {
+        let beyond = |y| GRID.rows_beyond(Point { x: 0.0, y });
+        assert_eq!([10.0, 57.9].map(beyond), [0, 0]);
+        assert_eq!([9.9, -6.0, -6.1].map(beyond), [1, 1, 2]);
+        assert_eq!([58.0, 73.9, 74.0].map(beyond), [-1, -1, -2]);
     }
 
     #[test]
