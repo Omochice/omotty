@@ -14,6 +14,7 @@
 //! [keys.strip]
 //! "alt+left" = "focus-left"
 //! "alt+b" = "unbind"
+//! "ctrl+shift+up" = "font-larger"
 //!
 //! [keys.terminal]
 //! "cmd+shift+c" = "copy-mode"

@@ -79,9 +79,10 @@ pub fn strip_bindings() -> Bindings<StripAction> {
         bound(ALT, "c", StripAction::Open),
         bound(ALT, "b", StripAction::OpenPage),
         bound(CMD, "w", StripAction::Close),
-        // The plus sign is typed with Shift on some layouts and without on others, and people press its key without Shift on the former too.
+        // A chord names its key without Shift, so the plus sign is on another key for each layout: the equals sign on American keyboards, where people leave Shift out too, and the semicolon on Japanese ones.
         bound(CMD, "=", LARGER),
         bound(CMD_SHIFT, "=", LARGER),
+        bound(CMD_SHIFT, ";", LARGER),
         bound(CMD, "+", LARGER),
         bound(CMD, "-", StripAction::FontSize(FontSizeChange::Smaller)),
         bound(CMD, "0", StripAction::FontSize(FontSizeChange::Reset)),
@@ -171,6 +172,7 @@ mod tests {
         let changes = [
             ("=", CMD, FontSizeChange::Larger),
             ("=", CMD_SHIFT, FontSizeChange::Larger),
+            (";", CMD_SHIFT, FontSizeChange::Larger),
             ("+", CMD, FontSizeChange::Larger),
             ("-", CMD, FontSizeChange::Smaller),
             ("0", CMD, FontSizeChange::Reset),
