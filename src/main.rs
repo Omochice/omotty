@@ -123,11 +123,15 @@ struct Running {
 
 impl App {
     fn start(&self, event_loop: &ActiveEventLoop) -> anyhow::Result<Running> {
-        let settings_file::Loaded { settings, problems } = settings_file::load();
+        let settings_file::Loaded {
+            settings,
+            window: window_settings,
+            problems,
+        } = settings_file::load();
         for problem in &problems {
             eprintln!("omotty: {problem}");
         }
-        let look = look::Look::load();
+        let look = look::Look::load(window_settings);
         let window = Arc::new(
             event_loop
                 .create_window(window_attributes(&look))

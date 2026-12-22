@@ -13,6 +13,15 @@ const CLIENT_ID: &str = "omotty";
 /// The font size felis falls back to when the config names none, in logical pixels.
 const DEFAULT_FONT_SIZE_LOGICAL_PX: f32 = 13.0;
 
+/// What omotty's own settings say of the window in place of the felis config, where they say anything.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WindowSettings {
+    /// How opaque the backgrounds are, from 0 to 1.
+    pub opacity: Option<f32>,
+    /// Whether what shows through is blurred.
+    pub blur: Option<bool>,
+}
+
 /// What the felis config says of every terminal in a window.
 pub struct Look {
     font: FontConfig,
@@ -23,8 +32,8 @@ pub struct Look {
 }
 
 impl Look {
-    /// Reads the felis config, or felis's own defaults when it is missing or unusable.
-    pub fn load() -> Self {
+    /// Reads the felis config, or felis's own defaults when it is missing or unusable, with `window` over it.
+    pub fn load(window: WindowSettings) -> Self {
         let config = EffectiveConfig::load(CLIENT_ID);
         let theme = Theme::from_config(&ThemeConfig {
             fg: config.theme.foreground,
@@ -39,8 +48,12 @@ impl Look {
             font: config.font,
             theme,
             option_as_alt: config.window.macos_option_as_alt,
-            opacity: config.window.clamped_opacity(),
-            blur: config.window.backdrop == Backdrop::Blur,
+            opacity: window
+                .opacity
+                .unwrap_or_else(|| config.window.clamped_opacity()),
+            blur: window
+                .blur
+                .unwrap_or(config.window.backdrop == Backdrop::Blur),
         }
     }
 

@@ -6,6 +6,11 @@
 //! ```toml
 //! home = "https://example.com/"
 //!
+//! # Without these the window looks as the felis config says.
+//! [window]
+//! opacity = 0.9
+//! blur = true
+//!
 //! [keys.strip]
 //! "alt+left" = "focus-left"
 //! "alt+b" = "unbind"
@@ -31,6 +36,7 @@ use omotty_core::domain::settings::{KeyPlace, Keys, Settings};
 use omotty_core::port::pages::Url;
 use toml::de::{DeTable, DeValue};
 
+use crate::look::WindowSettings;
 use crate::xdg;
 
 const FILE_NAME: &str = "config.toml";
@@ -40,6 +46,8 @@ const FILE_NAME: &str = "config.toml";
 pub struct Loaded {
     /// The settings, with omotty's own choice for whatever the file leaves out or gets wrong.
     pub settings: Settings,
+    /// What the file says of the window's looks.
+    pub window: WindowSettings,
     /// What the file gets wrong, for the user to read.
     pub problems: Vec<String>,
 }
@@ -77,12 +85,10 @@ fn parse(text: &str) -> Loaded {
         reader.broken.insert(line);
         reader.report(line, error.message().to_owned());
     }
-    let mut settings = Settings::default();
-    reader.settings(document.get_ref(), &mut settings);
-    Loaded {
-        settings,
-        problems: reader.problems(),
-    }
+    let mut loaded = Loaded::default();
+    reader.document(document.get_ref(), &mut loaded);
+    loaded.problems = reader.problems();
+    loaded
 }
 
 /// Turns the entries of the file into settings, noting what is wrong with them.
@@ -133,16 +139,44 @@ impl<'a> Reader<'a> {
             .collect()
     }
 
-    fn settings(&mut self, document: &DeTable<'_>, settings: &mut Settings) {
+    fn document(&mut self, document: &DeTable<'_>, loaded: &mut Loaded) {
         for entry in self.entries(document) {
             match entry.key {
-                "home" => self.home(&entry, settings),
+                "home" => self.home(&entry, &mut loaded.settings),
                 "keys" => {
                     if let Some(places) = self.table(&entry) {
-                        self.keys(places, &mut settings.keys);
+                        self.keys(places, &mut loaded.settings.keys);
+                    }
+                }
+                "window" => {
+                    if let Some(window) = self.table(&entry) {
+                        self.window(window, &mut loaded.window);
                     }
                 }
                 _ => self.unknown(&entry, ""),
+            }
+        }
+    }
+
+    fn window(&mut self, table: &DeTable<'_>, window: &mut WindowSettings) {
+        for entry in self.entries(table) {
+            match entry.key {
+                "opacity" => {
+                    window.opacity = number(entry.value).filter(|n| (0.0..=1.0).contains(n));
+                    if window.opacity.is_none() {
+                        self.report(
+                            entry.line,
+                            "window.opacity is not a number from 0 to 1".to_owned(),
+                        );
+                    }
+                }
+                "blur" => {
+                    window.blur = entry.value.as_bool();
+                    if window.blur.is_none() {
+                        self.report(entry.line, "window.blur is not true or false".to_owned());
+                    }
+                }
+                _ => self.unknown(&entry, "window."),
             }
         }
     }
@@ -209,6 +243,15 @@ impl<'a> Reader<'a> {
             .into_iter()
             .map(|(line, problem)| format!("{FILE_NAME} line {line}: {problem}"))
             .collect()
+    }
+}
+
+/// The number `value` is, written with a fraction or without.
+fn number(value: &DeValue<'_>) -> Option<f32> {
+    match value {
+        DeValue::Float(float) => float.as_str().parse().ok(),
+        DeValue::Integer(integer) => integer.as_str().parse().ok(),
+        _ => None,
     }
 }
 
@@ -326,6 +369,45 @@ mod tests {
     }
 
     #[test]
+    fn the_window_looks_as_the_file_says_where_it_says_anything() {
+        let loaded = parse("[window]\nopacity = 0.8");
+        assert_eq!(
+            loaded.window,
+            WindowSettings {
+                opacity: Some(0.8),
+                blur: None
+            }
+        );
+        let loaded = parse("[window]\nopacity = 1\nblur = true");
+        assert_eq!(
+            loaded.window,
+            WindowSettings {
+                opacity: Some(1.0),
+                blur: Some(true)
+            }
+        );
+        assert_eq!(loaded.problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn looks_a_window_cannot_have_are_problems_and_change_nothing() {
+        for opacity in ["1.5", "-0.1", "nan", "\"half\""] {
+            let loaded = parse(&format!(
+                "[window]\nopacity = {opacity}\nblur = 1\nshade = 1"
+            ));
+            assert_eq!(loaded.window, WindowSettings::default(), "{opacity}");
+            assert_eq!(
+                loaded.problems,
+                vec![
+                    "config.toml line 2: window.opacity is not a number from 0 to 1",
+                    "config.toml line 3: window.blur is not true or false",
+                    "config.toml line 4: there is no setting \"window.shade\"",
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn a_value_where_a_table_belongs_is_a_problem() {
         let loaded = parse("keys = 1");
         assert_eq!(
@@ -342,6 +424,14 @@ mod tests {
             loaded.problems,
             vec!["config.toml line 1: string values must be quoted, expected literal string"]
         );
+        for slip in [
+            "window.blur = yes\nwindow.opacity = 0.5",
+            "[window] blur\nopacity = 0.5",
+        ] {
+            let loaded = parse(slip);
+            assert_eq!(loaded.window.opacity, Some(0.5), "{slip}");
+            assert_eq!(loaded.problems.len(), 1, "{slip}: {:?}", loaded.problems);
+        }
         let loaded = parse("home = \"https://example.test/");
         assert_eq!(loaded.settings, Settings::default());
         assert_eq!(loaded.problems.len(), 1);
