@@ -8,18 +8,14 @@ use crate::app::page_control::PageControl;
 use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::attention::{Attention, Gaze};
-use crate::domain::bindings::Bindings;
-use crate::domain::copy_mode_keys::{CopyCommand, copy_bindings};
 use crate::domain::display_text;
 use crate::domain::key_input::reaches_program;
 use crate::domain::key_stroke::KeyStroke;
-use crate::domain::page_keys::{PageCommand, page_sequences};
 use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::program_status::{Record, StatusEvent};
-use crate::domain::sequences::Sequences;
+use crate::domain::settings::Settings;
 use crate::domain::strip::Strip;
-use crate::domain::strip_keys::{Chord, StripAction, strip_bindings};
-use crate::domain::terminal_keys::{TerminalAction, terminal_bindings};
+use crate::domain::strip_keys::{Chord, StripAction};
 use crate::domain::working_dir::Locality;
 use crate::port::clipboard::Clipboard;
 use crate::port::column_request::{Answer, ColumnRequest, Wanted};
@@ -130,7 +126,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     workspace: Workspace<Pane<T::Terminal, P::Page>>,
     // Declared right after the workspace because fields drop in declaration order, and the pages in the columns must go before the engine that drew them.
     pages: P,
-    home: Url,
+    settings: Settings,
     dashboard: Dashboard,
     terminals: T,
     ids: PaneIds,
@@ -141,16 +137,12 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     attention: Attention,
     window_focused: bool,
     here: Locality,
-    strip_keys: Bindings<StripAction>,
-    terminal_keys: Bindings<TerminalAction>,
-    page_keys: Sequences<PageCommand>,
-    copy_keys: Bindings<CopyCommand>,
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Opens a strip holding the dashboard and, right of it, a column for each of the `parked` sessions, or one new terminal when there are none.
     ///
-    /// `home` is the page Alt+B opens; reported directories are shortened against `here`, whose home directory is where a new shell starts unless a terminal has focus.
+    /// Reported directories are shortened against `here`, whose home directory is where a new shell starts unless a terminal has focus.
     /// What is copied out of a terminal goes on `clipboard`, and `desktop` is what the app reaches outside its window.
     ///
     /// # Errors
@@ -160,14 +152,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         pages: P,
         clipboard: C,
         desktop: Desktop,
-        home: Url,
+        settings: Settings,
         here: Locality,
         parked: &[u128],
     ) -> Result<Self, T::Error> {
         let mut app = Self {
             workspace: Workspace::new(Pane::Dashboard),
             pages,
-            home,
+            settings,
             dashboard: Dashboard::default(),
             terminals,
             ids: PaneIds::default(),
@@ -177,10 +169,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             attention: Attention::default(),
             window_focused: false,
             here,
-            strip_keys: strip_bindings(),
-            terminal_keys: terminal_bindings(),
-            page_keys: page_sequences(),
-            copy_keys: copy_bindings(),
         };
         if parked.is_empty() {
             app.open_new_terminal()?;
@@ -213,7 +201,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 control.key(
                     view.as_ref(),
                     self.desktop.browser.as_ref(),
-                    &self.page_keys,
+                    &self.settings.keys.page,
                     stroke,
                 );
             }
@@ -584,7 +572,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     fn press(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> KeyResult<T, P, C> {
-        if let Some(action) = chord.and_then(|chord| self.strip_keys.action(chord)) {
+        if let Some(action) = chord.and_then(|chord| self.settings.keys.strip.action(chord)) {
             return self.apply(action);
         }
         let mut typed_into = None;
@@ -592,11 +580,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let mut follow = None;
         let picked = match self.workspace.strip_mut().focused_mut() {
             Some(Pane::Terminal { view, control, .. }) => {
-                let action = chord.and_then(|chord| self.terminal_keys.action(chord));
+                let action = chord.and_then(|chord| self.settings.keys.terminal.action(chord));
                 let pressed = control.key(
                     view.as_mut(),
                     action,
-                    &self.copy_keys,
+                    &self.settings.keys.copy_mode,
                     stroke,
                     &mut self.clipboard,
                 )?;
@@ -633,7 +621,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 control.key(
                     view.as_ref(),
                     self.desktop.browser.as_ref(),
-                    &self.page_keys,
+                    &self.settings.keys.page,
                     stroke,
                 );
                 None
@@ -698,7 +686,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             StripAction::MoveRight => self.workspace.strip_mut().move_right(),
             StripAction::CycleWidth => self.workspace.strip_mut().cycle_width(),
             StripAction::Open => self.open_new_terminal().map_err(KeyFailed::Terminal)?,
-            StripAction::OpenPage => self.open_page(self.home.clone()).map_err(KeyFailed::Page)?,
+            StripAction::OpenPage => self
+                .open_page(self.settings.home.clone())
+                .map_err(KeyFailed::Page)?,
             StripAction::Close => return Ok(self.close_focused()),
         }
         Ok(Flow::Continue)
@@ -911,6 +901,13 @@ mod tests {
         Url::parse("https://example.test/").unwrap()
     }
 
+    fn settings() -> Settings {
+        Settings {
+            home: home(),
+            ..Settings::default()
+        }
+    }
+
     fn app_with(parked: &[u128]) -> (App, Rc<RefCell<Log>>) {
         let (app, log, _) = app_with_pages(parked);
         (app, log)
@@ -934,7 +931,7 @@ mod tests {
             FakePages(Rc::clone(&pages)),
             FakeClipboard(Rc::clone(&clipboard)),
             desktop(),
-            home(),
+            settings(),
             here(),
             parked,
         )
@@ -1217,7 +1214,7 @@ mod tests {
             FakePages(pages),
             FakeClipboard(Rc::default()),
             desktop(),
-            home(),
+            settings(),
             here(),
             &[],
         );
@@ -1305,7 +1302,7 @@ mod tests {
                 notifier: Box::new(FakeNotifier(Rc::clone(&raised))),
                 ..desktop()
             },
-            home(),
+            settings(),
             here(),
             &[4, 5],
         )
@@ -1495,7 +1492,7 @@ mod tests {
             FakePages(pages),
             FakeClipboard(Rc::default()),
             desktop(),
-            home(),
+            settings(),
             here,
             &[],
         );
@@ -1878,7 +1875,7 @@ mod tests {
                 browser: Box::new(FakeDefaultBrowser(Rc::clone(&shown))),
                 ..desktop()
             },
-            home(),
+            settings(),
             here(),
             &[],
         )

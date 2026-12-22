@@ -19,9 +19,9 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use omotty_core::app::strip_app::{Flow, KeyFailed, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
+use omotty_core::domain::settings::Settings;
 use omotty_core::port::desktop::Desktop;
 use omotty_core::port::event::AppEvent;
-use omotty_core::port::pages::Url;
 use omotty_felis::daemon::Daemon;
 use omotty_felis::{cwd_feed, status_feed};
 use omotty_servo::Browser;
@@ -46,13 +46,6 @@ use crate::ui::egui_fonts;
 use crate::ui::gpu::Gpu;
 use crate::ui::strip_view::{self, StripView, WindowApp};
 use crate::ui::terminal::TerminalSpawner;
-
-/// The page Alt+B opens.
-const DEFAULT_HOME: &str = "https://duckduckgo.com/";
-
-fn default_home() -> Url {
-    Url::parse(DEFAULT_HOME).expect("the default home is a valid URL")
-}
 
 /// What wakes the winit event loop from another thread.
 ///
@@ -177,7 +170,7 @@ impl App {
                 browser: Box::new(SystemBrowser),
                 notifier: Box::new(SystemNotifier),
             },
-            default_home(),
+            Settings::default(),
             locality::current(),
             &parked,
         )?;
@@ -408,15 +401,5 @@ impl Running {
             self.window.set_title(&title);
             self.title = title;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_default_home_is_an_address() {
-        assert_eq!(default_home().as_str(), DEFAULT_HOME);
     }
 }
