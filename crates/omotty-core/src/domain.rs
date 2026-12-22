@@ -18,6 +18,7 @@ pub mod parked_sessions;
 pub mod program_status;
 pub mod row_selection;
 pub mod screen_text;
+pub mod scroll;
 pub mod strip;
 pub mod strip_keys;
 pub mod terminal_keys;
