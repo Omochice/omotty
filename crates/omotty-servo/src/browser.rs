@@ -145,9 +145,9 @@ impl Pages for Browser {
             &engine.servo,
             Rc::clone(&context) as Rc<dyn RenderingContext>,
         )
-        .url(url)
+        .url(url.clone())
         .user_content_manager(Rc::clone(&engine.content));
-        Ok(self.build(pane, builder, context))
+        Ok(self.build(pane, builder, context).opened_with(url))
     }
 
     fn open_requested(&mut self, pane: PaneId, opener: &WebPage) -> Option<WebPage> {
