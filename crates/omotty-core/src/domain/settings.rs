@@ -6,7 +6,7 @@ use url::Url;
 
 use crate::domain::action_name::NamedAction;
 use crate::domain::bindings::Bindings;
-use crate::domain::copy_mode_keys::{CopyCommand, copy_bindings};
+use crate::domain::copy_mode_keys::CopyKeys;
 use crate::domain::font_size::FontSize;
 use crate::domain::key_notation::{BadKeys, WrittenChord, typed_sequence};
 use crate::domain::page_keys::{PageCommand, page_sequences};
@@ -47,7 +47,7 @@ pub struct Keys {
     /// On a page.
     pub page: Sequences<PageCommand>,
     /// In the copy mode of a terminal.
-    pub copy_mode: Bindings<CopyCommand>,
+    pub copy_mode: CopyKeys,
 }
 
 impl Default for Keys {
@@ -56,7 +56,7 @@ impl Default for Keys {
             strip: strip_bindings(),
             terminal: terminal_bindings(),
             page: page_sequences(),
-            copy_mode: copy_bindings(),
+            copy_mode: CopyKeys::default(),
         }
     }
 }
@@ -105,16 +105,15 @@ impl Keys {
             KeyPlace::Strip => set_chord(&mut self.strip, &pressed(keys)?, action),
             KeyPlace::Terminal => set_chord(&mut self.terminal, &pressed(keys)?, action),
             KeyPlace::CopyMode => {
+                if let Ok(keys) = typed_sequence(keys) {
+                    return set_sequence(&mut self.copy_mode.typed, keys, action);
+                }
                 let chord = WrittenChord::typed(keys).map_err(BadBinding::Keys)?;
-                set_chord(&mut self.copy_mode, &chord, action)
+                set_chord(&mut self.copy_mode.pressed, &chord, action)
             }
             KeyPlace::Page => {
                 let keys = typed_sequence(keys).map_err(BadBinding::Keys)?;
-                match named(action)? {
-                    Some(action) => self.page.bind(keys, action),
-                    None => self.page.unbind(keys),
-                }
-                Ok(())
+                set_sequence(&mut self.page, keys, action)
             }
         }
     }
@@ -136,6 +135,18 @@ fn set_chord<A: NamedAction>(
     Ok(())
 }
 
+fn set_sequence<A: NamedAction>(
+    sequences: &mut Sequences<A>,
+    keys: &str,
+    action: &str,
+) -> Result<(), BadBinding> {
+    match named(action)? {
+        Some(action) => sequences.bind(keys, action),
+        None => sequences.unbind(keys),
+    }
+    Ok(())
+}
+
 /// The action called `name`, or `None` when that says to bind nothing.
 fn named<A: NamedAction>(name: &str) -> Result<Option<A>, BadBinding> {
     if name == UNBIND {
@@ -149,9 +160,10 @@ fn named<A: NamedAction>(name: &str) -> Result<Option<A>, BadBinding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::copy_mode_keys::CopyCommand;
     use crate::domain::scroll::Scroll;
     use crate::domain::sequences::Typed;
-    use crate::domain::strip_keys::{ALT, Chord, Modifiers};
+    use crate::domain::strip_keys::{ALT, Chord};
 
     #[test]
     fn the_default_home_is_an_address() {
@@ -183,7 +195,9 @@ mod tests {
         keys.set(KeyPlace::Terminal, "alt+v", "copy-mode").unwrap();
         keys.set(KeyPlace::Page, "ge", "bottom").unwrap();
         keys.set(KeyPlace::Page, "G", "unbind").unwrap();
-        keys.set(KeyPlace::CopyMode, "Y", "copy").unwrap();
+        keys.set(KeyPlace::CopyMode, "y", "unbind").unwrap();
+        keys.set(KeyPlace::CopyMode, "yy", "copy").unwrap();
+        keys.set(KeyPlace::CopyMode, "ctrl+y", "copy").unwrap();
         assert_eq!(
             keys.terminal.action(alt("v")),
             Some(TerminalAction::CopyMode)
@@ -193,11 +207,15 @@ mod tests {
             Typed::Complete(PageCommand::Scroll(Scroll::Bottom))
         );
         assert_eq!(keys.page.typed("G"), Typed::Unbound);
-        let capital_y = Chord {
-            modifiers: Modifiers::default(),
-            key: "Y",
-        };
-        assert_eq!(keys.copy_mode.action(capital_y), Some(CopyCommand::Copy));
+        assert_eq!(
+            keys.copy_mode.typed.typed("yy"),
+            Typed::Complete(CopyCommand::Copy)
+        );
+        let control_y = WrittenChord::typed("ctrl+y").unwrap();
+        assert_eq!(
+            keys.copy_mode.pressed.action(control_y.chord()),
+            Some(CopyCommand::Copy)
+        );
     }
 
     #[test]

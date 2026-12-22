@@ -24,7 +24,8 @@
 //! "ge" = "bottom"
 //!
 //! [keys.copy-mode]
-//! "Y" = "copy"
+//! "y" = "unbind"
+//! "yy" = "copy"
 //! "ctrl+f" = "half-screen-down"
 //! ```
 

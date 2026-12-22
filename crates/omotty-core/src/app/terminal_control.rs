@@ -1,12 +1,12 @@
 //! The keys omotty itself answers to on a terminal, ahead of the PTY.
 
 use crate::app::link_hints::{LinkHints, LinkPick};
-use crate::domain::bindings::Bindings;
 use crate::domain::copy_mode::CopyMode;
-use crate::domain::copy_mode_keys::{CopyCommand, copy_command};
+use crate::domain::copy_mode_keys::{CopyCommand, CopyKeys};
 use crate::domain::key_input::{Key, reaches_program};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::scroll::Scroll;
+use crate::domain::sequences::Typing;
 use crate::domain::terminal_keys::TerminalAction;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Url;
@@ -57,6 +57,8 @@ pub enum Reading {
 #[derive(Debug, Default)]
 pub struct TerminalControl {
     reading: Option<Reading>,
+    /// The keys typed towards a command of copy mode.
+    typing: Typing,
     lost: Option<Lost>,
 }
 
@@ -71,7 +73,7 @@ impl TerminalControl {
         &mut self,
         terminal: &mut impl Terminal,
         action: Option<TerminalAction>,
-        copy_keys: &Bindings<CopyCommand>,
+        copy_keys: &CopyKeys,
         stroke: &KeyStroke,
         clipboard: &mut C,
     ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
@@ -92,7 +94,7 @@ impl TerminalControl {
             }
             None => return self.act(terminal, action, stroke, clipboard),
         };
-        match copy_command(copy_keys, &stroke.input) {
+        match copy_keys.command(&mut self.typing, &stroke.input) {
             Some(CopyCommand::Go(motion)) => copy_mode.go(motion),
             Some(CopyCommand::Select(kind)) => copy_mode.toggle_selection(kind),
             Some(CopyCommand::Copy) => {
@@ -169,6 +171,7 @@ impl TerminalControl {
     /// Lets go of what the user reads the terminal with, if anything.
     pub fn leave(&mut self) {
         self.reading = None;
+        self.typing.cancel();
     }
 
     /// Has copy mode go on over the history `terminal` read for it.
@@ -227,7 +230,6 @@ mod tests {
 
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
-    use crate::domain::copy_mode_keys::copy_bindings;
     use crate::domain::font_size::FontSize;
     use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::{Code, KeyCode};
@@ -338,7 +340,7 @@ mod tests {
             self.control.key(
                 &mut self.terminal,
                 action,
-                &copy_bindings(),
+                &CopyKeys::default(),
                 &stroke,
                 &mut clipboard,
             )
