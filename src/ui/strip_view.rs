@@ -71,6 +71,7 @@ impl StripView {
         let (panes, state) = app.panes_mut();
         let columns = layout.columns.iter().zip(panes);
         let mut prompt_action = None;
+        let mut prompt_px = None;
         let mut searching = false;
         let mut areas = Vec::new();
         for (index, (placement, pane)) in columns.enumerate() {
@@ -127,6 +128,7 @@ impl StripView {
                             text,
                         );
                         prompt_action = shown.inner.or(prompt_action);
+                        prompt_px = Some(shown.response.rect * pixels_per_point);
                     }
                     Shows::Terminal {
                         pane: *id,
@@ -143,13 +145,13 @@ impl StripView {
                         self.pages
                             .paint(*id, view, control, &painter, inner, pixels_per_point);
                     prompt_action = painted.action.or(prompt_action);
+                    prompt_px = painted.prompt_px.or(prompt_px);
                     if let Some(asked_by) = asked_by {
                         notice::paint(asked_by, &painter, inner);
                     }
                     Shows::Page {
                         pane: *id,
                         page: core_rect(painted.page_px),
-                        prompt: painted.prompt_px.map(core_rect),
                     }
                 }
                 Pane::Dashboard => {
@@ -170,7 +172,7 @@ impl StripView {
         if !searching {
             self.search.hide();
         }
-        self.pointer.painted(areas);
+        self.pointer.painted(areas, prompt_px.map(core_rect));
         // Applied once the panes are no longer borrowed, because acting on the prompt reaches into the strip.
         match prompt_action {
             Some(PromptAction::Submit) => app.submit_prompt(),

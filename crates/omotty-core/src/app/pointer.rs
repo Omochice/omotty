@@ -50,8 +50,6 @@ pub enum Shows {
         pane: PaneId,
         /// The page itself.
         page: Rect,
-        /// The prompt over the page, which has the pointer to itself.
-        prompt: Option<Rect>,
     },
 }
 
@@ -107,6 +105,8 @@ pub struct Pointer {
     at: Point,
     /// The columns in view.
     areas: Vec<Area>,
+    /// The prompt over them, which has the pointer to itself.
+    prompt: Option<Rect>,
     held: HeldButtons<Holder>,
     /// The cell a program heard last that the pointer is on.
     told: Option<(PaneId, Position)>,
@@ -126,6 +126,7 @@ impl Pointer {
         Self {
             at: Point { x: 0.0, y: 0.0 },
             areas: Vec::new(),
+            prompt: None,
             held: HeldButtons::default(),
             told: None,
             clicks: ClickStreak::default(),
@@ -135,9 +136,10 @@ impl Pointer {
         }
     }
 
-    /// Notes what the strip was painted as, with an area for every column in view.
-    pub fn painted(&mut self, areas: Vec<Area>) {
+    /// Notes what the strip was painted as, with an area for every column in view, and where the `prompt` over them is, if one is open.
+    pub fn painted(&mut self, areas: Vec<Area>, prompt: Option<Rect>) {
         self.areas = areas;
+        self.prompt = prompt;
     }
 
     /// Forgets the buttons pressed on the columns for which `open` says no.
@@ -364,18 +366,20 @@ impl Pointer {
         }
     }
 
-    /// The column under the pointer.
+    /// The column under the pointer, or nothing while the prompt is.
     fn area(&self) -> Option<&Area> {
+        if self.prompt.is_some_and(|prompt| prompt.contains(self.at)) {
+            return None;
+        }
         self.areas.iter().find(|area| area.column.contains(self.at))
     }
 
     /// The page under the pointer.
     fn under(&self) -> Option<OnPage> {
-        let Shows::Page { pane, page, prompt } = self.area()?.shows else {
+        let Shows::Page { pane, page } = self.area()?.shows else {
             return None;
         };
-        let on_prompt = prompt.is_some_and(|prompt| prompt.contains(self.at));
-        (page.contains(self.at) && !on_prompt).then(|| OnPage {
+        page.contains(self.at).then(|| OnPage {
             pane,
             at: relative_to(page, self.at),
         })
@@ -521,12 +525,13 @@ mod tests {
             modifiers: Modifiers::default(),
         };
         rig.app.list_columns_on_the_dashboard();
-        rig.paint();
+        rig.paint(None);
         rig
     }
 
     impl Rig {
-        fn paint(&mut self) {
+        /// Puts four columns side by side, with the prompt over them at `prompt`.
+        fn paint(&mut self, prompt: Option<Rect>) {
             let column = |index: u8| rect(100.0 * f64::from(index), 0.0, 100.0, 100.0);
             let [first, second] = self.terminals;
             let shown = [
@@ -547,14 +552,13 @@ mod tests {
                 Shows::Page {
                     pane: self.page,
                     page: rect(302.0, 2.0, 96.0, 96.0),
-                    prompt: None,
                 },
             ];
             let areas = (0..).zip(shown).map(|(index, shows)| Area {
                 column: column(index),
                 shows,
             });
-            self.pointer.painted(areas.collect());
+            self.pointer.painted(areas.collect(), prompt);
         }
 
         fn press_at(&mut self, x: f64, y: f64, button: PointerButton) -> Outcome {
@@ -1258,14 +1262,14 @@ mod tests {
     /// The page of `rig` alone in view, from 100, 0 to 500, 400, with a prompt over it or not.
     fn over_page(prompt: Option<Rect>) -> Rig {
         let mut rig = rig();
-        rig.pointer.painted(vec![Area {
+        let area = Area {
             column: rect(98.0, 0.0, 404.0, 400.0),
             shows: Shows::Page {
                 pane: rig.page,
                 page: rect(100.0, 0.0, 400.0, 400.0),
-                prompt,
             },
-        }]);
+        };
+        rig.pointer.painted(vec![area], prompt);
         rig
     }
 
@@ -1291,6 +1295,17 @@ mod tests {
     }
 
     #[test]
+    fn a_press_on_the_prompt_over_a_terminal_selects_nothing() {
+        let mut rig = rig();
+        copy_mode_on(&mut rig, 0);
+        rig.paint(Some(rect(102.0, 45.0, 96.0, 16.0)));
+        assert_eq!(rig.press_at(105.0, 50.0, Left), Outcome::Nothing);
+        rig.move_to(125.0, 50.0);
+        assert_eq!(selected_text(&rig), None);
+        assert_eq!(rig.wheel_at(FIRST, Turn::Notches(1.0)), Outcome::Nothing);
+    }
+
+    #[test]
     fn the_pointer_off_every_page_reaches_none() {
         let mut rig = over_page(None);
         assert_eq!(rig.move_to(50.0, 160.0), Outcome::Nothing);
@@ -1299,7 +1314,7 @@ mod tests {
     #[test]
     fn a_page_out_of_view_takes_no_pointer() {
         let mut rig = over_page(None);
-        rig.pointer.painted(Vec::new());
+        rig.pointer.painted(Vec::new(), None);
         assert_eq!(rig.move_to(300.0, 160.0), Outcome::Nothing);
     }
 
