@@ -4,6 +4,7 @@ use super::{Reading, TerminalControl};
 use crate::domain::cell_grid::CellGrid;
 use crate::domain::geometry::Point;
 use crate::domain::mouse_report::{MouseAction, MouseReport};
+use crate::domain::screen_text::Position;
 use crate::domain::strip_keys::Modifiers;
 use crate::domain::wheel::Turn;
 use crate::port::terminals::{Modes, PagerKey, Terminal};
@@ -31,13 +32,18 @@ pub struct Spot {
 }
 
 impl Spot {
+    /// The cell there, or the nearest one beside the cells.
+    pub fn cell(self) -> Position {
+        self.grid.nearest_cell(self.at)
+    }
+
     /// What the program is told when the mouse did `action` here.
     fn report(self, action: MouseAction, modifiers: Modifiers) -> MouseReport {
         let Self { at, grid } = self;
         MouseReport {
             action,
             modifiers,
-            cell: grid.nearest_cell(at),
+            cell: self.cell(),
             pixel: Point {
                 x: at.x - grid.origin.x,
                 y: at.y - grid.origin.y,
@@ -71,6 +77,26 @@ impl WheelFor {
 }
 
 impl TerminalControl {
+    /// Whether the presses and moves of the pointer over `terminal` are for its program, which has to have asked for them.
+    ///
+    /// Holding Shift keeps the pointer with omotty, and so does reading the terminal, whose screen is then not the one the program would take the cells for.
+    pub fn program_has_pointer(&self, terminal: &impl Terminal, modifiers: Modifiers) -> bool {
+        !modifiers.shift && self.reading.is_none() && self.lost.is_none() && terminal.modes().mouse
+    }
+
+    /// Tells the program in `terminal` that the mouse did `action` at `spot`, as long as there is one.
+    pub fn report_mouse(
+        &self,
+        terminal: &impl Terminal,
+        action: MouseAction,
+        modifiers: Modifiers,
+        spot: Spot,
+    ) {
+        if self.lost.is_none() {
+            terminal.report_mouse(spot.report(action, modifiers));
+        }
+    }
+
     /// Scrolls `terminal` through what it showed before, or copy mode while that is on, telling whether it did.
     ///
     /// A program that asked for the mouse is told of every notch instead, unless Shift asks for the history.

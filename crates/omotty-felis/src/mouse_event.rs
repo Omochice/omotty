@@ -4,22 +4,35 @@ use felis_protocol::messages::{
     InputMods, MouseAction as WireAction, MouseButton as WireButton, MouseEvent,
 };
 use omotty_core::domain::mouse_report::{MouseAction, MouseReport};
+use omotty_core::domain::pointer::PointerButton;
 use omotty_core::domain::strip_keys::Modifiers;
 
 /// The mouse event `report` stands for.
 pub(crate) fn mouse_event(report: MouseReport) -> MouseEvent {
     let (button, action) = match report.action {
-        MouseAction::WheelUp => (WireButton::WheelUp, WireAction::Press),
-        MouseAction::WheelDown => (WireButton::WheelDown, WireAction::Press),
+        MouseAction::Press(button) => (Some(wire_button(button)), WireAction::Press),
+        MouseAction::Release(button) => (Some(wire_button(button)), WireAction::Release),
+        MouseAction::Move { held: Some(button) } => (Some(wire_button(button)), WireAction::Drag),
+        MouseAction::Move { held: None } => (None, WireAction::Motion),
+        MouseAction::WheelUp => (Some(WireButton::WheelUp), WireAction::Press),
+        MouseAction::WheelDown => (Some(WireButton::WheelDown), WireAction::Press),
     };
     MouseEvent {
-        button: Some(button),
+        button,
         action,
         mods: input_mods(report.modifiers),
         x: from_one(report.cell.col),
         y: from_one(report.cell.row),
         px: from_one(report.pixel.x as usize),
         py: from_one(report.pixel.y as usize),
+    }
+}
+
+fn wire_button(button: PointerButton) -> WireButton {
+    match button {
+        PointerButton::Left => WireButton::Left,
+        PointerButton::Middle => WireButton::Middle,
+        PointerButton::Right => WireButton::Right,
     }
 }
 
@@ -77,6 +90,31 @@ mod tests {
             assert_eq!(event.button, Some(button));
             assert_eq!(event.action, WireAction::Press);
         }
+    }
+
+    #[test]
+    fn a_move_is_a_drag_of_the_button_held_and_plain_motion_without_one() {
+        let sent = |action| {
+            let event = mouse_event(report(action));
+            (event.button, event.action)
+        };
+        let right = PointerButton::Right;
+        assert_eq!(
+            sent(MouseAction::Press(right)),
+            (Some(WireButton::Right), WireAction::Press)
+        );
+        assert_eq!(
+            sent(MouseAction::Move { held: Some(right) }),
+            (Some(WireButton::Right), WireAction::Drag)
+        );
+        assert_eq!(
+            sent(MouseAction::Release(right)),
+            (Some(WireButton::Right), WireAction::Release)
+        );
+        assert_eq!(
+            sent(MouseAction::Move { held: None }),
+            (None, WireAction::Motion)
+        );
     }
 
     #[test]

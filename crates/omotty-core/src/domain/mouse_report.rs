@@ -1,12 +1,22 @@
 //! What a program that asked for the mouse is told of it.
 
 use crate::domain::geometry::Point;
+use crate::domain::pointer::PointerButton;
 use crate::domain::screen_text::Position;
 use crate::domain::strip_keys::Modifiers;
 
 /// What the mouse did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseAction {
+    /// A button was pressed.
+    Press(PointerButton),
+    /// A button was let go.
+    Release(PointerButton),
+    /// The pointer moved to another cell.
+    Move {
+        /// The button held meanwhile, the earliest one where there are more.
+        held: Option<PointerButton>,
+    },
     /// The wheel turned up by a notch.
     WheelUp,
     /// The wheel turned down by a notch.

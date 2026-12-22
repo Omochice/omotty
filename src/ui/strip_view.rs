@@ -195,38 +195,51 @@ impl StripView {
         self.pointer.forget_closed(|pane| {
             strip
                 .items()
-                .any(|item| matches!(item, Pane::Page { id, .. } if *id == pane))
+                .any(|item| matches!(item, Pane::Page { id, .. } | Pane::Terminal { id, .. } if *id == pane))
         });
     }
 
-    /// Moves the pointer over the page under it, or over the page a held button was pressed on wherever the pointer is.
+    /// Moves the pointer over the column under it, or over the one a held button was pressed on wherever the pointer is.
     ///
     /// `position` is in device pixels of the window.
     /// Tells whether the strip is to be painted anew.
-    pub fn pointer_moved(&mut self, app: &WindowApp, position: PhysicalPosition<f64>) -> bool {
+    pub fn pointer_moved(
+        &mut self,
+        app: &mut WindowApp,
+        position: PhysicalPosition<f64>,
+        modifiers: ModifiersState,
+    ) -> bool {
         let at = Point {
             x: position.x,
             y: position.y,
         };
-        settle(app, self.pointer.moved(at), |page, at| page.mouse_move(at))
+        let outcome = self.pointer.moved(app, at, held(modifiers));
+        settle(app, outcome, |page, at| page.mouse_move(at))
     }
 
     /// A press also focuses the column it is on.
     ///
-    /// A release goes to the page its press went to, wherever the pointer is, and to no page when its press reached none.
+    /// A release goes to the page or the program its press went to, wherever the pointer is, and nowhere when its press reached none.
     /// Buttons other than the left, right and middle ones do nothing.
     /// The strip is to be painted anew in any case, as a press may have moved the focus.
-    pub fn mouse_button(&mut self, app: &mut WindowApp, pressed: bool, button: MouseButton) {
+    pub fn mouse_button(
+        &mut self,
+        app: &mut WindowApp,
+        pressed: bool,
+        button: MouseButton,
+        modifiers: ModifiersState,
+    ) {
         let (button, of_page) = match button {
             MouseButton::Left => (PointerButton::Left, Button::Left),
             MouseButton::Right => (PointerButton::Right, Button::Right),
             MouseButton::Middle => (PointerButton::Middle, Button::Middle),
             MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => return,
         };
+        let modifiers = held(modifiers);
         let outcome = if pressed {
-            self.pointer.press(app, button, Instant::now())
+            self.pointer.press(app, button, modifiers, Instant::now())
         } else {
-            self.pointer.release(button)
+            self.pointer.release(app, button, modifiers)
         };
         settle(app, outcome, |page, at| {
             page.mouse_button(pressed, of_page, at);

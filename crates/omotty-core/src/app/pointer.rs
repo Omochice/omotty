@@ -7,8 +7,10 @@ use crate::app::terminal_control::{Spot, Wheel};
 use crate::domain::cell_grid::CellGrid;
 use crate::domain::click_streak::ClickStreak;
 use crate::domain::geometry::{Point, Rect};
+use crate::domain::mouse_report::MouseAction;
 use crate::domain::pane_id::PaneId;
 use crate::domain::pointer::{HeldButtons, PointerButton};
+use crate::domain::screen_text::Position;
 use crate::domain::strip_keys::Modifiers;
 use crate::domain::wheel::Turn;
 use crate::port::clipboard::Clipboard;
@@ -76,6 +78,23 @@ impl From<Option<OnPage>> for Outcome {
     }
 }
 
+/// What took the press of a button, and hears of the pointer until that is let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    /// The page in this column.
+    Page(PaneId),
+    /// The program in the terminal of this column.
+    Program(PaneId),
+}
+
+impl Holder {
+    fn pane(self) -> PaneId {
+        match self {
+            Self::Page(pane) | Self::Program(pane) => pane,
+        }
+    }
+}
+
 /// The pointer over the strip of one window.
 #[derive(Debug)]
 pub struct Pointer {
@@ -83,7 +102,9 @@ pub struct Pointer {
     at: Point,
     /// The columns in view.
     areas: Vec<Area>,
-    held: HeldButtons<PaneId>,
+    held: HeldButtons<Holder>,
+    /// The cell a program heard last that the pointer is on.
+    told: Option<(PaneId, Position)>,
     clicks: ClickStreak<PaneId>,
     /// How many lines a notch of the wheel scrolls a terminal.
     lines_per_notch: f64,
@@ -96,6 +117,7 @@ impl Pointer {
             at: Point { x: 0.0, y: 0.0 },
             areas: Vec::new(),
             held: HeldButtons::default(),
+            told: None,
             clicks: ClickStreak::default(),
             lines_per_notch,
         }
@@ -108,7 +130,7 @@ impl Pointer {
 
     /// Forgets the buttons pressed on the columns for which `open` says no.
     pub fn forget_closed(&mut self, mut open: impl FnMut(PaneId) -> bool) {
-        self.held.retain(|&pane| open(pane));
+        self.held.retain(|holder| open(holder.pane()));
     }
 
     /// Whether something in the strip keeps the pointer because a button pressed on it is still held.
@@ -116,13 +138,37 @@ impl Pointer {
         self.held.first().is_some()
     }
 
-    /// Moves the pointer to `at`, which the page under it hears of, or the page a held button was pressed on wherever the pointer is.
-    pub fn moved(&mut self, at: Point) -> Outcome {
+    /// Moves the pointer to `at`, which the page or the program under it hears of, or the one a held button was pressed on wherever the pointer is.
+    ///
+    /// A program hears of it only once the pointer is on another cell.
+    pub fn moved<T: Terminals, P: Pages, C: Clipboard>(
+        &mut self,
+        app: &mut StripApp<T, P, C>,
+        at: Point,
+        modifiers: Modifiers,
+    ) -> Outcome {
         self.at = at;
-        self.target().into()
+        let (held, pane) = match self.held.first() {
+            Some((_, &Holder::Page(pane))) => return self.nearest(pane).into(),
+            Some((button, &Holder::Program(pane))) => (Some(button), pane),
+            None => match self.area().map(|area| &area.shows) {
+                Some(&Shows::Terminal { pane, .. }) if app.program_has_pointer(pane, modifiers) => {
+                    (None, pane)
+                }
+                _ => {
+                    self.told = None;
+                    return self.under().into();
+                }
+            },
+        };
+        let cell = self.spot(pane).map(|spot| (pane, spot.cell()));
+        if cell != self.told {
+            self.report(app, pane, MouseAction::Move { held }, modifiers);
+        }
+        Outcome::Nothing
     }
 
-    /// Presses `button`, which focuses the column under the pointer and which a page there hears of.
+    /// Presses `button`, which focuses the column under the pointer and which a page there hears of, or a program that asked for the mouse.
     ///
     /// On a row of the dashboard the left button selects the row, and a double click focuses the column the row stands for.
     /// While another button is held, the press goes where the press of that one went.
@@ -130,21 +176,32 @@ impl Pointer {
         &mut self,
         app: &mut StripApp<T, P, C>,
         button: PointerButton,
+        modifiers: Modifiers,
         now: Instant,
     ) -> Outcome {
-        if let Some(on_page) = self.target() {
-            self.held.press(button, on_page.pane);
-            app.focus_pane(on_page.pane);
-            return Outcome::Page(on_page);
-        }
-        if self.is_held() {
-            return Outcome::Nothing;
+        let pressed = MouseAction::Press(button);
+        if let Some((_, &holder)) = self.held.first() {
+            self.held.press(button, holder);
+            return self.tell(app, holder, pressed, modifiers);
         }
         let Some(area) = self.area() else {
             return Outcome::Nothing;
         };
         match &area.shows {
-            Shows::Terminal { pane, .. } | Shows::Page { pane, .. } => app.focus_pane(*pane),
+            &Shows::Terminal { pane, .. } => {
+                app.focus_pane(pane);
+                if app.program_has_pointer(pane, modifiers) {
+                    self.held.press(button, Holder::Program(pane));
+                    self.report(app, pane, pressed, modifiers);
+                }
+            }
+            &Shows::Page { pane, .. } => {
+                app.focus_pane(pane);
+                if let Some(on_page) = self.under() {
+                    self.held.press(button, Holder::Page(pane));
+                    return Outcome::Page(on_page);
+                }
+            }
             Shows::Dashboard { rows } => {
                 app.focus_dashboard();
                 let row = rows.iter().find(|(_, row)| row.contains(self.at));
@@ -162,10 +219,48 @@ impl Pointer {
         Outcome::Strip
     }
 
-    /// Lets go of `button`, which the page its press went to hears of wherever the pointer is, and no page when its press reached none.
-    pub fn release(&mut self, button: PointerButton) -> Outcome {
-        let pane = self.held.release(button);
-        pane.and_then(|pane| self.nearest(pane)).into()
+    /// Lets go of `button`, which the page or the program its press went to hears of wherever the pointer is, and nobody when its press reached none.
+    pub fn release<T: Terminals, P: Pages, C: Clipboard>(
+        &mut self,
+        app: &mut StripApp<T, P, C>,
+        button: PointerButton,
+        modifiers: Modifiers,
+    ) -> Outcome {
+        match self.held.release(button) {
+            Some(holder) => self.tell(app, holder, MouseAction::Release(button), modifiers),
+            None => Outcome::Nothing,
+        }
+    }
+
+    /// Has `holder` hear of a button.
+    fn tell<T: Terminals, P: Pages, C: Clipboard>(
+        &mut self,
+        app: &mut StripApp<T, P, C>,
+        holder: Holder,
+        action: MouseAction,
+        modifiers: Modifiers,
+    ) -> Outcome {
+        match holder {
+            Holder::Page(pane) => self.nearest(pane).into(),
+            Holder::Program(pane) => {
+                self.report(app, pane, action, modifiers);
+                Outcome::Nothing
+            }
+        }
+    }
+
+    /// Tells the program in `pane` what the mouse did, unless the terminal is out of view.
+    fn report<T: Terminals, P: Pages, C: Clipboard>(
+        &mut self,
+        app: &mut StripApp<T, P, C>,
+        pane: PaneId,
+        action: MouseAction,
+        modifiers: Modifiers,
+    ) {
+        if let Some(spot) = self.spot(pane) {
+            self.told = Some((pane, spot.cell()));
+            app.report_mouse(pane, action, modifiers, spot);
+        }
     }
 
     /// Turns the wheel over the column under the pointer, which scrolls a terminal, and which a page is to hear of.
@@ -194,14 +289,6 @@ impl Pointer {
         }
     }
 
-    /// The page a held button was pressed on, or else the page under the pointer.
-    fn target(&self) -> Option<OnPage> {
-        match self.held.first() {
-            Some((_, &pane)) => self.nearest(pane),
-            None => self.under(),
-        }
-    }
-
     /// The column under the pointer.
     fn area(&self) -> Option<&Area> {
         self.areas.iter().find(|area| area.column.contains(self.at))
@@ -216,6 +303,14 @@ impl Pointer {
         (page.contains(self.at) && !on_prompt).then(|| OnPage {
             pane,
             at: relative_to(page, self.at),
+        })
+    }
+
+    /// Where the pointer is on the terminal in `pane`, or nothing while that is out of view.
+    fn spot(&self, pane: PaneId) -> Option<Spot> {
+        self.areas.iter().find_map(|area| match area.shows {
+            Shows::Terminal { pane: id, grid } if id == pane => Some(Spot { at: self.at, grid }),
+            _ => None,
         })
     }
 
@@ -266,8 +361,7 @@ mod tests {
     use crate::domain::copy_mode::CopyMode;
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{Code, KeyCode, KeyStroke};
-    use crate::domain::mouse_report::{MouseAction, MouseReport};
-    use crate::domain::pane_id::PaneIds;
+    use crate::domain::mouse_report::MouseReport;
     use crate::domain::screen_text::tests::{at, hard, screen};
     use crate::domain::settings::Settings;
     use crate::domain::strip_keys::{ALT, Chord, SHIFT};
@@ -375,12 +469,26 @@ mod tests {
         }
 
         fn press_at(&mut self, x: f64, y: f64, button: PointerButton) -> Outcome {
-            self.pointer.moved(point(x, y));
-            self.pointer.press(&mut self.app, button, self.now)
+            self.move_to(x, y);
+            self.press(button)
+        }
+
+        fn move_to(&mut self, x: f64, y: f64) -> Outcome {
+            self.pointer
+                .moved(&mut self.app, point(x, y), self.modifiers)
+        }
+
+        fn press(&mut self, button: PointerButton) -> Outcome {
+            self.pointer
+                .press(&mut self.app, button, self.modifiers, self.now)
+        }
+
+        fn release(&mut self, button: PointerButton) -> Outcome {
+            self.pointer.release(&mut self.app, button, self.modifiers)
         }
 
         fn wheel_at(&mut self, x: f64, turn: Turn) -> Outcome {
-            self.pointer.moved(point(x, 50.0));
+            self.move_to(x, 50.0);
             self.pointer.wheel(&mut self.app, turn, self.modifiers)
         }
 
@@ -430,7 +538,7 @@ mod tests {
 
         fn click_at(&mut self, x: f64, y: f64) {
             self.press_at(x, y, Left);
-            self.pointer.release(Left);
+            self.release(Left);
         }
 
         fn selected(&mut self) -> Option<PaneId> {
@@ -568,7 +676,8 @@ mod tests {
 
     #[test]
     fn a_program_that_asked_for_the_mouse_hears_of_every_notch_where_the_pointer_is() {
-        let mut rig = rig();
+        let mut rig = rig_of_mouse_programs();
+        rig.move_to(FIRST, 50.0);
         for alternate_screen in [false, true] {
             rig.log.borrow_mut().calls.clear();
             rig.log.borrow_mut().modes = Modes {
@@ -646,6 +755,108 @@ mod tests {
         assert!(rig.log.borrow().calls.is_empty());
     }
 
+    /// The strip with programs that asked for the mouse in its terminals.
+    fn rig_of_mouse_programs() -> Rig {
+        let rig = rig();
+        rig.log.borrow_mut().modes.mouse = true;
+        rig
+    }
+
+    /// What the mouse did over the cells of the terminals, with the row and the column.
+    fn reported(rig: &Rig) -> Vec<(PaneId, MouseAction, (usize, usize))> {
+        let calls = &rig.log.borrow().calls;
+        calls
+            .iter()
+            .filter_map(|(pane, call)| match call {
+                Call::Mouse(report) => {
+                    Some((*pane, report.action, (report.cell.row, report.cell.col)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_program_that_asked_for_the_mouse_hears_of_a_click_that_also_focuses_it() {
+        let mut rig = rig_of_mouse_programs();
+        let first = rig.terminals[0];
+        assert_eq!(rig.press_at(FIRST, 50.0, Left), Outcome::Strip);
+        rig.release(Left);
+        assert_eq!(rig.focused(), 1);
+        assert_eq!(
+            reported(&rig),
+            [
+                (first, MouseAction::Move { held: None }, (2, 4)),
+                (first, MouseAction::Press(Left), (2, 4)),
+                (first, MouseAction::Release(Left), (2, 4)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_program_hears_of_a_move_once_for_every_cell() {
+        let mut rig = rig_of_mouse_programs();
+        let first = rig.terminals[0];
+        for x in [103.0, 105.0, 113.0, 119.0] {
+            rig.move_to(x, 5.0);
+        }
+        let moved = MouseAction::Move { held: None };
+        assert_eq!(
+            reported(&rig),
+            [(first, moved, (0, 0)), (first, moved, (0, 1))]
+        );
+    }
+
+    #[test]
+    fn a_program_keeps_the_pointer_and_the_other_buttons_until_the_button_is_let_go() {
+        let mut rig = rig_of_mouse_programs();
+        let first = rig.terminals[0];
+        rig.press_at(103.0, 5.0, Left);
+        rig.log.borrow_mut().calls.clear();
+        assert_eq!(rig.move_to(PAGE, 50.0), Outcome::Nothing);
+        assert_eq!(rig.press(Right), Outcome::Nothing);
+        rig.release(Left);
+        rig.release(Right);
+        assert_eq!(rig.focused(), 1);
+        assert_eq!(
+            reported(&rig),
+            [
+                (first, MouseAction::Move { held: Some(Left) }, (2, 8)),
+                (first, MouseAction::Press(Right), (2, 8)),
+                (first, MouseAction::Release(Left), (2, 8)),
+                (first, MouseAction::Release(Right), (2, 8)),
+            ]
+        );
+        assert!(matches!(rig.move_to(PAGE, 50.0), Outcome::Page(_)));
+    }
+
+    #[test]
+    fn shift_keeps_presses_and_moves_from_the_program_except_the_release_it_waits_for() {
+        let mut rig = rig_of_mouse_programs();
+        rig.modifiers = SHIFT;
+        rig.press_at(FIRST, 50.0, Left);
+        rig.release(Left);
+        assert_eq!(reported(&rig), []);
+        rig.modifiers = Modifiers::default();
+        rig.press(Left);
+        rig.modifiers = SHIFT;
+        rig.release(Left);
+        assert_eq!(
+            reported(&rig).last().map(|(_, action, _)| *action),
+            Some(MouseAction::Release(Left))
+        );
+    }
+
+    #[test]
+    fn a_program_that_did_not_ask_or_is_covered_by_copy_mode_hears_nothing() {
+        let mut rig = rig();
+        rig.click_at(FIRST, 50.0);
+        copy_mode_on(&mut rig, 0);
+        rig.log.borrow_mut().modes.mouse = true;
+        rig.click_at(FIRST, 50.0);
+        assert_eq!(reported(&rig), []);
+    }
+
     #[test]
     fn a_page_hears_of_the_wheel_and_the_dashboard_does_not() {
         let mut rig = rig();
@@ -672,7 +883,7 @@ mod tests {
         rig.press_at(FIRST, 50.0, Left);
         assert_eq!(rig.press_at(301.0, 50.0, Left), Outcome::Strip);
         assert_eq!(rig.focused(), 3);
-        assert_eq!(rig.pointer.release(Left), Outcome::Nothing);
+        assert_eq!(rig.release(Left), Outcome::Nothing);
     }
 
     #[test]
@@ -684,13 +895,13 @@ mod tests {
             pane: rig.page,
             at: point(0.0, 48.0),
         });
-        assert_eq!(rig.pointer.moved(point(FIRST, 50.0)), on_edge);
-        assert_eq!(rig.pointer.press(&mut rig.app, Right, rig.now), on_edge);
+        assert_eq!(rig.move_to(FIRST, 50.0), on_edge);
+        assert_eq!(rig.press(Right), on_edge);
         assert_eq!(rig.focused(), 3);
-        assert_eq!(rig.pointer.release(Left), on_edge);
-        assert_eq!(rig.pointer.release(Right), on_edge);
+        assert_eq!(rig.release(Left), on_edge);
+        assert_eq!(rig.release(Right), on_edge);
         assert!(!rig.pointer.is_held());
-        assert_eq!(rig.pointer.moved(point(FIRST, 50.0)), Outcome::Nothing);
+        assert_eq!(rig.move_to(FIRST, 50.0), Outcome::Nothing);
     }
 
     fn point(x: f64, y: f64) -> Point {
@@ -706,19 +917,18 @@ mod tests {
         }
     }
 
-    /// The pointer over a page from 100, 0 to 500, 400, with a prompt over it or not.
-    fn over_page(prompt: Option<Rect>) -> (Pointer, PaneId) {
-        let pane = PaneIds::default().allocate();
-        let mut pointer = Pointer::new(3.0);
-        pointer.painted(vec![Area {
+    /// The page of `rig` alone in view, from 100, 0 to 500, 400, with a prompt over it or not.
+    fn over_page(prompt: Option<Rect>) -> Rig {
+        let mut rig = rig();
+        rig.pointer.painted(vec![Area {
             column: rect(98.0, 0.0, 404.0, 400.0),
             shows: Shows::Page {
-                pane,
+                pane: rig.page,
                 page: rect(100.0, 0.0, 400.0, 400.0),
                 prompt,
             },
         }]);
-        (pointer, pane)
+        rig
     }
 
     fn prompt() -> Option<Rect> {
@@ -727,35 +937,32 @@ mod tests {
 
     #[test]
     fn a_page_hears_where_on_it_the_pointer_is() {
-        let (mut pointer, pane) = over_page(None);
-        let at = point(200.0, 160.0);
-        assert_eq!(
-            pointer.moved(point(300.0, 160.0)),
-            Outcome::Page(OnPage { pane, at })
-        );
+        let mut rig = over_page(None);
+        let on_page = OnPage {
+            pane: rig.page,
+            at: point(200.0, 160.0),
+        };
+        assert_eq!(rig.move_to(300.0, 160.0), Outcome::Page(on_page));
     }
 
     #[test]
     fn the_pointer_beside_the_prompt_reaches_the_page_and_on_the_prompt_does_not() {
-        let (mut pointer, _) = over_page(prompt());
-        assert!(matches!(
-            pointer.moved(point(300.0, 300.0)),
-            Outcome::Page(_)
-        ));
-        assert_eq!(pointer.moved(point(300.0, 160.0)), Outcome::Nothing);
+        let mut rig = over_page(prompt());
+        assert!(matches!(rig.move_to(300.0, 300.0), Outcome::Page(_)));
+        assert_eq!(rig.move_to(300.0, 160.0), Outcome::Nothing);
     }
 
     #[test]
     fn the_pointer_off_every_page_reaches_none() {
-        let (mut pointer, _) = over_page(None);
-        assert_eq!(pointer.moved(point(50.0, 160.0)), Outcome::Nothing);
+        let mut rig = over_page(None);
+        assert_eq!(rig.move_to(50.0, 160.0), Outcome::Nothing);
     }
 
     #[test]
     fn a_page_out_of_view_takes_no_pointer() {
-        let (mut pointer, _) = over_page(None);
-        pointer.painted(Vec::new());
-        assert_eq!(pointer.moved(point(300.0, 160.0)), Outcome::Nothing);
+        let mut rig = over_page(None);
+        rig.pointer.painted(Vec::new());
+        assert_eq!(rig.move_to(300.0, 160.0), Outcome::Nothing);
     }
 
     #[test]
