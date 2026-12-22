@@ -19,7 +19,7 @@ use felis_transport::{ClientDriver, Delivery, FrameReader, Incoming, TransportEr
 use omotty_core::domain::parked_sessions::SESSION_TAG;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
-use omotty_core::port::terminals::{Lost, SessionEnd, Start};
+use omotty_core::port::terminals::{Command, Lost, SessionEnd, Start};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -230,15 +230,9 @@ async fn open(
         .await
         .with_context(|| format!("connect to {}", socket.display()))
         .map_err(unreachable)?;
-    match start {
-        Start::Create { cwd } => {
-            let info = conn
-                .create_with(spawn_args(cwd, dims))
-                .await
-                .context("create a session")
-                .map_err(unreachable)?;
-            let _ = id.set(info.id);
-        }
+    let args = match start {
+        Start::Create { cwd } => spawn_args(cwd, None, dims),
+        Start::Run { cwd, command } => spawn_args(Some(cwd), Some(command), dims),
         // The session keeps its old size until the pane's first paint sends its own.
         Start::Attach(session) => {
             let attached = conn.attach(session, AttachIntent::Deliberate).await;
@@ -252,14 +246,27 @@ async fn open(
                 reason: anyhow::Error::from(err)
                     .context(format!("attach to the session {session:032x}")),
             })?;
+            return Ok(conn);
         }
-    }
+    };
+    let info = conn
+        .create_with(args)
+        .await
+        .context("create a session")
+        .map_err(unreachable)?;
+    let _ = id.set(info.id);
     Ok(conn)
 }
 
-/// A session of omotty's whose shell starts in `cwd`, on a screen of `dims`.
-fn spawn_args(cwd: Option<PathBuf>, dims: RequestedDims) -> SpawnArgs {
+/// A session of omotty's that runs `command`, or a shell when there is none, in `cwd` on a screen of `dims`.
+fn spawn_args(cwd: Option<PathBuf>, command: Option<Command>, dims: RequestedDims) -> SpawnArgs {
+    // The daemon starts the user's shell for a command without a name.
+    let (command, args) = command
+        .map(|command| (command.program, command.args))
+        .unwrap_or_default();
     SpawnArgs {
+        command,
+        args,
         cwd: cwd
             .and_then(|dir| dir.into_os_string().into_string().ok())
             .unwrap_or_default(),
@@ -384,9 +391,24 @@ mod tests {
 
     #[test]
     fn a_session_starts_with_the_environment_of_the_app() {
-        let base = spawn_args(None, dims(24, 80)).env_base.unwrap();
+        let base = spawn_args(None, None, dims(24, 80)).env_base.unwrap();
         let path = std::env::var("PATH").unwrap().into_bytes();
         assert!(base.contains(&(b"PATH".to_vec(), path)));
+    }
+
+    #[test]
+    fn a_command_takes_the_place_of_the_shell() {
+        let command = Command {
+            program: "make".to_owned(),
+            args: vec!["test".to_owned()],
+        };
+        let args = spawn_args(Some("/srv".into()), Some(command), dims(24, 80));
+        assert_eq!(
+            (args.command, args.args),
+            ("make".into(), vec!["test".into()])
+        );
+        assert_eq!(args.cwd, "/srv");
+        assert_eq!(spawn_args(None, None, dims(24, 80)).command, "");
     }
 
     #[tokio::test]
