@@ -70,6 +70,12 @@ pub enum Outcome {
     Nothing,
 }
 
+impl From<Option<OnPage>> for Outcome {
+    fn from(on_page: Option<OnPage>) -> Self {
+        on_page.map_or(Self::Nothing, Self::Page)
+    }
+}
+
 /// The pointer over the strip of one window.
 #[derive(Debug)]
 pub struct Pointer {
@@ -111,9 +117,9 @@ impl Pointer {
     }
 
     /// Moves the pointer to `at`, which the page under it hears of, or the page a held button was pressed on wherever the pointer is.
-    pub fn moved(&mut self, at: Point) -> Option<OnPage> {
+    pub fn moved(&mut self, at: Point) -> Outcome {
         self.at = at;
-        self.target()
+        self.target().into()
     }
 
     /// Presses `button`, which focuses the column under the pointer and which a page there hears of.
@@ -125,38 +131,41 @@ impl Pointer {
         app: &mut StripApp<T, P, C>,
         button: PointerButton,
         now: Instant,
-    ) -> Option<OnPage> {
-        let on_page = self.target();
-        if let Some(OnPage { pane, .. }) = on_page {
-            self.held.press(button, pane);
-            app.focus_pane(pane);
-        } else if self.held.first().is_none()
-            && let Some(area) = self.area()
-        {
-            match &area.shows {
-                Shows::Terminal { pane, .. } | Shows::Page { pane, .. } => app.focus_pane(*pane),
-                Shows::Dashboard { rows } => {
-                    app.focus_dashboard();
-                    let row = rows.iter().find(|(_, row)| row.contains(self.at));
-                    if let Some(&(pane, _)) = row
-                        && button == PointerButton::Left
-                    {
-                        app.select_on_dashboard(pane);
-                        // A double click rather than a click on the row selected already, because one is selected before anybody has clicked.
-                        if self.clicks.click(pane, now) == 2 {
-                            app.focus_pane(pane);
-                        }
+    ) -> Outcome {
+        if let Some(on_page) = self.target() {
+            self.held.press(button, on_page.pane);
+            app.focus_pane(on_page.pane);
+            return Outcome::Page(on_page);
+        }
+        if self.is_held() {
+            return Outcome::Nothing;
+        }
+        let Some(area) = self.area() else {
+            return Outcome::Nothing;
+        };
+        match &area.shows {
+            Shows::Terminal { pane, .. } | Shows::Page { pane, .. } => app.focus_pane(*pane),
+            Shows::Dashboard { rows } => {
+                app.focus_dashboard();
+                let row = rows.iter().find(|(_, row)| row.contains(self.at));
+                if let Some(&(pane, _)) = row
+                    && button == PointerButton::Left
+                {
+                    app.select_on_dashboard(pane);
+                    // A double click rather than a click on the row selected already, because one is selected before anybody has clicked.
+                    if self.clicks.click(pane, now) == 2 {
+                        app.focus_pane(pane);
                     }
                 }
             }
         }
-        on_page
+        Outcome::Strip
     }
 
     /// Lets go of `button`, which the page its press went to hears of wherever the pointer is, and no page when its press reached none.
-    pub fn release(&mut self, button: PointerButton) -> Option<OnPage> {
-        let pane = self.held.release(button)?;
-        self.nearest(pane)
+    pub fn release(&mut self, button: PointerButton) -> Outcome {
+        let pane = self.held.release(button);
+        pane.and_then(|pane| self.nearest(pane)).into()
     }
 
     /// Turns the wheel over the column under the pointer, which scrolls a terminal, and which a page is to hear of.
@@ -365,7 +374,7 @@ mod tests {
             self.pointer.painted(areas.collect());
         }
 
-        fn press_at(&mut self, x: f64, y: f64, button: PointerButton) -> Option<OnPage> {
+        fn press_at(&mut self, x: f64, y: f64, button: PointerButton) -> Outcome {
             self.pointer.moved(point(x, y));
             self.pointer.press(&mut self.app, button, self.now)
         }
@@ -661,9 +670,9 @@ mod tests {
     fn a_press_on_the_frame_of_a_page_focuses_it_without_the_page_hearing_of_it() {
         let mut rig = rig();
         rig.press_at(FIRST, 50.0, Left);
-        assert_eq!(rig.press_at(301.0, 50.0, Left), None);
+        assert_eq!(rig.press_at(301.0, 50.0, Left), Outcome::Strip);
         assert_eq!(rig.focused(), 3);
-        assert_eq!(rig.pointer.release(Left), None);
+        assert_eq!(rig.pointer.release(Left), Outcome::Nothing);
     }
 
     #[test]
@@ -671,7 +680,7 @@ mod tests {
         let mut rig = rig();
         rig.press_at(PAGE, 50.0, Left);
         assert!(rig.pointer.is_held());
-        let on_edge = Some(OnPage {
+        let on_edge = Outcome::Page(OnPage {
             pane: rig.page,
             at: point(0.0, 48.0),
         });
@@ -681,7 +690,7 @@ mod tests {
         assert_eq!(rig.pointer.release(Left), on_edge);
         assert_eq!(rig.pointer.release(Right), on_edge);
         assert!(!rig.pointer.is_held());
-        assert_eq!(rig.pointer.moved(point(FIRST, 50.0)), None);
+        assert_eq!(rig.pointer.moved(point(FIRST, 50.0)), Outcome::Nothing);
     }
 
     fn point(x: f64, y: f64) -> Point {
@@ -722,28 +731,31 @@ mod tests {
         let at = point(200.0, 160.0);
         assert_eq!(
             pointer.moved(point(300.0, 160.0)),
-            Some(OnPage { pane, at })
+            Outcome::Page(OnPage { pane, at })
         );
     }
 
     #[test]
     fn the_pointer_beside_the_prompt_reaches_the_page_and_on_the_prompt_does_not() {
         let (mut pointer, _) = over_page(prompt());
-        assert!(pointer.moved(point(300.0, 300.0)).is_some());
-        assert_eq!(pointer.moved(point(300.0, 160.0)), None);
+        assert!(matches!(
+            pointer.moved(point(300.0, 300.0)),
+            Outcome::Page(_)
+        ));
+        assert_eq!(pointer.moved(point(300.0, 160.0)), Outcome::Nothing);
     }
 
     #[test]
     fn the_pointer_off_every_page_reaches_none() {
         let (mut pointer, _) = over_page(None);
-        assert_eq!(pointer.moved(point(50.0, 160.0)), None);
+        assert_eq!(pointer.moved(point(50.0, 160.0)), Outcome::Nothing);
     }
 
     #[test]
     fn a_page_out_of_view_takes_no_pointer() {
         let (mut pointer, _) = over_page(None);
         pointer.painted(Vec::new());
-        assert_eq!(pointer.moved(point(300.0, 160.0)), None);
+        assert_eq!(pointer.moved(point(300.0, 160.0)), Outcome::Nothing);
     }
 
     #[test]

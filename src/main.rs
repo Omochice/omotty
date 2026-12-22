@@ -372,7 +372,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
-                running.strip.pointer_moved(&running.app, position);
+                if running.strip.pointer_moved(&running.app, position) {
+                    running.window.request_redraw();
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 running

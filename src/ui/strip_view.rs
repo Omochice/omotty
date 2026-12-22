@@ -202,18 +202,20 @@ impl StripView {
     /// Moves the pointer over the page under it, or over the page a held button was pressed on wherever the pointer is.
     ///
     /// `position` is in device pixels of the window.
-    pub fn pointer_moved(&mut self, app: &WindowApp, position: PhysicalPosition<f64>) {
+    /// Tells whether the strip is to be painted anew.
+    pub fn pointer_moved(&mut self, app: &WindowApp, position: PhysicalPosition<f64>) -> bool {
         let at = Point {
             x: position.x,
             y: position.y,
         };
-        tell(app, self.pointer.moved(at), |page, at| page.mouse_move(at));
+        settle(app, self.pointer.moved(at), |page, at| page.mouse_move(at))
     }
 
     /// A press also focuses the column it is on.
     ///
     /// A release goes to the page its press went to, wherever the pointer is, and to no page when its press reached none.
     /// Buttons other than the left, right and middle ones do nothing.
+    /// The strip is to be painted anew in any case, as a press may have moved the focus.
     pub fn mouse_button(&mut self, app: &mut WindowApp, pressed: bool, button: MouseButton) {
         let (button, of_page) = match button {
             MouseButton::Left => (PointerButton::Left, Button::Left),
@@ -221,18 +223,17 @@ impl StripView {
             MouseButton::Middle => (PointerButton::Middle, Button::Middle),
             MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => return,
         };
-        let on_page = if pressed {
+        let outcome = if pressed {
             self.pointer.press(app, button, Instant::now())
         } else {
             self.pointer.release(button)
         };
-        tell(app, on_page, |page, at| {
+        settle(app, outcome, |page, at| {
             page.mouse_button(pressed, of_page, at);
         });
     }
 
     /// Scrolls the column under the pointer, telling whether the strip is to be painted anew.
-    // A page asks for its own redraw once it has scrolled.
     pub fn wheel(
         &self,
         app: &mut WindowApp,
@@ -243,33 +244,31 @@ impl StripView {
             MouseScrollDelta::LineDelta(x, y) => (Turn::Notches(f64::from(y)), Wheel::Lines(x, y)),
             MouseScrollDelta::PixelDelta(p) => (Turn::Pixels(p.y), Wheel::Pixels(p.x, p.y)),
         };
-        match self.pointer.wheel(app, turn, held(modifiers)) {
-            Outcome::Page(on_page) => {
-                tell(app, Some(on_page), |page, at| page.wheel(of_page, at));
-                false
-            }
-            Outcome::Strip => true,
-            Outcome::Nothing => false,
-        }
+        let outcome = self.pointer.wheel(app, turn, held(modifiers));
+        settle(app, outcome, |page, at| page.wheel(of_page, at))
     }
 }
 
-/// Tells the page that `on_page` names of the pointer, if it names one, with where on the page it is.
-fn tell(
+/// Has `tell` tell the page of the pointer when that is what came of it, with where on the page it is, and says whether the strip is to be painted anew.
+fn settle(
     app: &WindowApp,
-    on_page: Option<OnPage>,
-    of: impl FnOnce(&WebPage, PhysicalPosition<f64>),
-) {
-    let Some(OnPage { pane, at }) = on_page else {
-        return;
+    outcome: Outcome,
+    tell: impl FnOnce(&WebPage, PhysicalPosition<f64>),
+) -> bool {
+    let OnPage { pane, at } = match outcome {
+        Outcome::Page(on_page) => on_page,
+        Outcome::Strip => return true,
+        Outcome::Nothing => return false,
     };
     let page = app.strip().items().find_map(|item| match item {
         Pane::Page { id, view, .. } if *id == pane => Some(view.as_ref()),
         Pane::Page { .. } | Pane::Terminal { .. } | Pane::Dashboard => None,
     });
     if let Some(page) = page {
-        of(page, PhysicalPosition::new(at.x, at.y));
+        tell(page, PhysicalPosition::new(at.x, at.y));
     }
+    // A page with something new to show asks for its own redraw.
+    false
 }
 
 /// `rect` as the core has rectangles.
