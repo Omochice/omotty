@@ -5,7 +5,7 @@ use crate::domain::bindings::Bindings;
 use crate::domain::copy_mode::{Motion, SelectionKind};
 use crate::domain::key_input::{Key, KeyInput};
 use crate::domain::sequences::{Sequences, Typed, Typing};
-use crate::domain::strip_keys::{Chord, Modifiers};
+use crate::domain::strip_keys::{CMD, Chord, Modifiers};
 use crate::domain::text_search::Direction;
 
 /// What a key asks of copy mode.
@@ -67,13 +67,7 @@ pub struct CopyKeys {
 
 impl Default for CopyKeys {
     fn default() -> Self {
-        let held = |key, command| {
-            let chord = Chord {
-                modifiers: CONTROL,
-                key,
-            };
-            (chord, command)
-        };
+        let held = |modifiers, key, command| (Chord { modifiers, key }, command);
         Self {
             typed: Sequences::new(&[
                 ("h", CopyCommand::Go(Motion::Left)),
@@ -103,10 +97,12 @@ impl Default for CopyKeys {
                 ("q", CopyCommand::Leave),
             ]),
             pressed: Bindings::new(&[
-                held("d", CopyCommand::Go(Motion::HalfScreenDown)),
-                held("u", CopyCommand::Go(Motion::HalfScreenUp)),
-                held("f", CopyCommand::Go(Motion::ScreenDown)),
-                held("b", CopyCommand::Go(Motion::ScreenUp)),
+                held(CONTROL, "d", CopyCommand::Go(Motion::HalfScreenDown)),
+                held(CONTROL, "u", CopyCommand::Go(Motion::HalfScreenUp)),
+                held(CONTROL, "f", CopyCommand::Go(Motion::ScreenDown)),
+                held(CONTROL, "b", CopyCommand::Go(Motion::ScreenUp)),
+                // The chord that asks for a search on the terminal, which goes on doing so.
+                held(CMD, "f", CopyCommand::Search(Direction::Up)),
             ]),
         }
     }

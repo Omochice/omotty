@@ -8,6 +8,7 @@ use crate::domain::key_input::{Key, reaches_program};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::scroll::Scroll;
 use crate::domain::terminal_keys::TerminalAction;
+use crate::domain::text_search::Direction;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Url;
 use crate::port::terminals::{History, Lost, PasteTooLong, Terminal};
@@ -114,6 +115,14 @@ impl TerminalControl {
                 terminal.read_history();
                 Pressed::EnteredCopyMode
             }
+            Some(TerminalAction::Search) => {
+                let mut copying = Copying::over(terminal.snapshot());
+                // What is looked for from the end of the text can only be above.
+                copying.ask(Direction::Up);
+                self.reading = Some(Reading::CopyMode(copying));
+                terminal.read_history();
+                Pressed::EnteredCopyMode
+            }
             Some(TerminalAction::Links) => {
                 let screen = terminal.snapshot();
                 self.reading =
@@ -193,9 +202,14 @@ impl TerminalControl {
         self.lost.as_ref()
     }
 
-    /// What to tell the user over a terminal that lost its session.
+    /// What to tell the user over the terminal: that it lost its session, or what became of a search in it.
     pub fn notice(&self) -> Option<String> {
-        let Lost { reason, may_go_on } = self.lost.as_ref()?;
+        let Some(Lost { reason, may_go_on }) = &self.lost else {
+            return match &self.reading {
+                Some(Reading::CopyMode(copying)) => copying.notice().map(str::to_owned),
+                _ => None,
+            };
+        };
         Some(if *may_go_on {
             format!("disconnected: {reason} · Enter attaches again")
         } else {
@@ -425,6 +439,22 @@ mod tests {
         rig.control.history_read(&mut rig.terminal);
         rig.type_keys("kk0vey");
         assert_eq!(rig.copied(), vec!["old".to_owned()]);
+    }
+
+    #[test]
+    fn a_search_starts_copy_mode_and_goes_up_into_the_history() {
+        let mut rig = rig(two_rows());
+        let pressed = rig.press(Some(TerminalAction::Search), &typed("f", CMD));
+        assert_eq!(pressed, Ok(Pressed::EnteredCopyMode));
+        assert_eq!(rig.terminal.reads.get(), 1);
+        let copying = rig.control.copying_mut().unwrap();
+        copying.prompt_mut().unwrap().1.push_str("old");
+        copying.submit_prompt();
+        assert!(rig.control.notice().is_some());
+        rig.terminal.history = Some(history());
+        rig.control.history_read(&mut rig.terminal);
+        assert_eq!(rig.control.copy_mode().map(CopyMode::top), Some(0));
+        assert_eq!(rig.control.notice(), None);
     }
 
     #[test]

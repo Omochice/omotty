@@ -60,12 +60,7 @@ impl Copying {
         match keys.command(&mut self.typing, input) {
             Some(CopyCommand::Go(motion)) => self.mode.go(motion),
             Some(CopyCommand::Select(kind)) => self.mode.toggle_selection(kind),
-            Some(CopyCommand::Search(direction)) => {
-                self.prompt = Some(SearchPrompt {
-                    direction,
-                    text: String::new(),
-                });
-            }
+            Some(CopyCommand::Search(direction)) => self.ask(direction),
             Some(CopyCommand::NextMatch) => self.mode.next_match(),
             Some(CopyCommand::PreviousMatch) => self.mode.previous_match(),
             Some(CopyCommand::Copy) => {
@@ -80,6 +75,14 @@ impl Copying {
             None => {}
         }
         Ok(After::Stay)
+    }
+
+    /// Asks for text to look for in `direction`.
+    pub fn ask(&mut self, direction: Direction) {
+        self.prompt = Some(SearchPrompt {
+            direction,
+            text: String::new(),
+        });
     }
 
     /// The text typed to look for and the way it is looked for, for the UI to edit in place, or `None` while none is asked for.
@@ -102,6 +105,12 @@ impl Copying {
     /// Stops asking for text to look for.
     pub fn dismiss_prompt(&mut self) {
         self.prompt = None;
+    }
+
+    /// What to tell the user of the last search, if it needs telling.
+    pub fn notice(&self) -> Option<&'static str> {
+        let told = self.mode.misses() && self.prompt.is_none();
+        told.then_some("nothing found")
     }
 
     /// The cursor and the selection over the text.
@@ -192,6 +201,18 @@ mod tests {
         assert_eq!(row(&copying), 2);
         type_key(&mut copying, "N");
         assert_eq!(row(&copying), 0);
+    }
+
+    #[test]
+    fn a_search_that_finds_nothing_is_told_until_the_next_one_is_typed() {
+        let mut copying = copying();
+        assert_eq!(copying.notice(), None);
+        copying.ask(Direction::Down);
+        copying.prompt_mut().unwrap().1.push_str("zz");
+        copying.submit_prompt();
+        assert!(copying.notice().is_some());
+        copying.ask(Direction::Down);
+        assert_eq!(copying.notice(), None);
     }
 
     #[test]
