@@ -21,6 +21,7 @@ use crate::domain::font_size::{FontSize, FontSizeChange};
 use crate::domain::key_input::{Key, reaches_program};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
+use crate::domain::parked_sessions::{ListedSession, sessions_to_reattach};
 use crate::domain::program_status::{Record, StatusEvent};
 use crate::domain::settings::Settings;
 use crate::domain::strip::{Column, Strip};
@@ -167,7 +168,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
-    /// Opens a strip holding the dashboard and, right of it, a column for each of the `parked` sessions, or one new terminal when there are none.
+    /// Opens a strip holding the dashboard and, right of it, a column for each of the `sessions` of the daemon that an earlier window left behind, or one new terminal when there are none.
     ///
     /// Reported directories are shortened against `here`, whose home directory is where a new shell starts unless a terminal has focus.
     /// What is copied out of a terminal goes on `clipboard`, and `desktop` is what the app reaches outside its window.
@@ -181,7 +182,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         desktop: Desktop,
         settings: Settings,
         here: Locality,
-        parked: &[u128],
+        sessions: Vec<ListedSession>,
     ) -> Result<Self, T::Error> {
         let mut app = Self {
             workspace: Workspace::new(Pane::Dashboard),
@@ -202,10 +203,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             finder: None,
             closed: ClosedColumns::default(),
         };
+        let parked = sessions_to_reattach(sessions);
         if parked.is_empty() {
             app.open_new_terminal()?;
         }
-        for &session in parked {
+        for session in parked {
             app.open_terminal(Start::Attach(session))?;
         }
         app.follow_focus();
@@ -1097,6 +1099,7 @@ mod tests {
     use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::links::Link;
     use crate::domain::mouse_report::MouseReport;
+    use crate::domain::parked_sessions::tests::listed;
     use crate::domain::program_status::{Record, State};
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{hard, screen};
@@ -1274,7 +1277,7 @@ mod tests {
             desktop(),
             settings(),
             here(),
-            parked,
+            listed(parked),
         )
         .unwrap_or_else(|_| panic!("the fake opens every terminal"));
         (app, log, pages, clipboard)
@@ -1600,7 +1603,7 @@ mod tests {
             desktop(),
             settings(),
             here(),
-            &[],
+            Vec::new(),
         );
         assert!(matches!(started, Err(Refused)));
     }
@@ -1702,7 +1705,7 @@ mod tests {
             },
             settings(),
             here(),
-            &[4, 5],
+            listed(&[4, 5]),
         )
         .unwrap_or_else(|_| panic!("the fake opens every terminal"));
         for (opened, session) in log.borrow().sessions.iter().zip([4, 5]) {
@@ -1892,7 +1895,7 @@ mod tests {
             desktop(),
             settings(),
             here,
-            &[],
+            Vec::new(),
         );
         assert!(started.is_ok());
         assert_eq!(last_start(&log), Some(Start::Create { cwd: None }));
@@ -2559,7 +2562,7 @@ mod tests {
             },
             settings(),
             here(),
-            &[],
+            Vec::new(),
         )
         .unwrap_or_else(|_| panic!("the fake opens every terminal"));
         open_page(&mut app);

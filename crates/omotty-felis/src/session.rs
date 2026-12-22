@@ -12,7 +12,7 @@ use felis_protocol::messages::{InputMsg, RequestedDims};
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::mouse_report::MouseReport;
 use omotty_core::domain::pane_id::PaneId;
-use omotty_core::domain::parked_sessions::{ListedSession, sessions_to_reattach};
+use omotty_core::domain::parked_sessions::ListedSession;
 use omotty_core::domain::screen_text::ScreenText;
 use omotty_core::domain::scroll::{PromptJump, Scroll};
 use omotty_core::port::event::AppEvent;
@@ -250,16 +250,16 @@ pub(crate) fn destroy(runtime: &tokio::runtime::Handle, id: u128) -> tokio::task
     })
 }
 
-/// The ids of the sessions omotty left running in the local daemon when it last quit, oldest first.
+/// The sessions the local daemon has, whoever they belong to.
 ///
 /// # Errors
 /// Fails when the daemon cannot be reached or does not answer.
-pub(crate) async fn parked_sessions() -> anyhow::Result<Vec<u128>> {
+pub(crate) async fn sessions() -> anyhow::Result<Vec<ListedSession>> {
     let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
     let mut conn = connect_or_spawn_daemon(&socket, Offer::ops())
         .await
         .with_context(|| format!("connect to {}", socket.display()))?;
-    let listed = conn
+    Ok(conn
         .list_sessions()
         .await
         .context("list the sessions")?
@@ -271,6 +271,5 @@ pub(crate) async fn parked_sessions() -> anyhow::Result<Vec<u128>> {
             attached: !info.attachments.is_empty(),
             exited: info.exited,
         })
-        .collect();
-    Ok(sessions_to_reattach(listed))
+        .collect())
 }

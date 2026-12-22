@@ -170,7 +170,7 @@ impl App {
             look,
         };
         // A daemon that cannot be listed costs only the old sessions, so the app still starts with a new terminal.
-        let parked = spawner.daemon.parked_sessions().unwrap_or_else(|err| {
+        let sessions = spawner.daemon.sessions().unwrap_or_else(|err| {
             problems.push(format!("the old sessions could not be listed: {err:#}"));
             Vec::new()
         });
@@ -199,7 +199,7 @@ impl App {
             },
             settings,
             locality::current(),
-            &parked,
+            sessions,
         )?;
         // Asked for as well as followed, because `WindowEvent::Focused` tells of changes only.
         app.set_window_focused(window.has_focus());

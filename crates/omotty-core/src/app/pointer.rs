@@ -454,6 +454,7 @@ mod tests {
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{Code, KeyCode, KeyStroke};
     use crate::domain::mouse_report::MouseReport;
+    use crate::domain::parked_sessions::tests::listed;
     use crate::domain::screen_text::tests::{at, hard, screen};
     use crate::domain::scroll::Scroll;
     use crate::domain::settings::Settings;
@@ -508,7 +509,7 @@ mod tests {
                 home: None,
                 host: "box".to_owned(),
             },
-            &[1, 2],
+            listed(&[1, 2]),
         )
         .unwrap_or_else(|_| panic!("the fake opens every terminal"));
         let home = Url::parse("https://example.test/").unwrap();
