@@ -7,24 +7,34 @@ use omotty_core::domain::screen_text::{Position, ScreenText, TextCell, TextRow};
 pub fn screen_text(screen: &ScreenBuffer) -> ScreenText {
     let rows = (0..screen.rows())
         .map(|row| TextRow {
-            cells: (0..screen.cols())
-                .map(|col| {
-                    screen
-                        .cell(row, col)
-                        .map_or(TextCell::Blank, |cell| text_cell(screen, cell.grapheme))
-                })
-                .collect(),
+            cells: written_cells(screen, row),
             continued: screen.row_soft_wrap_continued(row),
         })
         .collect();
     let cursor = screen.cursor();
     ScreenText {
+        cols: usize::from(screen.cols()),
         rows,
         cursor: Position {
             row: usize::from(cursor.row),
             col: usize::from(cursor.col),
         },
     }
+}
+
+fn written_cells(screen: &ScreenBuffer, row: u16) -> Vec<TextCell> {
+    let mut cells: Vec<TextCell> = (0..screen.cols())
+        .map(|col| {
+            screen
+                .cell(row, col)
+                .map_or(TextCell::Blank, |cell| text_cell(screen, cell.grapheme))
+        })
+        .collect();
+    let written = cells.iter().rposition(|cell| *cell != TextCell::Blank);
+    cells.truncate(written.map_or(0, |last| last + 1));
+    // Given back, as most rows are far shorter than the screen is wide.
+    cells.shrink_to_fit();
+    cells
 }
 
 fn text_cell(screen: &ScreenBuffer, grapheme: Grapheme) -> TextCell {
@@ -58,22 +68,23 @@ mod tests {
     }
 
     #[test]
-    fn written_cells_hold_their_text_and_the_rest_are_blank() {
+    fn the_cells_up_to_the_last_one_written_hold_their_text() {
         let grid = grid_with(2, 4, b"a b\r\nc");
         let text = screen_text(grid.screen());
         assert_eq!(
             text.rows,
             vec![
                 TextRow {
-                    cells: vec![char("a"), char(" "), char("b"), TextCell::Blank],
+                    cells: vec![char("a"), char(" "), char("b")],
                     continued: false,
                 },
                 TextRow {
-                    cells: vec![char("c"), TextCell::Blank, TextCell::Blank, TextCell::Blank],
+                    cells: vec![char("c")],
                     continued: false,
                 },
             ]
         );
+        assert_eq!(text.cols, 4);
         assert_eq!(text.cursor, Position { row: 1, col: 1 });
     }
 
@@ -83,7 +94,7 @@ mod tests {
         let text = screen_text(grid.screen());
         assert_eq!(
             text.rows[0].cells,
-            vec![char("字"), TextCell::Spacer, char("b"), TextCell::Blank]
+            vec![char("字"), TextCell::Spacer, char("b")]
         );
     }
 
