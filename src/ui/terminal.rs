@@ -385,7 +385,6 @@ const SELECTION_ALPHA: f32 = 0.3;
 /// How opaque the copy-mode cursor is, which leaves the character under it readable.
 const CURSOR_ALPHA: f32 = 0.5;
 
-/// felis-render-core works in linear RGBA, egui's vertices in gamma-encoded sRGB.
 /// Turns a place and a size in pixels from the corner of `rect` into points.
 // The corner is snapped to a whole pixel, as glyphs laid on a fraction of one blur.
 fn to_points(rect: Rect, pixels_per_point: f32) -> impl Fn([f32; 2], [f32; 2]) -> Rect {
@@ -398,6 +397,7 @@ fn to_points(rect: Rect, pixels_per_point: f32) -> impl Fn([f32; 2], [f32; 2]) -
     }
 }
 
+/// felis-render-core works in linear RGBA, egui's vertices in gamma-encoded sRGB.
 fn linear([r, g, b, a]: [f32; 4]) -> Color32 {
     Color32::from(Rgba::from_rgba_unmultiplied(r, g, b, a))
 }
