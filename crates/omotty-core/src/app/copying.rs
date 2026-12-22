@@ -63,18 +63,25 @@ impl Copying {
             Some(CopyCommand::Search(direction)) => self.ask(direction),
             Some(CopyCommand::NextMatch) => self.mode.next_match(),
             Some(CopyCommand::PreviousMatch) => self.mode.previous_match(),
-            Some(CopyCommand::Copy) => {
-                // Blanks alone come out as no text, and copying that would only throw away what the clipboard holds.
-                let text = self.mode.selected_text().filter(|text| !text.is_empty());
-                if let Some(text) = text {
-                    clipboard.copy(&text)?;
-                    return Ok(After::Leave);
-                }
-            }
+            Some(CopyCommand::Copy) => return self.copy(clipboard),
             Some(CopyCommand::Leave) => return Ok(After::Leave),
             None => {}
         }
         Ok(After::Stay)
+    }
+
+    /// Copies the text selected, after which the user is done with copy mode, or does nothing where none is.
+    ///
+    /// # Errors
+    /// Fails when the text cannot be put on `clipboard`.
+    fn copy<C: Clipboard>(&self, clipboard: &mut C) -> Result<After, C::Error> {
+        // Blanks alone come out as no text, and copying that would only throw away what the clipboard holds.
+        let text = self.mode.selected_text().filter(|text| !text.is_empty());
+        let Some(text) = text else {
+            return Ok(After::Stay);
+        };
+        clipboard.copy(&text)?;
+        Ok(After::Leave)
     }
 
     /// Asks for text to look for in `direction`.
