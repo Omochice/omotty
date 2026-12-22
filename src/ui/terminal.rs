@@ -257,7 +257,7 @@ impl TerminalPane {
         reading: Option<&Reading>,
     ) {
         match reading {
-            Some(Reading::CopyMode(copy_mode)) => self.picture_rows(copy_mode.top()),
+            Some(Reading::CopyMode(copying)) => self.picture_rows(copying.mode().top()),
             Some(Reading::Links(_)) => {}
             None => {
                 self.thaw();
@@ -267,9 +267,9 @@ impl TerminalPane {
         }
         self.picture.draw(painter, rect, pixels_per_point);
         match reading {
-            Some(Reading::CopyMode(copy_mode)) => {
+            Some(Reading::CopyMode(copying)) => {
                 self.picture
-                    .draw_copy_mode(painter, rect, pixels_per_point, copy_mode);
+                    .draw_copy_mode(painter, rect, pixels_per_point, copying.mode());
             }
             Some(Reading::Links(links)) => {
                 let cells = self.picture.cells(rect, pixels_per_point);

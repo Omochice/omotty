@@ -1,12 +1,12 @@
 //! The keys omotty itself answers to on a terminal, ahead of the PTY.
 
+use crate::app::copying::{After, Copying};
 use crate::app::link_hints::{LinkHints, LinkPick};
 use crate::domain::copy_mode::CopyMode;
-use crate::domain::copy_mode_keys::{CopyCommand, CopyKeys};
+use crate::domain::copy_mode_keys::CopyKeys;
 use crate::domain::key_input::{Key, reaches_program};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::scroll::Scroll;
-use crate::domain::sequences::Typing;
 use crate::domain::terminal_keys::TerminalAction;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Url;
@@ -48,7 +48,7 @@ pub enum TerminalKeyFailed<CE> {
 #[derive(Debug)]
 pub enum Reading {
     /// A cursor that selects text to copy.
-    CopyMode(CopyMode),
+    CopyMode(Copying),
     /// Labels over the links.
     Links(LinkHints),
 }
@@ -57,8 +57,6 @@ pub enum Reading {
 #[derive(Debug, Default)]
 pub struct TerminalControl {
     reading: Option<Reading>,
-    /// The keys typed towards a command of copy mode.
-    typing: Typing,
     lost: Option<Lost>,
 }
 
@@ -77,40 +75,29 @@ impl TerminalControl {
         stroke: &KeyStroke,
         clipboard: &mut C,
     ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
-        let copy_mode = match &mut self.reading {
-            Some(Reading::CopyMode(copy_mode)) => copy_mode,
-            Some(Reading::Links(hints)) => {
-                return Ok(match hints.press(&stroke.input) {
-                    LinkPick::Narrowed => Pressed::Links,
-                    LinkPick::Chosen(url) => {
-                        self.leave();
-                        Pressed::Follow(url)
-                    }
-                    LinkPick::Closed => {
-                        self.leave();
-                        Pressed::Links
-                    }
-                });
-            }
-            None => return self.act(terminal, action, stroke, clipboard),
-        };
-        match copy_keys.command(&mut self.typing, &stroke.input) {
-            Some(CopyCommand::Go(motion)) => copy_mode.go(motion),
-            Some(CopyCommand::Select(kind)) => copy_mode.toggle_selection(kind),
-            Some(CopyCommand::Copy) => {
-                // Blanks alone come out as no text, and copying that would only throw away what the clipboard holds.
-                let text = copy_mode.selected_text().filter(|text| !text.is_empty());
-                if let Some(text) = text {
-                    clipboard
-                        .copy(&text)
-                        .map_err(TerminalKeyFailed::Clipboard)?;
+        match &mut self.reading {
+            Some(Reading::CopyMode(copying)) => {
+                let after = copying
+                    .key(copy_keys, &stroke.input, clipboard)
+                    .map_err(TerminalKeyFailed::Clipboard)?;
+                if after == After::Leave {
                     self.leave();
                 }
+                Ok(Pressed::CopyMode)
             }
-            Some(CopyCommand::Leave) => self.leave(),
-            None => {}
+            Some(Reading::Links(hints)) => Ok(match hints.press(&stroke.input) {
+                LinkPick::Narrowed => Pressed::Links,
+                LinkPick::Chosen(url) => {
+                    self.leave();
+                    Pressed::Follow(url)
+                }
+                LinkPick::Closed => {
+                    self.leave();
+                    Pressed::Links
+                }
+            }),
+            None => self.act(terminal, action, stroke, clipboard),
         }
-        Ok(Pressed::CopyMode)
     }
 
     /// Does what a key press asks for while the terminal is not being read.
@@ -123,7 +110,7 @@ impl TerminalControl {
     ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
         Ok(match action {
             Some(TerminalAction::CopyMode) => {
-                self.reading = Some(Reading::CopyMode(CopyMode::new(terminal.snapshot())));
+                self.reading = Some(Reading::CopyMode(Copying::over(terminal.snapshot())));
                 terminal.read_history();
                 Pressed::EnteredCopyMode
             }
@@ -171,7 +158,6 @@ impl TerminalControl {
     /// Lets go of what the user reads the terminal with, if anything.
     pub fn leave(&mut self) {
         self.reading = None;
-        self.typing.cancel();
     }
 
     /// Has copy mode go on over the history `terminal` read for it.
@@ -182,10 +168,10 @@ impl TerminalControl {
         }
         // Taken even when copy mode was left meanwhile, as the terminal would hold on to it otherwise.
         let history = terminal.take_history();
-        if let (Some(Reading::CopyMode(copy_mode)), Some(History { text, below })) =
+        if let (Some(Reading::CopyMode(copying)), Some(History { text, below })) =
             (&mut self.reading, history)
         {
-            copy_mode.widen(text, below);
+            copying.mode_mut().widen(text, below);
         }
     }
 
@@ -217,7 +203,7 @@ impl TerminalControl {
     /// Copy mode while it is on.
     pub fn copy_mode(&self) -> Option<&CopyMode> {
         match &self.reading {
-            Some(Reading::CopyMode(copy_mode)) => Some(copy_mode),
+            Some(Reading::CopyMode(copying)) => Some(copying.mode()),
             _ => None,
         }
     }
