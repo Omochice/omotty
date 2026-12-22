@@ -9,6 +9,8 @@ use omotty_core::app::workspace::RowContent;
 use omotty_core::domain::display_text::without_bidi_controls;
 use omotty_core::domain::program_status::State;
 
+use crate::ui::backdrop;
+
 const BACKGROUND: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
 const TEXT: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd4);
 const HEADER: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x8a);
@@ -27,10 +29,10 @@ const DOT_TOP: f32 = 5.0;
 const DOT_GAP: f32 = 8.0;
 const PROGRESS_HEIGHT: f32 = 2.0;
 
-/// Paints `dashboard` into `rect`, given in points.
-pub fn paint(dashboard: &Dashboard, painter: &Painter, rect: Rect) {
+/// Paints `dashboard` into `rect`, given in points, on a background as opaque as `opacity` says, from 0 to 1.
+pub fn paint(dashboard: &Dashboard, painter: &Painter, rect: Rect, opacity: f32) {
     let painter = painter.with_clip_rect(rect);
-    painter.rect_filled(rect, 0.0, BACKGROUND);
+    backdrop::paint(&painter, rect, BACKGROUND, opacity);
     let content = rect.shrink(PADDING);
     let mut top = content.top();
 

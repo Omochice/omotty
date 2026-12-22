@@ -22,9 +22,10 @@ const FOCUSED_BORDER: Color32 = Color32::from_rgb(0x4c, 0x8b, 0xf5);
 const BORDER_COLOR: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
 
 /// How far the strip of one window is scrolled, what the UI keeps of its page columns, and where the pointer is.
-#[derive(Default)]
 pub struct StripView {
     offset: f32,
+    /// How opaque the background of the dashboard is, from 0 to 1.
+    opacity: f32,
     pages: PageViews,
     /// The pointer, in device pixels of the window.
     cursor: PhysicalPosition<f64>,
@@ -32,6 +33,17 @@ pub struct StripView {
 }
 
 impl StripView {
+    /// The view of a strip not painted yet, with the dashboard on a background as opaque as `opacity` says, from 0 to 1.
+    pub fn new(opacity: f32) -> Self {
+        Self {
+            offset: 0.0,
+            opacity,
+            pages: PageViews::default(),
+            cursor: PhysicalPosition::default(),
+            capture: PointerCapture::default(),
+        }
+    }
+
     /// Lays the columns of `app` out across `ui`'s whole area and paints every one in view.
     pub fn paint(&mut self, app: &mut WindowApp, ui: &egui::Ui) {
         app.list_columns_on_the_dashboard();
@@ -100,7 +112,7 @@ impl StripView {
                         notice::paint(asked_by, &painter, inner);
                     }
                 }
-                Pane::Dashboard => dashboard::paint(state, &painter, inner),
+                Pane::Dashboard => dashboard::paint(state, &painter, inner, self.opacity),
             }
         }
         // Applied once the panes are no longer borrowed, because acting on the prompt reaches into the strip.

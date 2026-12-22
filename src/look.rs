@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use felis_client_core::EffectiveConfig;
-use felis_client_core::config::{FontConfig, FontStyleConfig};
+use felis_client_core::config::{Backdrop, FontConfig, FontStyleConfig};
 use felis_render_core::palette::{Theme, ThemeConfig};
 use felis_shaping::{AxisSetting, FaceSpec, FontStack, ShapingError, StyleFaces};
 
@@ -18,6 +18,8 @@ pub struct Look {
     font: FontConfig,
     theme: Theme,
     option_as_alt: bool,
+    opacity: f32,
+    blur: bool,
 }
 
 impl Look {
@@ -29,7 +31,7 @@ impl Look {
             bg: config.theme.background,
             palette: config.theme.palette.into_overrides(),
             cursor: config.cursor.color,
-            // Left out because the window is opaque, so a translucent default background would only darken it.
+            // Kept out of the theme and in `opacity`, because felis also draws text in the background color, on inverted cells and under the cursor, and that text is to stay solid.
             background_opacity: None,
             minimum_contrast: Some(config.theme.minimum_contrast),
         });
@@ -37,6 +39,8 @@ impl Look {
             font: config.font,
             theme,
             option_as_alt: config.window.macos_option_as_alt,
+            opacity: config.window.clamped_opacity(),
+            blur: config.window.backdrop == Backdrop::Blur,
         }
     }
 
@@ -85,6 +89,21 @@ impl Look {
     /// Whether Option on a Mac keyboard is Alt to the programs, rather than the key that picks characters such as `∫`.
     pub fn option_as_alt(&self) -> bool {
         self.option_as_alt
+    }
+
+    /// How opaque the backgrounds of the window are, from 0 to 1.
+    pub fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
+    /// Whether anything behind the window shows through it.
+    pub fn translucent(&self) -> bool {
+        self.opacity < 1.0
+    }
+
+    /// Whether what shows through the window is blurred.
+    pub fn blurred(&self) -> bool {
+        self.blur && self.translucent()
     }
 
     /// The colors before any program changes them.
@@ -163,13 +182,34 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_missing_size_falls_back_to_the_default() {
-        let look = Look {
+    fn plain() -> Look {
+        Look {
             font: FontConfig::default(),
             option_as_alt: false,
+            opacity: 1.0,
+            blur: false,
             theme: Theme::default(),
+        }
+    }
+
+    #[test]
+    fn a_missing_size_falls_back_to_the_default() {
+        assert_eq!(plain().font_size_logical_px(), DEFAULT_FONT_SIZE_LOGICAL_PX);
+    }
+
+    #[test]
+    fn an_opaque_window_blurs_nothing() {
+        let blur = Look {
+            blur: true,
+            ..plain()
         };
-        assert_eq!(look.font_size_logical_px(), DEFAULT_FONT_SIZE_LOGICAL_PX);
+        assert!(!blur.translucent());
+        assert!(!blur.blurred());
+        let look = Look {
+            opacity: 0.9,
+            ..blur
+        };
+        assert!(look.translucent());
+        assert!(look.blurred());
     }
 }

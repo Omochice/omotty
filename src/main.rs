@@ -113,6 +113,8 @@ struct Running {
     egui_input: egui_winit::State,
     app: WindowApp,
     strip: StripView,
+    /// How opaque the backgrounds of the window are, from 0 to 1.
+    opacity: f32,
     modifiers: ModifiersState,
     title: String,
     /// Kept for as long as the window is open, and nothing when programs cannot reach it.
@@ -131,7 +133,8 @@ impl App {
                 .create_window(window_attributes(&look))
                 .context("create the window")?,
         );
-        let gpu = Gpu::new(window.clone())?;
+        let gpu = Gpu::new(window.clone(), look.translucent())?;
+        let opacity = look.opacity();
         let egui = egui::Context::default();
         egui.set_fonts(egui_fonts::definitions(look.family()));
         // A blinking cursor would need a redraw on a timer, which the event loop only does when something asks.
@@ -195,7 +198,8 @@ impl App {
             egui,
             egui_input,
             app,
-            strip: StripView::default(),
+            strip: StripView::new(opacity),
+            opacity,
             modifiers: ModifiersState::default(),
             title: APP_TITLE.to_owned(),
             _socket: socket,
@@ -218,10 +222,11 @@ impl App {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
 fn window_attributes(look: &look::Look) -> WindowAttributes {
     let attributes = Window::default_attributes()
         .with_title(APP_TITLE)
+        .with_transparent(look.translucent())
+        .with_blur(look.blurred())
         .with_inner_size(LogicalSize::new(1400.0, 900.0));
     // The title bar stays as a transparent strip rather than going away with `with_decorations(false)`, because the strip is what lets the window be dragged without `with_movable_by_window_background`, which would also move the window on a drag inside a terminal.
     #[cfg(target_os = "macos")]
@@ -385,11 +390,13 @@ impl Running {
         }
         self.follow_focused_title();
         let primitives = self.egui.tessellate(output.shapes, output.pixels_per_point);
+        // The space between the columns, with the color multiplied by the opacity as egui has all colors.
+        let opacity = f64::from(self.opacity);
         let clear = wgpu::Color {
-            r: 0.01,
-            g: 0.01,
-            b: 0.01,
-            a: 1.0,
+            r: 0.01 * opacity,
+            g: 0.01 * opacity,
+            b: 0.01 * opacity,
+            a: opacity,
         };
         // A hidden window gets no frame; `Occluded(false)` asks for the next one.
         self.gpu.render(

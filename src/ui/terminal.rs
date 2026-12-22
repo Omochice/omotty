@@ -30,6 +30,7 @@ use omotty_felis::screen_text::screen_text;
 use omotty_felis::session::Session;
 
 use crate::look::Look;
+use crate::ui::backdrop;
 use crate::ui::hint;
 use crate::ui::image_textures::{ImageTextures, source_uv};
 
@@ -61,6 +62,8 @@ struct Picture {
     shaper: Shaper,
     shape_frame: ShapeFrame,
     theme: ResolvedTheme,
+    /// How opaque the background is where no program colored it, from 0 to 1.
+    opacity: f32,
     paint: RowPaint,
     mono: TextureHandle,
     color: TextureHandle,
@@ -121,6 +124,7 @@ impl Terminals for TerminalSpawner {
                 shaper: Shaper::new(),
                 shape_frame: ShapeFrame::empty(),
                 theme: ResolvedTheme::new(&self.look.theme()),
+                opacity: self.look.opacity(),
                 paint: RowPaint::default(),
                 mono,
                 color,
@@ -436,7 +440,8 @@ impl Picture {
     /// Paints the picture last built into `rect`, given in points.
     fn draw(&self, painter: &egui::Painter, rect: Rect, pixels_per_point: f32) {
         let painter = painter.with_clip_rect(rect);
-        painter.rect_filled(rect, 0.0, linear(self.theme.bg));
+        // The painter leaves out the cells no program colored, so this is all there is behind them.
+        backdrop::paint(&painter, rect, linear(self.theme.bg), self.opacity);
         let to_points = to_points(rect, pixels_per_point);
 
         let mut backgrounds = Mesh::default();
