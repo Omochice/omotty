@@ -17,7 +17,7 @@ use omotty_core::domain::copy_mode::{CopyMode, RowSpan};
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::screen_text::ScreenText;
-use omotty_core::port::terminals::{Start, Terminal, Terminals};
+use omotty_core::port::terminals::{PasteTooLong, Start, Terminal, Terminals};
 use omotty_felis::daemon::Daemon;
 use omotty_felis::key_event::AltKey;
 use omotty_felis::screen_text::screen_text;
@@ -129,6 +129,10 @@ impl Terminal for TerminalPane {
 
     fn key(&self, stroke: &KeyStroke) {
         self.session.send_key(stroke, self.alt);
+    }
+
+    fn paste(&self, text: String) -> Result<(), PasteTooLong> {
+        self.session.paste(text)
     }
 
     // The picture is rebuilt here, from the same lock as the text, rather than kept from the last frame, so that output arriving since that frame cannot make the two differ.

@@ -18,6 +18,10 @@ pub enum Start {
     Attach(u128),
 }
 
+/// Text too long for a terminal to take in one paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteTooLong;
+
 /// A terminal shown in one column.
 pub trait Terminal {
     /// The daemon's id for the session shown, once the daemon has created it or attached to it.
@@ -25,6 +29,12 @@ pub trait Terminal {
 
     /// Writes the bytes a key press stands for into the PTY.
     fn key(&self, stroke: &KeyStroke);
+
+    /// Gives `text` to the program as pasted rather than typed, which programs that care are told of.
+    ///
+    /// # Errors
+    /// Fails when `text` is too long, which leaves all of it out rather than cutting it short.
+    fn paste(&self, text: String) -> Result<(), PasteTooLong>;
 
     /// The text on the screen as it is now, for a copy mode to move over.
     ///

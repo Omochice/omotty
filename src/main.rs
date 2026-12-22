@@ -180,7 +180,7 @@ fn window_attributes(look: &look::Look) -> WindowAttributes {
 /// Hands a key press or release to `app`.
 ///
 /// # Errors
-/// Fails when the press asks for a column that cannot be opened, or copies a selection the clipboard refuses.
+/// Fails when the press asks for a column that cannot be opened, or for a copy or paste that is refused.
 fn key(
     app: &mut WindowApp,
     event: &KeyEvent,
@@ -284,7 +284,10 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                             KeyFailed::Page(err) => eprintln!("omotty: open a page: {err:#}"),
                             KeyFailed::Clipboard(err) => {
-                                eprintln!("omotty: copy to the clipboard: {err}");
+                                eprintln!("omotty: use the clipboard: {err}");
+                            }
+                            KeyFailed::PasteTooLong => {
+                                eprintln!("omotty: paste: the text on the clipboard is too long");
                             }
                         }
                         running.window.request_redraw();

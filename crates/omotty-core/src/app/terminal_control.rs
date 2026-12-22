@@ -5,7 +5,7 @@ use crate::domain::copy_mode_keys::{CopyCommand, copy_command};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::terminal_keys::TerminalAction;
 use crate::port::clipboard::Clipboard;
-use crate::port::terminals::Terminal;
+use crate::port::terminals::{PasteTooLong, Terminal};
 
 /// Where a key press on a terminal went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +16,17 @@ pub enum Pressed {
     EnteredCopyMode,
     /// To copy mode, already under way.
     CopyMode,
+    /// To the terminal, with what the clipboard held.
+    Pasted,
+}
+
+/// Why a key press on a terminal did not do what it asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalKeyFailed<CE> {
+    /// The clipboard could not be used.
+    Clipboard(CE),
+    /// The text on the clipboard is more than the terminal takes.
+    PasteTooLong,
 }
 
 /// What omotty keeps of one terminal apart from the terminal itself: copy mode, while it is on.
@@ -30,19 +41,27 @@ impl TerminalControl {
     /// While copy mode is on, no key reaches `terminal`.
     ///
     /// # Errors
-    /// Fails when the selection cannot be put on `clipboard`, which leaves copy mode on with the selection in it.
+    /// Fails when the selection cannot be put on `clipboard`, which leaves copy mode on with the selection in it, or when what `clipboard` holds cannot be pasted.
     pub fn key<C: Clipboard>(
         &mut self,
         terminal: &mut impl Terminal,
         action: Option<TerminalAction>,
         stroke: &KeyStroke,
         clipboard: &mut C,
-    ) -> Result<Pressed, C::Error> {
+    ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
         let Some(copy_mode) = &mut self.copy_mode else {
             return Ok(match action {
                 Some(TerminalAction::CopyMode) => {
                     self.copy_mode = Some(CopyMode::new(terminal.snapshot()));
                     Pressed::EnteredCopyMode
+                }
+                Some(TerminalAction::Paste) => {
+                    if let Some(text) = clipboard.paste().map_err(TerminalKeyFailed::Clipboard)? {
+                        terminal
+                            .paste(text)
+                            .map_err(|PasteTooLong| TerminalKeyFailed::PasteTooLong)?;
+                    }
+                    Pressed::Pasted
                 }
                 None => {
                     terminal.key(stroke);
@@ -57,7 +76,9 @@ impl TerminalControl {
                 // Blanks alone come out as no text, and copying that would only throw away what the clipboard holds.
                 let text = copy_mode.selected_text().filter(|text| !text.is_empty());
                 if let Some(text) = text {
-                    clipboard.copy(&text)?;
+                    clipboard
+                        .copy(&text)
+                        .map_err(TerminalKeyFailed::Clipboard)?;
                     self.leave();
                 }
             }
@@ -90,12 +111,14 @@ mod tests {
     use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{at, hard, screen};
-    use crate::domain::strip_keys::{ALT, Modifiers};
+    use crate::domain::strip_keys::{ALT, CMD, Modifiers};
 
     #[derive(Default)]
     struct FakeTerminal {
         screen: ScreenText,
         keys: RefCell<Vec<KeyInput>>,
+        pasted: RefCell<Vec<String>>,
+        full: bool,
     }
 
     impl Terminal for FakeTerminal {
@@ -105,6 +128,14 @@ mod tests {
 
         fn key(&self, stroke: &KeyStroke) {
             self.keys.borrow_mut().push(stroke.input.clone());
+        }
+
+        fn paste(&self, text: String) -> Result<(), PasteTooLong> {
+            if self.full {
+                return Err(PasteTooLong);
+            }
+            self.pasted.borrow_mut().push(text);
+            Ok(())
         }
 
         fn snapshot(&mut self) -> ScreenText {
@@ -143,7 +174,7 @@ mod tests {
             &mut self,
             action: Option<TerminalAction>,
             input: &KeyInput,
-        ) -> Result<Pressed, Unreachable> {
+        ) -> Result<Pressed, TerminalKeyFailed<Unreachable>> {
             let mut clipboard = FakeClipboard(Rc::clone(&self.clipboard));
             let stroke = KeyStroke {
                 input: input.clone(),
@@ -223,6 +254,51 @@ mod tests {
         let pressed = rig.press(None, &typed("q", ALT));
         assert_eq!(pressed, Ok(Pressed::Terminal));
         assert_eq!(rig.cursor(), None);
+    }
+
+    #[test]
+    fn paste_gives_the_terminal_what_the_clipboard_holds_instead_of_the_key() {
+        let mut rig = rig(two_rows());
+        rig.clipboard.borrow_mut().holds = Some("ls\n".to_owned());
+        let pressed = rig.press(Some(TerminalAction::Paste), &typed("v", CMD));
+        assert_eq!(pressed, Ok(Pressed::Pasted));
+        assert_eq!(*rig.terminal.pasted.borrow(), vec!["ls\n".to_owned()]);
+        assert!(rig.terminal.keys.borrow().is_empty());
+    }
+
+    #[test]
+    fn pasting_from_a_clipboard_without_text_gives_the_terminal_nothing() {
+        let mut rig = rig(two_rows());
+        let pressed = rig.press(Some(TerminalAction::Paste), &typed("v", CMD));
+        assert_eq!(pressed, Ok(Pressed::Pasted));
+        assert!(rig.terminal.pasted.borrow().is_empty());
+        assert!(rig.terminal.keys.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_paste_that_fails_says_why() {
+        let mut rig = rig(two_rows());
+        rig.clipboard.borrow_mut().refuse_next = true;
+        assert_eq!(
+            rig.press(Some(TerminalAction::Paste), &typed("v", CMD)),
+            Err(TerminalKeyFailed::Clipboard(Unreachable))
+        );
+        rig.clipboard.borrow_mut().holds = Some("much".to_owned());
+        rig.terminal.full = true;
+        assert_eq!(
+            rig.press(Some(TerminalAction::Paste), &typed("v", CMD)),
+            Err(TerminalKeyFailed::PasteTooLong)
+        );
+    }
+
+    #[test]
+    fn nothing_is_pasted_in_copy_mode() {
+        let mut rig = rig(two_rows());
+        rig.clipboard.borrow_mut().holds = Some("ls".to_owned());
+        rig.enter();
+        let pressed = rig.press(Some(TerminalAction::Paste), &typed("v", CMD));
+        assert_eq!(pressed, Ok(Pressed::CopyMode));
+        assert!(rig.terminal.pasted.borrow().is_empty());
     }
 
     #[test]
@@ -349,7 +425,10 @@ mod tests {
         rig.type_keys("ve");
         rig.clipboard.borrow_mut().refuse_next = true;
         let y = typed("y", Modifiers::default());
-        assert_eq!(rig.press(None, &y), Err(Unreachable));
+        assert_eq!(
+            rig.press(None, &y),
+            Err(TerminalKeyFailed::Clipboard(Unreachable))
+        );
         assert_eq!(rig.cursor(), cursor_at(1, 2));
         rig.type_keys("y");
         assert_eq!(rig.copied(), vec!["az".to_owned()]);

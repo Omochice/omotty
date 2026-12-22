@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::app::dashboard::{Dashboard, Row};
 use crate::app::page_control::PageControl;
-use crate::app::terminal_control::{Pressed, TerminalControl};
+use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::bindings::Bindings;
 use crate::domain::key_input::reaches_program;
@@ -36,8 +36,19 @@ pub enum KeyFailed<TE, PE, CE> {
     Terminal(TE),
     /// A page could not be opened.
     Page(PE),
-    /// The selection could not be put on the clipboard.
+    /// The clipboard could not be used.
     Clipboard(CE),
+    /// The text on the clipboard is more than a terminal takes in one paste.
+    PasteTooLong,
+}
+
+impl<TE, PE, CE> From<TerminalKeyFailed<CE>> for KeyFailed<TE, PE, CE> {
+    fn from(failed: TerminalKeyFailed<CE>) -> Self {
+        match failed {
+            TerminalKeyFailed::Clipboard(err) => Self::Clipboard(err),
+            TerminalKeyFailed::PasteTooLong => Self::PasteTooLong,
+        }
+    }
 }
 
 /// What a key press handed to the strip comes to.
@@ -155,7 +166,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives `stroke` unless copy mode claims it, a page unless its keys claim it.
     ///
     /// # Errors
-    /// Fails when the press asks for a column that cannot be opened, leaving the strip as it was, or copies a selection the clipboard refuses, leaving copy mode on.
+    /// Fails when the press asks for a column that cannot be opened, leaving the strip as it was, or for a copy or paste the clipboard or the terminal refuses.
     pub fn key(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> KeyResult<T, P, C> {
         let flow = self.press(chord, stroke);
         self.dismiss_overlays_off_focus();
@@ -338,14 +349,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let picked = match self.workspace.strip_mut().focused_mut() {
             Some(Pane::Terminal { view, control, .. }) => {
                 let action = chord.and_then(|chord| self.terminal_keys.action(chord));
-                let pressed = control
-                    .key(view.as_mut(), action, stroke, &mut self.clipboard)
-                    .map_err(KeyFailed::Clipboard)?;
+                let pressed = control.key(view.as_mut(), action, stroke, &mut self.clipboard)?;
                 typed_into = match pressed {
                     // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.
                     Pressed::Terminal => view.session().filter(|_| reaches_program(&stroke.input)),
-                    // Starting copy mode writes nothing into the PTY, yet setting out to read the terminal says as much as typing into it.
-                    Pressed::EnteredCopyMode => view.session(),
+                    // Starting copy mode gives the program nothing, yet setting out to read the terminal says as much as typing into it.
+                    Pressed::EnteredCopyMode | Pressed::Pasted => view.session(),
                     Pressed::CopyMode => None,
                 };
                 None
@@ -479,6 +488,7 @@ mod tests {
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
     use crate::port::pages::{ClickablesRequest, Scroll};
+    use crate::port::terminals::PasteTooLong;
 
     /// What the fake terminals were asked to do, shared with the test that drives the app.
     #[derive(Default)]
@@ -488,6 +498,7 @@ mod tests {
         sessions: Vec<Rc<Cell<Option<u128>>>>,
         destroyed: Vec<Option<u128>>,
         keys: Vec<KeyInput>,
+        pasted: Vec<String>,
         refuse_next_open: bool,
         /// What every terminal has on screen when its snapshot is taken.
         screen: ScreenText,
@@ -505,6 +516,11 @@ mod tests {
 
         fn key(&self, stroke: &KeyStroke) {
             self.log.borrow_mut().keys.push(stroke.input.clone());
+        }
+
+        fn paste(&self, text: String) -> Result<(), PasteTooLong> {
+            self.log.borrow_mut().pasted.push(text);
+            Ok(())
         }
 
         fn snapshot(&mut self) -> ScreenText {
@@ -1293,6 +1309,26 @@ mod tests {
         report_status(&mut app, &log, "done");
         enter_copy_mode(&mut app, &log);
         assert_eq!(shown_state(&mut app), None);
+    }
+
+    #[test]
+    fn cmd_v_pastes_into_the_focused_terminal_and_counts_as_having_read_it() {
+        let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
+        report_status(&mut app, &log, "done");
+        clipboard.borrow_mut().holds = Some("text".to_owned());
+        press(&mut app, CMD, "v");
+        assert_eq!(log.borrow().pasted, vec!["text".to_owned()]);
+        assert_eq!(shown_state(&mut app), None);
+    }
+
+    #[test]
+    fn cmd_v_off_a_terminal_leaves_the_clipboard_alone() {
+        let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
+        clipboard.borrow_mut().refuse_next = true;
+        focus_dashboard(&mut app);
+        press(&mut app, CMD, "v");
+        assert!(log.borrow().pasted.is_empty());
+        assert!(clipboard.borrow().refuse_next);
     }
 
     #[test]
