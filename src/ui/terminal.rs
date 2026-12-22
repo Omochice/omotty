@@ -6,6 +6,7 @@ use egui::{
     Color32, ColorImage, Mesh, Rect, Rgba, Shape, TextureHandle, TextureOptions, pos2, vec2,
 };
 use felis_client_core::{ImageDraw, ImageLayout, ImageShadow, ShadowScreen};
+use felis_grid::ScreenBuffer;
 use felis_render_core::display_list::{AtlasKind, RowPaint};
 use felis_render_core::glyphs::{
     AtlasView as _, GLYPH_ATLAS_SIDE, GlyphIndex, GridWalker, ShapeFrame, color_atlas_side,
@@ -200,6 +201,17 @@ impl TerminalPane {
     }
 }
 
+/// How a screen is shown, apart from what its cells hold.
+#[derive(Debug, Clone, Copy)]
+struct View {
+    /// How many rows lie under the screen.
+    below: u32,
+    /// How many rows there are, those of the screen included.
+    total: u32,
+    reverse_video: bool,
+    cursor_visible: bool,
+}
+
 impl Picture {
     /// Builds the picture from the screen in `shadow` and the images `images` locks, uploading the glyphs it needs.
     // The images are locked only once the glyphs are done rather than handed over locked, as the session writes arriving image data under that lock and would wait out the shaping and the uploads.
@@ -209,9 +221,32 @@ impl Picture {
         images: impl FnOnce() -> MutexGuard<'a, ImageShadow>,
         cursor_visible: bool,
     ) {
+        let view = View {
+            below: shadow.viewport(),
+            total: shadow.viewport_max(),
+            reverse_video: shadow.reverse_video(),
+            cursor_visible,
+        };
+        self.build_cells(shadow.screen(), view);
+        let metrics = self.index.cell_metrics();
+        let images = images();
+        images.layout_into(
+            &mut self.image_layout,
+            shadow.screen(),
+            (metrics.width as f32, metrics.height as f32),
+            shadow.viewport(),
+        );
+        shadow.clear_damage();
+        drop(shadow);
+        self.image_textures
+            .sync(&images, self.image_layout.live_images());
+    }
+
+    /// Builds the cells of the picture from `screen`, uploading the glyphs it needs.
+    fn build_cells(&mut self, screen: &ScreenBuffer, view: View) {
         self.walker.walk(
             &mut self.index,
-            shadow.screen(),
+            screen,
             &mut self.shaper,
             &[],
             &mut self.shape_frame,
@@ -220,7 +255,7 @@ impl Picture {
         if self.index.atlas_was_reset() {
             self.walker.walk(
                 &mut self.index,
-                shadow.screen(),
+                screen,
                 &mut self.shaper,
                 &[],
                 &mut self.shape_frame,
@@ -261,28 +296,16 @@ impl Picture {
         }
         self.paint.clear();
         CellPainter::new(
-            shadow.screen(),
+            screen,
             self.index.cell_metrics(),
             &self.theme,
             &self.index,
             &self.shape_frame,
         )
-        .with_cursor_visible(cursor_visible)
-        .with_viewport(shadow.viewport(), shadow.viewport_max())
-        .with_reverse_video(shadow.reverse_video())
+        .with_cursor_visible(view.cursor_visible)
+        .with_viewport(view.below, view.total)
+        .with_reverse_video(view.reverse_video)
         .extend_screen(&mut self.paint);
-        let metrics = self.index.cell_metrics();
-        let images = images();
-        images.layout_into(
-            &mut self.image_layout,
-            shadow.screen(),
-            (metrics.width as f32, metrics.height as f32),
-            shadow.viewport(),
-        );
-        shadow.clear_damage();
-        drop(shadow);
-        self.image_textures
-            .sync(&images, self.image_layout.live_images());
     }
 
     /// Paints the picture last built into `rect`, given in points.

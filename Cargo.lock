@@ -4648,6 +4648,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "felis-client-core",
+ "felis-grid",
  "felis-protocol",
  "felis-render-core",
  "felis-shaping",
