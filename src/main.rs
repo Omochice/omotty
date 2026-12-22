@@ -129,11 +129,8 @@ impl App {
         let settings_file::Loaded {
             settings,
             window: window_settings,
-            problems,
+            mut problems,
         } = settings_file::load();
-        for problem in &problems {
-            eprintln!("omotty: {problem}");
-        }
         let look = look::Look::load(window_settings);
         let settings = Settings {
             font_size: look.font_size().unwrap_or(settings.font_size),
@@ -169,11 +166,15 @@ impl App {
             max_texture_side: gpu.max_texture_side(),
             look,
         };
-        let parked = spawner.daemon.parked_sessions();
+        // A daemon that cannot be listed costs only the old sessions, so the app still starts with a new terminal.
+        let parked = spawner.daemon.parked_sessions().unwrap_or_else(|err| {
+            problems.push(format!("the old sessions could not be listed: {err:#}"));
+            Vec::new()
+        });
         let sink = Arc::clone(&self.events);
         // Pages without a directory still work, so its absence is no reason to refuse to start.
         let page_directory = page_directory::prepare()
-            .inspect_err(|err| eprintln!("omotty: pages will forget their logins: {err:#}"))
+            .inspect_err(|err| problems.push(format!("pages will forget their logins: {err:#}")))
             .ok();
         let mut browser = Browser::new(
             self.events.clone(),
@@ -181,6 +182,10 @@ impl App {
             page_directory,
         );
         browser.set_viewport(window.inner_size(), window.scale_factor());
+        // Written before anything that can keep the window, and so the notice over it, from opening.
+        for problem in &problems {
+            eprintln!("omotty: {problem}");
+        }
         let mut app = StripApp::start(
             spawner,
             browser,
@@ -203,7 +208,11 @@ impl App {
         // The window is of use without it, so its absence is no reason to refuse to start.
         let socket = self
             .listen()
-            .inspect_err(|err| eprintln!("omotty: programs cannot open columns: {err:#}"))
+            .inspect_err(|err| {
+                let problem = format!("programs cannot open columns: {err:#}");
+                eprintln!("omotty: {problem}");
+                app.notice_mut().tell(&problem, Instant::now());
+            })
             .ok();
         window.request_redraw();
         Ok(Running {
