@@ -26,15 +26,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     ///
     /// Scrolling it says as much of the user having looked at it as typing into it.
     pub fn wheel_on_terminal(&mut self, pane: PaneId, wheel: Wheel) -> bool {
-        let Some((view, control)) = self.terminal_mut(pane) else {
-            return false;
-        };
-        let wheeled = control.wheel(view, wheel);
-        let session = view.session().filter(|_| wheeled);
-        if let Some(session) = session {
-            self.see(session);
-        }
-        wheeled
+        self.look_at(pane, |view, control| control.wheel(view, wheel))
     }
 
     /// Whether the presses and moves of the pointer over the terminal named `pane` are for its program.
@@ -61,6 +53,23 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         if let (MouseAction::Press(_), Some(session)) = (action, session) {
             self.see(session);
         }
+    }
+
+    /// Has `act` act on the terminal named `pane`, and notes that the user has looked at it when `act` says that it did anything, which is handed on.
+    fn look_at(
+        &mut self,
+        pane: PaneId,
+        act: impl FnOnce(&mut T::Terminal, &mut TerminalControl) -> bool,
+    ) -> bool {
+        let Some((view, control)) = self.terminal_mut(pane) else {
+            return false;
+        };
+        let acted = act(view, control);
+        let session = view.session().filter(|_| acted);
+        if let Some(session) = session {
+            self.see(session);
+        }
+        acted
     }
 
     fn terminal_mut(&mut self, pane: PaneId) -> Option<(&mut T::Terminal, &mut TerminalControl)> {

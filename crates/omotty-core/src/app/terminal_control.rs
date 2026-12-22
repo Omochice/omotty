@@ -117,16 +117,15 @@ impl TerminalControl {
     ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
         Ok(match action {
             Some(TerminalAction::CopyMode) => {
-                self.reading = Some(Reading::CopyMode(Copying::over(terminal.snapshot())));
-                terminal.read_history();
+                self.start_copy_mode(terminal);
                 Pressed::EnteredCopyMode
             }
             Some(TerminalAction::Search) => {
-                let mut copying = Copying::over(terminal.snapshot());
-                // What is looked for from the end of the text can only be above.
-                copying.ask(Direction::Up);
-                self.reading = Some(Reading::CopyMode(copying));
-                terminal.read_history();
+                self.start_copy_mode(terminal);
+                if let Some(copying) = self.copying_mut() {
+                    // What is looked for from the end of the text can only be above.
+                    copying.ask(Direction::Up);
+                }
                 Pressed::EnteredCopyMode
             }
             Some(TerminalAction::Links) => {
@@ -168,6 +167,11 @@ impl TerminalControl {
                 Pressed::Terminal
             }
         })
+    }
+
+    fn start_copy_mode(&mut self, terminal: &mut impl Terminal) {
+        self.reading = Some(Reading::CopyMode(Copying::over(terminal.snapshot())));
+        terminal.read_history();
     }
 
     /// Copy mode while it is on, for the text typed to look for in it.
