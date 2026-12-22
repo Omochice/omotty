@@ -14,10 +14,10 @@ use felis_render_core::glyphs::{
 use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
-use omotty_core::domain::copy_mode::{CopyMode, RowSpan};
+use omotty_core::domain::copy_mode::CopyMode;
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
-use omotty_core::domain::screen_text::ScreenText;
+use omotty_core::domain::screen_text::{RowSpan, ScreenText};
 use omotty_core::domain::scroll::{PromptJump, Scroll};
 use omotty_core::port::terminals::{History, PasteTooLong, Start, Terminal, Terminals};
 use omotty_felis::daemon::Daemon;

@@ -9,6 +9,17 @@ pub struct Position {
     pub col: usize,
 }
 
+/// Columns `first` to `last` of one row, both included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowSpan {
+    /// The row, from the top of the screen.
+    pub row: usize,
+    /// The leftmost column.
+    pub first: usize,
+    /// The rightmost column.
+    pub last: usize,
+}
+
 /// What one cell holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextCell {

@@ -169,11 +169,10 @@ mod tests {
 
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
-    use crate::domain::copy_mode::RowSpan;
     use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::{Code, KeyCode};
-    use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{at, hard, screen};
+    use crate::domain::screen_text::{RowSpan, ScreenText};
     use crate::domain::scroll::PromptJump;
     use crate::domain::strip_keys::{ALT, CMD, Modifiers};
     use crate::port::terminals::History;

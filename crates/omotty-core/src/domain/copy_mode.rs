@@ -3,7 +3,7 @@
 use std::iter::Peekable;
 use std::ops::Range;
 
-use crate::domain::screen_text::{Position, ScreenText, TextCell};
+use crate::domain::screen_text::{Position, RowSpan, ScreenText, TextCell};
 
 /// A move of the cursor, named after the Vim key that makes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,17 +39,6 @@ pub enum SelectionKind {
     Characters,
     /// Whole rows, as `V` selects.
     Rows,
-}
-
-/// Columns `first` to `last` of one row, both included.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RowSpan {
-    /// The row, from the top of the screen.
-    pub row: usize,
-    /// The leftmost column.
-    pub first: usize,
-    /// The rightmost column.
-    pub last: usize,
 }
 
 /// The cursor and the selection over a terminal's text held still, of which a screenful is shown.
