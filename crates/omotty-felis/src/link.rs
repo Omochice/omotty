@@ -6,17 +6,20 @@ use std::time::Duration;
 use anyhow::Context as _;
 use felis_client_core::local_socket::resolve_local_socket;
 use felis_client_core::{
-    AttachIntent, CarrierConnection, CarrierReader, ConnectError, Connection, ImageShadow, Offer,
-    ShadowScreen, connect_or_spawn_daemon,
+    AttachIntent, Carrier, CarrierConnection, CarrierReader, ConnectError, Connection, DialError,
+    ImageShadow, Offer, ReconnectError, Reconnector, ShadowScreen, connect_or_spawn_daemon,
 };
 use felis_protocol::MessageKind;
-use felis_protocol::messages::{GridMsg, ImageMsg, InputMsg, PushMsg, RequestedDims, SpawnArgs};
+use felis_protocol::messages::{
+    AttachFailure, GridMsg, ImageMsg, InputMsg, PushMsg, RequestedDims, SpawnArgs,
+};
 use felis_transport::{ClientDriver, Delivery, FrameReader, Incoming};
 use omotty_core::domain::parked_sessions::SESSION_TAG;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::{Lost, SessionEnd, Start};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 /// What a [`Session`] knows of its daemon session, shared between the connection task that writes it and the pane that reads it.
 #[derive(Clone)]
@@ -32,6 +35,13 @@ impl Mirror {
             screen: Arc::new(Mutex::new(ShadowScreen::new(rows, cols))),
             images: Arc::new(Mutex::new(ImageShadow::new())),
         }
+    }
+
+    /// Empties the mirror for a new connection, which sends everything again to a screen of `dims`.
+    fn clear(&self, dims: RequestedDims) {
+        let cells = |axis| u16::try_from(axis).unwrap_or(u16::MAX);
+        *self.screen() = ShadowScreen::new(cells(dims.rows), cells(dims.cols));
+        *self.images() = ImageShadow::new();
     }
 
     /// Locks the shadow screen.
@@ -51,28 +61,136 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Creates or attaches the session `start` names and keeps `mirror` up with it until it ends or is lost.
 ///
+/// A connection that breaks is made again, and only when that fails is the session lost.
+///
 /// `id` is set once the daemon has answered for the session, and what arrives on `input` is written to it.
 /// Returns nothing once nobody is left to tell.
 pub(crate) async fn run(
     mirror: Mirror,
     id: &OnceLock<u128>,
-    mut input: mpsc::UnboundedReceiver<InputMsg>,
+    input: mpsc::UnboundedReceiver<InputMsg>,
     events: &dyn EventSink,
     start: Start,
     dims: RequestedDims,
 ) -> Option<SessionEnd> {
-    let conn = match open(id, start, dims).await {
+    let mut outbox = Outbox::new(input, dims);
+    let mut conn = match open(id, start, dims).await {
         Ok(conn) => conn,
         Err(NotOpened { reason, may_go_on }) => return Some(lost(&reason, may_go_on)),
     };
-    match serve(conn, &mirror, &mut input, events).await {
-        Served::Exited => Some(SessionEnd::Exited),
-        Served::TakenAway(reason) => Some(SessionEnd::Lost(Lost {
-            reason,
-            may_go_on: true,
-        })),
-        Served::Broken(err) => Some(lost(&err, true)),
-        Served::Unwatched => None,
+    let mut quick_breaks = 0;
+    loop {
+        let served_since = Instant::now();
+        let broken = match serve(conn, &mirror, &mut outbox, events).await {
+            Served::Exited => return Some(SessionEnd::Exited),
+            Served::TakenAway(reason) => {
+                return Some(SessionEnd::Lost(Lost {
+                    reason,
+                    may_go_on: true,
+                }));
+            }
+            Served::Broken(err) => err,
+            Served::Unwatched => return None,
+        };
+        quick_breaks = if served_since.elapsed() < QUICK_BREAK {
+            quick_breaks + 1
+        } else {
+            0
+        };
+        // A daemon that answers every new connection and then breaks it, such as over a frame this build cannot read, would otherwise be dialled for ever.
+        let Some(&session) = id.get().filter(|_| quick_breaks < MAX_QUICK_BREAKS) else {
+            return Some(lost(&broken, true));
+        };
+        conn = match redial(session).await {
+            Ok(conn) => conn,
+            Err(end) => return Some(end),
+        };
+        let dims = outbox.start_over();
+        mirror.clear(dims);
+    }
+}
+
+/// A connection that broke this soon after it was made counts against making another.
+const QUICK_BREAK: Duration = Duration::from_secs(5);
+
+/// How many connections in a row may break quickly before the session counts as lost.
+const MAX_QUICK_BREAKS: u32 = 3;
+
+/// Attaches to `session` again, trying for a while as the daemon may be in the middle of replacing itself.
+async fn redial(session: u128) -> Result<CarrierConnection, SessionEnd> {
+    let socket = resolve_local_socket(None)
+        .context("resolve the daemon socket")
+        .map_err(|err| lost(&err, true))?;
+    let reconnector = Reconnector {
+        carrier: Carrier::Local(socket.into()),
+        offer: Offer::window(false),
+    };
+    match reconnector.redial(session).await {
+        Ok(landed) => Ok(landed.conn),
+        Err(ReconnectError::SessionGone(err)) if shell_exited(&err) => Err(SessionEnd::Exited),
+        Err(ReconnectError::SessionGone(err)) => Err(lost(&err.into(), false)),
+        Err(err) => Err(lost(&err.into(), true)),
+    }
+}
+
+fn shell_exited(err: &DialError) -> bool {
+    matches!(
+        err,
+        DialError::Attach {
+            source: ConnectError::AttachFailed {
+                reason: AttachFailure::SessionExited | AttachFailure::SessionEnding,
+                ..
+            },
+            ..
+        }
+    )
+}
+
+/// What the pane wants written to the daemon.
+struct Outbox {
+    input: mpsc::UnboundedReceiver<InputMsg>,
+    /// The size the pane asked for last.
+    dims: RequestedDims,
+    /// Whether the size is to be told before anything else, to a connection that has not heard of it.
+    size_untold: bool,
+}
+
+impl Outbox {
+    /// What arrives on `input`, from a pane whose session starts with `dims`.
+    fn new(input: mpsc::UnboundedReceiver<InputMsg>, dims: RequestedDims) -> Self {
+        Self {
+            input,
+            dims,
+            size_untold: false,
+        }
+    }
+
+    /// The next message to write, or `None` once the pane is gone.
+    async fn next(&mut self) -> Option<InputMsg> {
+        if std::mem::take(&mut self.size_untold) {
+            return Some(InputMsg::Resize { dims: self.dims });
+        }
+        let msg = self.input.recv().await?;
+        self.note(&msg);
+        Some(msg)
+    }
+
+    /// Gets ready for a new connection, returning the size it is to be told first.
+    ///
+    /// Whatever else was asked for while there was no connection is dropped.
+    // Dropped rather than written late, as keys pressed at a screen that did not answer would act on whatever is there by then.
+    fn start_over(&mut self) -> RequestedDims {
+        while let Ok(msg) = self.input.try_recv() {
+            self.note(&msg);
+        }
+        self.size_untold = true;
+        self.dims
+    }
+
+    fn note(&mut self, msg: &InputMsg) {
+        if let InputMsg::Resize { dims } = msg {
+            self.dims = *dims;
+        }
     }
 }
 
@@ -156,11 +274,11 @@ enum Served {
     Unwatched,
 }
 
-/// Mirrors what arrives over `conn` and writes what is asked for on `input`, until either ends.
+/// Mirrors what arrives over `conn` and writes what `outbox` asks for, until either ends.
 async fn serve(
     conn: CarrierConnection,
     mirror: &Mirror,
-    input: &mut mpsc::UnboundedReceiver<InputMsg>,
+    outbox: &mut Outbox,
     events: &dyn EventSink,
 ) -> Served {
     let Connection {
@@ -170,7 +288,7 @@ async fn serve(
         ..
     } = conn;
     let write = async {
-        while let Some(msg) = input.recv().await {
+        while let Some(msg) = outbox.next().await {
             if let Err(err) = writer.send(&msg).await {
                 // The daemon says that the shell exited before it closes the connection, so the reader is given time to come across that.
                 tokio::time::sleep(LAST_WORDS).await;
@@ -232,4 +350,50 @@ async fn mirror_frames(
         }
     }
     anyhow::bail!("the daemon closed the connection")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dims(rows: u32, cols: u32) -> RequestedDims {
+        RequestedDims {
+            rows,
+            cols,
+            pixel_w: 0,
+            pixel_h: 0,
+        }
+    }
+
+    fn typed(byte: u8) -> InputMsg {
+        InputMsg::KeyBytes(vec![byte])
+    }
+
+    #[tokio::test]
+    async fn what_the_pane_asks_for_goes_out_in_order_without_the_size_it_started_with() {
+        let (pane, input) = mpsc::unbounded_channel();
+        let mut outbox = Outbox::new(input, dims(24, 80));
+        pane.send(typed(b'a')).unwrap();
+        pane.send(typed(b'b')).unwrap();
+        drop(pane);
+        assert_eq!(outbox.next().await, Some(typed(b'a')));
+        assert_eq!(outbox.next().await, Some(typed(b'b')));
+        assert_eq!(outbox.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_new_connection_hears_the_latest_size_and_nothing_typed_without_one() {
+        let (pane, input) = mpsc::unbounded_channel();
+        let mut outbox = Outbox::new(input, dims(24, 80));
+        pane.send(typed(b'a')).unwrap();
+        pane.send(InputMsg::Resize { dims: dims(30, 90) }).unwrap();
+        pane.send(typed(b'b')).unwrap();
+        assert_eq!(outbox.start_over(), dims(30, 90));
+        pane.send(typed(b'c')).unwrap();
+        assert_eq!(
+            outbox.next().await,
+            Some(InputMsg::Resize { dims: dims(30, 90) })
+        );
+        assert_eq!(outbox.next().await, Some(typed(b'c')));
+    }
 }
