@@ -61,7 +61,7 @@ pub fn copy_command(bound: &Bindings<CopyCommand>, input: &KeyInput) -> Option<C
         // Not in the table, so that no choice of keys can leave the user without a way out.
         Key::Escape => return Some(CopyCommand::Leave),
         Key::Character(text) => text.as_str(),
-        _ => return None,
+        key => key.name()?,
     };
     let modifiers = Modifiers {
         shift: false,
@@ -109,6 +109,25 @@ mod tests {
         assert_eq!(
             copy_command(&bound, &typed("d", CONTROL)),
             Some(CopyCommand::Go(Motion::HalfScreenDown))
+        );
+    }
+
+    #[test]
+    fn a_key_that_types_no_text_is_looked_up_by_its_name() {
+        let down = CopyCommand::Go(Motion::Down);
+        let arrow = Chord {
+            modifiers: Modifiers::default(),
+            key: "down",
+        };
+        let input = KeyInput {
+            key: Key::ArrowDown,
+            text: None,
+            modifiers: Modifiers::default(),
+        };
+        assert_eq!(copy_command(&copy_bindings(), &input), None);
+        assert_eq!(
+            copy_command(&Bindings::new(&[(arrow, down)]), &input),
+            Some(down)
         );
     }
 

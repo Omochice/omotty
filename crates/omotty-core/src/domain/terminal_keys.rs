@@ -32,10 +32,10 @@ pub fn terminal_bindings() -> Bindings<TerminalAction> {
         bound(ALT, "u", TerminalAction::Scroll(Scroll::HalfPageUp)),
         bound(ALT, "d", TerminalAction::Scroll(Scroll::HalfPageDown)),
         // Shifted, because the program in the terminal has the paging keys to itself.
-        bound(SHIFT, "pageup", TerminalAction::Scroll(Scroll::HalfPageUp)),
+        bound(SHIFT, "page_up", TerminalAction::Scroll(Scroll::HalfPageUp)),
         bound(
             SHIFT,
-            "pagedown",
+            "page_down",
             TerminalAction::Scroll(Scroll::HalfPageDown),
         ),
         bound(CMD, "home", TerminalAction::Scroll(Scroll::Top)),
@@ -103,7 +103,7 @@ mod tests {
     fn the_paging_keys_alone_are_left_to_the_program() {
         let chord = Chord {
             modifiers: Modifiers::default(),
-            key: "pageup",
+            key: "page_up",
         };
         assert_eq!(terminal_bindings().action(chord), None);
     }

@@ -22,7 +22,7 @@ pub struct Modifiers {
 pub struct Chord<'a> {
     /// The modifier keys held down.
     pub modifiers: Modifiers,
-    /// The key's name with modifiers left out, such as `"h"` for Alt-Shift-H.
+    /// The text the key types with modifiers left out, such as `"h"` for Alt-Shift-H, or its [`crate::domain::key_input::Key::name`].
     pub key: &'a str,
 }
 
