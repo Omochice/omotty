@@ -11,7 +11,8 @@ use winit::event::{MouseButton, MouseScrollDelta};
 use crate::system_clipboard::SystemClipboard;
 use crate::ui::dashboard;
 use crate::ui::notice;
-use crate::ui::page::{PageViews, PromptAction};
+use crate::ui::page::PageViews;
+use crate::ui::prompt::PromptAction;
 use crate::ui::terminal::TerminalSpawner;
 
 /// The app of one window with the adapters the binary runs it on.
