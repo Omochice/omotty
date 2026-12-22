@@ -2,7 +2,7 @@
 
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 use omotty_core::app::copying::Copying;
-use omotty_core::app::pointer::{Area, OnPage, Pointer};
+use omotty_core::app::pointer::{Area, OnPage, Pointer, Shows};
 use omotty_core::app::strip_app::{Pane, StripApp};
 use omotty_core::domain::geometry::{self, Point};
 use omotty_core::domain::pointer::PointerButton;
@@ -85,8 +85,10 @@ impl StripView {
             };
             painter.rect_stroke(outer, 0.0, Stroke::new(BORDER, color), StrokeKind::Inside);
             let inner = outer.shrink(BORDER);
-            match pane {
-                Pane::Terminal { view, control, .. } => {
+            let shows = match pane {
+                Pane::Terminal {
+                    id, view, control, ..
+                } => {
                     // Left rather than kept over the old picture, as the programs are told the new size at once and the cells copy mode points at are no longer where it drew them.
                     if view.fit(inner, pixels_per_point) {
                         control.leave();
@@ -118,6 +120,7 @@ impl StripView {
                         );
                         prompt_action = shown.inner.or(prompt_action);
                     }
+                    Shows::Terminal { pane: *id }
                 }
                 Pane::Page {
                     id,
@@ -129,17 +132,24 @@ impl StripView {
                         self.pages
                             .paint(*id, view, control, &painter, inner, pixels_per_point);
                     prompt_action = painted.action.or(prompt_action);
-                    areas.push(Area::Page {
-                        pane: *id,
-                        page: core_rect(painted.page_px),
-                        prompt: painted.prompt_px.map(core_rect),
-                    });
                     if let Some(asked_by) = asked_by {
                         notice::paint(asked_by, &painter, inner);
                     }
+                    Shows::Page {
+                        pane: *id,
+                        page: core_rect(painted.page_px),
+                        prompt: painted.prompt_px.map(core_rect),
+                    }
                 }
-                Pane::Dashboard => dashboard::paint(state, &painter, inner, self.opacity),
-            }
+                Pane::Dashboard => {
+                    dashboard::paint(state, &painter, inner, self.opacity);
+                    Shows::Dashboard
+                }
+            };
+            areas.push(Area {
+                column: core_rect(outer * pixels_per_point),
+                shows,
+            });
         }
         if !searching {
             self.search.hide();
@@ -184,10 +194,10 @@ impl StripView {
         tell(app, self.pointer.moved(at), |page, at| page.mouse_move(at));
     }
 
-    /// A press on a page also focuses its column, as there is no other way to reach a page with the pointer.
+    /// A press also focuses the column it is on.
     ///
     /// A release goes to the page its press went to, wherever the pointer is, and to no page when its press reached none.
-    /// Buttons other than the left, right and middle ones reach no page.
+    /// Buttons other than the left, right and middle ones do nothing.
     pub fn mouse_button(&mut self, app: &mut WindowApp, pressed: bool, button: MouseButton) {
         let (button, of_page) = match button {
             MouseButton::Left => (PointerButton::Left, Button::Left),

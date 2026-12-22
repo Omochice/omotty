@@ -8,9 +8,25 @@ use crate::port::clipboard::Clipboard;
 use crate::port::pages::Pages;
 use crate::port::terminals::Terminals;
 
-/// Where the last paint put what one column shows, in device pixels of the window.
+/// Where the last paint put one column, in device pixels of the window.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Area {
+pub struct Area {
+    /// The whole column.
+    pub column: Rect,
+    /// What the column shows.
+    pub shows: Shows,
+}
+
+/// What one column shows, and where, in device pixels of the window.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shows {
+    /// A terminal.
+    Terminal {
+        /// Names the column.
+        pane: PaneId,
+    },
+    /// The dashboard.
+    Dashboard,
     /// A page.
     Page {
         /// Names the column.
@@ -68,16 +84,27 @@ impl Pointer {
         self.target()
     }
 
-    /// Presses `button`, which focuses the page under the pointer.
+    /// Presses `button`, which focuses the column under the pointer and which a page there hears of.
+    ///
+    /// While another button is held, the press goes where the press of that one went.
     pub fn press<T: Terminals, P: Pages, C: Clipboard>(
         &mut self,
         app: &mut StripApp<T, P, C>,
         button: PointerButton,
     ) -> Option<OnPage> {
-        let on_page = self.target()?;
-        self.held.press(button, on_page.pane);
-        app.focus_pane(on_page.pane);
-        Some(on_page)
+        let on_page = self.target();
+        if let Some(OnPage { pane, .. }) = on_page {
+            self.held.press(button, pane);
+            app.focus_pane(pane);
+        } else if self.held.first().is_none()
+            && let Some(area) = self.area()
+        {
+            match area.shows {
+                Shows::Terminal { pane } | Shows::Page { pane, .. } => app.focus_pane(pane),
+                Shows::Dashboard => app.focus_dashboard(),
+            }
+        }
+        on_page
     }
 
     /// Lets go of `button`, which the page its press went to hears of wherever the pointer is, and no page when its press reached none.
@@ -99,26 +126,31 @@ impl Pointer {
         }
     }
 
+    /// The column under the pointer.
+    fn area(&self) -> Option<&Area> {
+        self.areas.iter().find(|area| area.column.contains(self.at))
+    }
+
     /// The page under the pointer.
     fn under(&self) -> Option<OnPage> {
-        self.areas.iter().find_map(|area| {
-            let &Area::Page { pane, page, prompt } = area;
-            let on_prompt = prompt.is_some_and(|prompt| prompt.contains(self.at));
-            (page.contains(self.at) && !on_prompt).then(|| OnPage {
-                pane,
-                at: relative_to(page, self.at),
-            })
+        let Shows::Page { pane, page, prompt } = self.area()?.shows else {
+            return None;
+        };
+        let on_prompt = prompt.is_some_and(|prompt| prompt.contains(self.at));
+        (page.contains(self.at) && !on_prompt).then(|| OnPage {
+            pane,
+            at: relative_to(page, self.at),
         })
     }
 
     /// The point of the page in `pane` nearest to the pointer, or nothing while the page is out of view.
     fn nearest(&self, pane: PaneId) -> Option<OnPage> {
-        self.areas.iter().find_map(|area| {
-            let &Area::Page { pane: id, page, .. } = area;
-            (id == pane).then(|| OnPage {
+        self.areas.iter().find_map(|area| match area.shows {
+            Shows::Page { pane: id, page, .. } if id == pane => Some(OnPage {
                 pane,
                 at: nearest_on_page(page, self.at),
-            })
+            }),
+            _ => None,
         })
     }
 }
@@ -144,8 +176,143 @@ fn nearest_on_page(page: Rect, at: Point) -> Point {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::*;
+    use crate::app::fake_clipboard::FakeClipboard;
+    use crate::app::fake_default_browser::FakeDefaultBrowser;
+    use crate::app::fake_notifier::FakeNotifier;
+    use crate::app::fake_page::{FakePages, PageLog};
+    use crate::app::fake_terminals::{FakeTerminals, TerminalLog};
     use crate::domain::pane_id::PaneIds;
+    use crate::domain::settings::Settings;
+    use crate::domain::working_dir::Locality;
+    use crate::port::desktop::Desktop;
+    use crate::port::pages::Url;
+    use PointerButton::{Left, Right};
+
+    /// A strip of the dashboard, two terminals and a page, each 100 pixels wide and right of the one before, with the pointer over it.
+    struct Rig {
+        app: StripApp<FakeTerminals, FakePages, FakeClipboard>,
+        pointer: Pointer,
+        terminals: [PaneId; 2],
+        page: PaneId,
+    }
+
+    const DASHBOARD: f64 = 50.0;
+    const FIRST: f64 = 150.0;
+    const SECOND: f64 = 250.0;
+    const PAGE: f64 = 350.0;
+
+    fn rig() -> Rig {
+        let log = Rc::new(RefCell::new(TerminalLog::default()));
+        let pages = Rc::new(RefCell::new(PageLog::default()));
+        let mut app = StripApp::start(
+            FakeTerminals(Rc::clone(&log)),
+            FakePages(Rc::clone(&pages)),
+            FakeClipboard(Rc::default()),
+            Desktop {
+                browser: Box::new(FakeDefaultBrowser::default()),
+                notifier: Box::new(FakeNotifier::default()),
+            },
+            Settings::default(),
+            Locality {
+                home: None,
+                host: "box".to_owned(),
+            },
+            &[1, 2],
+        )
+        .unwrap_or_else(|_| panic!("the fake opens every terminal"));
+        let home = Url::parse("https://example.test/").unwrap();
+        app.open_page(home).unwrap();
+        let terminals = [log.borrow().opened[0], log.borrow().opened[1]];
+        let page = pages.borrow().opened[0].0;
+        let mut rig = Rig {
+            app,
+            pointer: Pointer::default(),
+            terminals,
+            page,
+        };
+        rig.paint();
+        rig
+    }
+
+    impl Rig {
+        fn paint(&mut self) {
+            let column = |index: u8| rect(100.0 * f64::from(index), 0.0, 100.0, 100.0);
+            let [first, second] = self.terminals;
+            let shown = [
+                Shows::Dashboard,
+                Shows::Terminal { pane: first },
+                Shows::Terminal { pane: second },
+                Shows::Page {
+                    pane: self.page,
+                    page: rect(302.0, 2.0, 96.0, 96.0),
+                    prompt: None,
+                },
+            ];
+            let areas = (0..).zip(shown).map(|(index, shows)| Area {
+                column: column(index),
+                shows,
+            });
+            self.pointer.painted(areas.collect());
+        }
+
+        fn press_at(&mut self, x: f64, y: f64, button: PointerButton) -> Option<OnPage> {
+            self.pointer.moved(point(x, y));
+            self.pointer.press(&mut self.app, button)
+        }
+
+        fn focused(&self) -> usize {
+            self.app.strip().focused_index()
+        }
+    }
+
+    #[test]
+    fn a_press_focuses_the_column_it_is_on() {
+        for (x, index) in [(DASHBOARD, 0), (FIRST, 1), (SECOND, 2), (PAGE, 3)] {
+            for button in [Left, Right] {
+                let mut rig = rig();
+                rig.press_at(FIRST, 50.0, Left);
+                rig.press_at(x, 50.0, button);
+                assert_eq!(rig.focused(), index, "{x} {button:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_beside_the_columns_leaves_the_focus() {
+        let mut rig = rig();
+        rig.press_at(FIRST, 50.0, Left);
+        rig.press_at(FIRST, 150.0, Left);
+        assert_eq!(rig.focused(), 1);
+    }
+
+    #[test]
+    fn a_press_on_the_frame_of_a_page_focuses_it_without_the_page_hearing_of_it() {
+        let mut rig = rig();
+        rig.press_at(FIRST, 50.0, Left);
+        assert_eq!(rig.press_at(301.0, 50.0, Left), None);
+        assert_eq!(rig.focused(), 3);
+        assert_eq!(rig.pointer.release(Left), None);
+    }
+
+    #[test]
+    fn a_page_keeps_the_pointer_and_the_other_buttons_until_the_button_is_let_go() {
+        let mut rig = rig();
+        rig.press_at(PAGE, 50.0, Left);
+        let on_edge = Some(OnPage {
+            pane: rig.page,
+            at: point(0.0, 48.0),
+        });
+        assert_eq!(rig.pointer.moved(point(FIRST, 50.0)), on_edge);
+        assert_eq!(rig.pointer.press(&mut rig.app, Right), on_edge);
+        assert_eq!(rig.focused(), 3);
+        assert_eq!(rig.pointer.release(Left), on_edge);
+        assert_eq!(rig.pointer.release(Right), on_edge);
+        assert_eq!(rig.pointer.moved(point(FIRST, 50.0)), None);
+    }
 
     fn point(x: f64, y: f64) -> Point {
         Point { x, y }
@@ -164,10 +331,13 @@ mod tests {
     fn over_page(prompt: Option<Rect>) -> (Pointer, PaneId) {
         let pane = PaneIds::default().allocate();
         let mut pointer = Pointer::default();
-        pointer.painted(vec![Area::Page {
-            pane,
-            page: rect(100.0, 0.0, 400.0, 400.0),
-            prompt,
+        pointer.painted(vec![Area {
+            column: rect(98.0, 0.0, 404.0, 400.0),
+            shows: Shows::Page {
+                pane,
+                page: rect(100.0, 0.0, 400.0, 400.0),
+                prompt,
+            },
         }]);
         (pointer, pane)
     }

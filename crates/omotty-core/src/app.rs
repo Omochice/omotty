@@ -13,6 +13,8 @@ mod fake_default_browser;
 mod fake_notifier;
 #[cfg(test)]
 mod fake_page;
+#[cfg(test)]
+mod fake_terminals;
 pub mod link_hints;
 pub mod notice;
 pub mod page_control;

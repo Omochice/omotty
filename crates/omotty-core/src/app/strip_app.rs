@@ -1,5 +1,7 @@
 //! The strip of one window as the app runs it: key presses, daemon events, and opening and closing columns.
 
+mod pointing;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 
