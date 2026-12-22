@@ -61,7 +61,6 @@ pub struct WebPage {
     /// The texture wgpu reads the page from, and the surface generation it was made from.
     texture: Option<(u64, wgpu::Texture)>,
     size: PhysicalSize<u32>,
-    focused: bool,
 }
 
 /// What a page shares with the delegate that Servo reports to.
@@ -92,7 +91,6 @@ impl WebPage {
             context,
             texture: None,
             size,
-            focused: false,
         }
     }
 
@@ -153,11 +151,8 @@ impl WebPage {
     }
 
     /// Tells the page whether its column holds the focus, which decides whether it shows a caret and takes keys.
-    pub fn set_focused(&mut self, focused: bool) {
-        if focused != self.focused {
-            self.focused = focused;
-            self.webview.set_focused(focused);
-        }
+    pub fn set_focused(&self, focused: bool) {
+        self.webview.set_focused(focused);
     }
 
     /// Resizes the page to `size`, in device pixels; an empty side is widened to one pixel, which Servo accepts.
