@@ -11,6 +11,8 @@ const SHOWN_FOR: Duration = Duration::from_secs(8);
 #[derive(Debug, Default)]
 pub struct Notice {
     shown: Option<Shown>,
+    /// Lines from where no time is known, to be shown once it is.
+    waiting: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -23,6 +25,25 @@ impl Notice {
     /// Shows `line` from `now` on, below the lines still shown, which then stay as long as it does.
     pub fn tell(&mut self, line: &str, now: Instant) {
         self.expire(now);
+        self.show(line, now);
+    }
+
+    /// Has [`Self::keep_up`] show `line`, for telling the user of something where no time is known.
+    pub fn tell_soon(&mut self, line: String) {
+        self.waiting.push(line);
+    }
+
+    /// Shows the lines told since the last call from `now` on and takes away those whose time is up, telling whether that changed anything.
+    pub fn keep_up(&mut self, now: Instant) -> bool {
+        let expired = self.expire(now);
+        let waiting = std::mem::take(&mut self.waiting);
+        for line in &waiting {
+            self.show(line, now);
+        }
+        expired || !waiting.is_empty()
+    }
+
+    fn show(&mut self, line: &str, now: Instant) {
         let until = now + SHOWN_FOR;
         match &mut self.shown {
             Some(shown) => {
@@ -39,18 +60,14 @@ impl Notice {
         }
     }
 
-    /// Takes the lines away.
+    /// Takes the lines away, those not shown yet as well.
     pub fn clear(&mut self) {
         self.shown = None;
+        self.waiting.clear();
     }
 
-    /// Takes the lines away once their time is up by `now`, telling whether it did.
-    pub fn expire(&mut self, now: Instant) -> bool {
-        let over = self.shown.as_ref().is_some_and(|shown| shown.until <= now);
-        if over {
-            self.clear();
-        }
-        over
+    fn expire(&mut self, now: Instant) -> bool {
+        self.shown.take_if(|shown| shown.until <= now).is_some()
     }
 
     /// The lines shown, or `None` when there are none.
@@ -76,12 +93,12 @@ mod tests {
         let mut notice = Notice::default();
         notice.tell("it broke", start);
         let until = notice.until().unwrap();
-        assert!(!notice.expire(until - SECOND));
+        assert!(!notice.keep_up(until - SECOND));
         assert_eq!(notice.text(), Some("it broke"));
-        assert!(notice.expire(until));
+        assert!(notice.keep_up(until));
         assert_eq!(notice.text(), None);
         assert_eq!(notice.until(), None);
-        assert!(!notice.expire(until));
+        assert!(!notice.keep_up(until));
     }
 
     #[test]
@@ -106,10 +123,24 @@ mod tests {
     }
 
     #[test]
+    fn a_line_told_without_the_time_is_shown_from_the_next_time_on() {
+        let start = Instant::now();
+        let mut notice = Notice::default();
+        notice.tell("one", start);
+        notice.tell_soon("two".to_owned());
+        assert_eq!(notice.text(), Some("one"));
+        assert!(notice.keep_up(start + SECOND));
+        assert_eq!(notice.text(), Some("one\ntwo"));
+        assert!(!notice.keep_up(start + SECOND));
+    }
+
+    #[test]
     fn clearing_takes_every_line_away() {
         let mut notice = Notice::default();
         notice.tell("one", Instant::now());
+        notice.tell_soon("two".to_owned());
         notice.clear();
+        assert!(!notice.keep_up(Instant::now()));
         assert_eq!(notice.text(), None);
     }
 }

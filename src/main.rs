@@ -331,7 +331,7 @@ impl ApplicationHandler<UserEvent> for App {
         };
         let now = Instant::now();
         let scrolled = running.strip.tick(&mut running.app, now);
-        if running.app.notice_mut().expire(now) || scrolled {
+        if running.app.notice_mut().keep_up(now) || scrolled {
             running.window.request_redraw();
         }
         running.app.end_closed(now);
