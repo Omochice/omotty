@@ -78,6 +78,33 @@ impl<P> Workspace<P> {
         &mut self.strip
     }
 
+    /// The pane the keys go to.
+    pub fn focused(&self) -> Option<&P> {
+        self.strip.focused()
+    }
+
+    /// The pane the keys go to, for handing it one.
+    pub fn focused_mut(&mut self) -> Option<&mut P> {
+        self.strip.focused_mut()
+    }
+
+    /// Every pane but the one the keys go to.
+    pub fn unfocused_mut(&mut self) -> impl Iterator<Item = &mut P> {
+        let focused = self.strip.focused_index();
+        let columns = self.strip.items_mut().enumerate();
+        columns.filter_map(move |(index, pane)| (index != focused).then_some(pane))
+    }
+
+    /// Every pane.
+    pub fn panes(&self) -> impl Iterator<Item = &P> {
+        self.strip.items()
+    }
+
+    /// Every pane, for changing them in place.
+    pub fn panes_mut(&mut self) -> impl Iterator<Item = &mut P> {
+        self.strip.items_mut()
+    }
+
     /// Keeps `records` as everything `session` reports now, and returns the status it is shown with when that is news.
     pub fn record_status(&mut self, session: u128, records: Vec<Record>) -> Option<Summary> {
         self.statuses.entry(session).or_default().replace(records)
@@ -140,7 +167,7 @@ impl<P> Workspace<P> {
 
     /// The window title for the focused pane.
     pub fn title(&self, facts: impl Fn(&P) -> Facts) -> String {
-        let title = match self.strip.focused().map(facts) {
+        let title = match self.focused().map(facts) {
             Some(Facts::Terminal { session }) => session.and_then(|id| self.label(id)).cloned(),
             Some(Facts::Page { title }) => title,
             Some(Facts::Dashboard) | None => None,
@@ -168,7 +195,7 @@ impl<P> Workspace<P> {
     /// What closing the focused pane comes to.
     pub fn close_request(&self, facts: impl Fn(&P) -> Facts) -> CloseRequest {
         // The dashboard belongs to the workspace, so it goes only with the workspace, once it is all that is left.
-        match self.strip.focused().map(facts) {
+        match self.focused().map(facts) {
             Some(Facts::Dashboard) if self.strip.len() == 1 => CloseRequest::Quit,
             Some(Facts::Dashboard) => CloseRequest::Keep,
             _ => CloseRequest::Close,

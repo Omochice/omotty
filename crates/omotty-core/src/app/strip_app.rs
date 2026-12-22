@@ -414,7 +414,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// The focus may have moved since the press, so the release goes by where the press went rather than by where the focus is.
     pub fn key_released(&mut self, stroke: &KeyStroke) {
         // Each control is asked rather than a map from key to page kept here, so that a press is forgotten with the page that closes on it.
-        for pane in self.workspace.strip_mut().items_mut() {
+        for pane in self.workspace.panes_mut() {
             if let Pane::Page { view, control, .. } = pane {
                 control.key(
                     view.as_ref(),
@@ -441,7 +441,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Acts on the prompt open over the focused column and closes it; nothing happens when no prompt is open.
     pub fn submit_prompt(&mut self) {
-        match self.workspace.strip_mut().focused_mut() {
+        match self.workspace.focused_mut() {
             Some(Pane::Page { view, control, .. }) => control.submit(view.as_ref()),
             Some(Pane::Terminal { control, .. }) => {
                 if let Some(copying) = control.copying_mut() {
@@ -454,7 +454,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Closes the prompt open over the focused column, and whatever else is open over a page.
     pub fn dismiss_prompt(&mut self) {
-        match self.workspace.strip_mut().focused_mut() {
+        match self.workspace.focused_mut() {
             Some(Pane::Page { control, .. }) => control.dismiss(),
             Some(Pane::Terminal { control, .. }) => {
                 if let Some(copying) = control.copying_mut() {
@@ -467,7 +467,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// The text of the prompt open over the focused column, for the UI to edit in place.
     pub fn prompt_mut(&mut self) -> Option<&mut String> {
-        match self.workspace.strip_mut().focused_mut()? {
+        match self.workspace.focused_mut()? {
             Pane::Page { control, .. } => control.prompt_mut(),
             Pane::Terminal { control, .. } => {
                 let (_, text) = control.copying_mut()?.prompt_mut()?;
@@ -500,7 +500,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             AppEvent::Redraw => Flow::Continue,
             AppEvent::SessionEnded { pane, end } => self.session_ended(pane, end),
             AppEvent::HistoryRead { pane } => {
-                for item in self.workspace.strip_mut().items_mut() {
+                for item in self.workspace.panes_mut() {
                     if let Pane::Terminal {
                         id, view, control, ..
                     } = item
@@ -777,10 +777,13 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Where the user looks, as seen from the terminal showing `session`, or `None` when no column shows it.
     fn gaze(&self, session: u128) -> Option<Gaze> {
-        let index = self.index_of_session(session)?;
+        let shows = |pane: &PaneOf<T, P>| pane.session() == Some(session);
+        if !self.workspace.panes().any(shows) {
+            return None;
+        }
         Some(if !self.window_focused {
             Gaze::Away
-        } else if index == self.workspace.strip().focused_index() {
+        } else if self.workspace.focused().is_some_and(shows) {
             Gaze::Terminal
         } else {
             Gaze::Window
@@ -792,7 +795,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// A pane no longer in the strip, such as one already closed by the user, is ignored.
     fn session_ended(&mut self, pane: PaneId, end: SessionEnd) -> Flow {
         if let SessionEnd::Lost(lost) = end {
-            for item in self.workspace.strip_mut().items_mut() {
+            for item in self.workspace.panes_mut() {
                 if let Pane::Terminal { id, control, .. } = item
                     && *id == pane
                 {
@@ -873,7 +876,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let mut typed_into = None;
         let mut reopen = None;
         let mut follow = None;
-        let picked = match self.workspace.strip_mut().focused_mut() {
+        let picked = match self.workspace.focused_mut() {
             Some(Pane::Terminal {
                 view,
                 control,
@@ -1047,11 +1050,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Closes what is open over every pane but the focused one, as a prompt, hints or copy mode belong to the pane being worked on.
     fn dismiss_overlays_off_focus(&mut self) {
-        let focused = self.workspace.strip().focused_index();
-        for (index, pane) in self.workspace.strip_mut().items_mut().enumerate() {
-            if index == focused {
-                continue;
-            }
+        for pane in self.workspace.unfocused_mut() {
             match pane {
                 Pane::Page { control, .. } => control.dismiss(),
                 Pane::Terminal { control, .. } => control.leave(),
@@ -1115,7 +1114,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             return;
         }
         self.font_size = font_size;
-        for pane in self.workspace.strip_mut().items_mut() {
+        for pane in self.workspace.panes_mut() {
             if let Pane::Terminal { view, control, .. } = pane {
                 view.set_font_size(font_size);
                 // Left, as the picture copy mode points into went with the old size.
@@ -1136,7 +1135,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     fn new_shell_directory(&self) -> Option<PathBuf> {
         // Home rather than no directory, because a shell given none starts where the daemon runs, and that was seen to be `/`.
         self.workspace
-            .strip()
             .focused()
             .and_then(|pane| self.directory(pane))
             .or_else(|| self.here.home.clone())
@@ -1162,7 +1160,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let directory = directory.to_path_buf();
         let showing = |pane: &&mut PaneOf<T, P>| pane.session() == Some(session);
         if let Some(Pane::Terminal { origin, .. }) =
-            self.workspace.strip_mut().items_mut().find(showing)
+            self.workspace.panes_mut().find(showing)
             // A command runs again where it was started, wherever it went from there.
             && origin.command.is_none()
         {
@@ -1178,7 +1176,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             view,
             control,
             origin,
-        }) = self.workspace.strip_mut().focused_mut()
+        }) = self.workspace.focused_mut()
         else {
             return Ok(());
         };
