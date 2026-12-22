@@ -54,9 +54,86 @@ impl<A: Copy> Sequences<A> {
     }
 }
 
+/// The keys typed towards a sequence that is not complete yet.
+#[derive(Debug, Default)]
+pub struct Typing {
+    pending: String,
+}
+
+impl Typing {
+    /// Takes the text one key typed, such as `"g"` or `"G"`, and says what it comes to in `bound` with the keys held from before.
+    ///
+    /// The key is held as well when it begins a sequence, for the next one to go on from.
+    pub fn press<A: Copy>(&mut self, bound: &Sequences<A>, text: &str) -> Typed<A> {
+        let typed = std::mem::take(&mut self.pending) + text;
+        let outcome = bound.typed(&typed);
+        if matches!(outcome, Typed::Begun) {
+            self.pending = typed;
+        }
+        outcome
+    }
+
+    /// Forgets a half-typed sequence, as Escape does.
+    pub fn cancel(&mut self) {
+        self.pending.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Someone typing where `j`, `gg` and `gx` are bound.
+    struct Keyboard {
+        typing: Typing,
+        bound: Sequences<i32>,
+    }
+
+    impl Default for Keyboard {
+        fn default() -> Self {
+            Self {
+                typing: Typing::default(),
+                bound: Sequences::new(&[("j", 1), ("gg", 2), ("gx", 3)]),
+            }
+        }
+    }
+
+    impl Keyboard {
+        fn press(&mut self, text: &str) -> Typed<i32> {
+            self.typing.press(&self.bound, text)
+        }
+    }
+
+    #[test]
+    fn the_first_key_of_a_sequence_is_held_until_the_sequence_completes() {
+        let mut keys = Keyboard::default();
+        assert_eq!(keys.press("j"), Typed::Complete(1));
+        assert_eq!(keys.press("g"), Typed::Begun);
+        assert_eq!(keys.press("g"), Typed::Complete(2));
+    }
+
+    #[test]
+    fn sequences_that_begin_alike_are_told_apart_by_their_last_key() {
+        let mut keys = Keyboard::default();
+        assert_eq!(keys.press("g"), Typed::Begun);
+        assert_eq!(keys.press("x"), Typed::Complete(3));
+    }
+
+    #[test]
+    fn a_sequence_broken_off_starts_over() {
+        let mut keys = Keyboard::default();
+        assert_eq!(keys.press("g"), Typed::Begun);
+        assert_eq!(keys.press("z"), Typed::Unbound);
+        assert_eq!(keys.press("j"), Typed::Complete(1));
+    }
+
+    #[test]
+    fn cancelling_forgets_the_held_key() {
+        let mut keys = Keyboard::default();
+        keys.press("g");
+        keys.typing.cancel();
+        assert_eq!(keys.press("j"), Typed::Complete(1));
+    }
 
     #[test]
     fn typed_keys_complete_a_sequence_begin_one_or_lead_nowhere() {
