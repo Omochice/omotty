@@ -1,11 +1,8 @@
 //! The words a terminal calls the user with.
 
-use crate::domain::display_text::without_bidi_controls;
+use crate::domain::display_text::line;
 use crate::domain::program_status::{Kind, State, Summary};
 use crate::port::notifier::Notification;
-
-/// The most characters taken over from any one thing a program said.
-const LONGEST: usize = 200;
 
 /// Says what became of the program that reported `status` in a terminal whose shell is in `directory`.
 pub fn notification(status: &Summary, directory: Option<&str>) -> Notification {
@@ -37,17 +34,6 @@ fn what_happened(status: &Summary) -> &'static str {
         (State::Working, _) => "is working",
         (State::Idle, _) => "is idle",
     }
-}
-
-/// `text` as one line of bounded length, or `None` when nothing of it can be read.
-fn line(text: &str) -> Option<String> {
-    let visible = without_bidi_controls(text).replace(char::is_control, " ");
-    let mut chars = visible.trim().chars();
-    let mut line: String = chars.by_ref().take(LONGEST).collect();
-    if chars.next().is_some() {
-        line.push('…');
-    }
-    (!line.is_empty()).then_some(line)
 }
 
 #[cfg(test)]
@@ -115,21 +101,11 @@ mod tests {
     }
 
     #[test]
-    fn what_a_program_said_cannot_break_out_of_its_line_or_turn_it_around() {
+    fn what_a_program_said_cannot_break_out_of_its_line() {
         let status = Summary {
-            msg: Some("a\n\u{1b}\u{202e}b".to_owned()),
+            msg: Some("a\nb".to_owned()),
             ..blocked()
         };
-        assert_eq!(notification(&status, None).body, "a  b");
-    }
-
-    #[test]
-    fn a_long_message_is_cut() {
-        let status = Summary {
-            msg: Some("あ".repeat(LONGEST + 1)),
-            ..blocked()
-        };
-        let body = notification(&status, None).body;
-        assert_eq!(body, format!("{}…", "あ".repeat(LONGEST)));
+        assert_eq!(notification(&status, None).body, "a b");
     }
 }
