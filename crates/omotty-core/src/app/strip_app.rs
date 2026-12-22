@@ -16,6 +16,7 @@ use crate::domain::strip_keys::{Chord, StripAction, strip_bindings};
 use crate::domain::terminal_keys::{TerminalAction, terminal_bindings};
 use crate::domain::working_dir::Locality;
 use crate::port::clipboard::Clipboard;
+use crate::port::default_browser::DefaultBrowser;
 use crate::port::event::AppEvent;
 use crate::port::pages::{Page, Pages, Url};
 use crate::port::terminals::{SessionEnd, Start, Terminal, Terminals};
@@ -119,6 +120,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     terminals: T,
     ids: PaneIds,
     clipboard: C,
+    browser: Box<dyn DefaultBrowser>,
     here: Locality,
     strip_keys: Bindings<StripAction>,
     terminal_keys: Bindings<TerminalAction>,
@@ -128,7 +130,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Opens a strip holding the dashboard and, right of it, a column for each of the `parked` sessions, or one new terminal when there are none.
     ///
     /// `home` is the page Alt+B opens; reported directories are shortened against `here`, whose home directory is where a new shell starts unless a terminal has focus.
-    /// What is copied out of a terminal goes on `clipboard`.
+    /// What is copied out of a terminal goes on `clipboard`, and a page the user wants outside the app is shown in `browser`.
     ///
     /// # Errors
     /// Fails when a terminal cannot be opened.
@@ -136,6 +138,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         terminals: T,
         pages: P,
         clipboard: C,
+        browser: Box<dyn DefaultBrowser>,
         home: Url,
         here: Locality,
         parked: &[u128],
@@ -148,6 +151,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             terminals,
             ids: PaneIds::default(),
             clipboard,
+            browser,
             here,
             strip_keys: strip_bindings(),
             terminal_keys: terminal_bindings(),
@@ -180,7 +184,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         // Each control is asked rather than a map from key to page kept here, so that a press is forgotten with the page that closes on it.
         for pane in self.workspace.strip_mut().items_mut() {
             if let Pane::Page { view, control, .. } = pane {
-                control.key(view.as_ref(), stroke);
+                control.key(view.as_ref(), self.browser.as_ref(), stroke);
             }
         }
     }
@@ -420,7 +424,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 None
             }
             Some(Pane::Page { view, control, .. }) => {
-                control.key(view.as_ref(), stroke);
+                control.key(view.as_ref(), self.browser.as_ref(), stroke);
                 None
             }
             Some(Pane::Dashboard) => chord.and_then(|chord| self.dashboard.key(chord)),
@@ -560,6 +564,7 @@ mod tests {
 
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
+    use crate::app::fake_default_browser::FakeDefaultBrowser;
     use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState, rect, release};
     use crate::app::page_control::Overlay;
     use crate::app::workspace::APP_TITLE;
@@ -676,6 +681,7 @@ mod tests {
             FakeTerminals(Rc::clone(&log)),
             FakePages(Rc::clone(&pages)),
             FakeClipboard(Rc::clone(&clipboard)),
+            Box::new(FakeDefaultBrowser::default()),
             home(),
             here(),
             parked,
@@ -958,6 +964,7 @@ mod tests {
             FakeTerminals(log),
             FakePages(pages),
             FakeClipboard(Rc::default()),
+            Box::new(FakeDefaultBrowser::default()),
             home(),
             here(),
             &[],
@@ -1149,6 +1156,7 @@ mod tests {
             FakeTerminals(Rc::clone(&log)),
             FakePages(pages),
             FakeClipboard(Rc::default()),
+            Box::new(FakeDefaultBrowser::default()),
             home(),
             here,
             &[],
@@ -1467,6 +1475,27 @@ mod tests {
             vec![Call::FindClickables, Call::Click(Point { x: 5.0, y: 10.0 })]
         );
         assert!(!focused_hints_open(&app));
+    }
+
+    #[test]
+    fn gx_shows_the_focused_page_in_the_default_browser() {
+        let pages = Rc::new(RefCell::new(PageLog::default()));
+        let shown = Rc::default();
+        let mut app = StripApp::start(
+            FakeTerminals(Rc::default()),
+            FakePages(Rc::clone(&pages)),
+            FakeClipboard(Rc::default()),
+            Box::new(FakeDefaultBrowser(Rc::clone(&shown))),
+            home(),
+            here(),
+            &[],
+        )
+        .unwrap_or_else(|_| panic!("the fake opens every terminal"));
+        open_page(&mut app);
+        *page_states(&pages)[0].url.borrow_mut() = Some(home());
+        press(&mut app, Modifiers::default(), "g");
+        press(&mut app, Modifiers::default(), "x");
+        assert_eq!(*shown.borrow(), vec![home()]);
     }
 
     #[test]

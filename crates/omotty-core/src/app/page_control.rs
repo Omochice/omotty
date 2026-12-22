@@ -10,6 +10,7 @@ use crate::domain::hints::{HintPicker, Pick};
 use crate::domain::key_input::Key;
 use crate::domain::key_stroke::{KeyCode, KeyStroke};
 use crate::domain::page_keys::{KeyOutcome, PageCommand, PageKeys};
+use crate::port::default_browser::DefaultBrowser;
 use crate::port::pages::{ClickablesRequest, Page};
 
 /// What a prompt over a page asks for.
@@ -59,8 +60,9 @@ pub struct PageControl {
 impl PageControl {
     /// Runs the command a key completes, or hands the key to `page` when it belongs there.
     ///
+    /// `browser` is where a command shows the page outside the app.
     /// A release reaches the page only when its press did, so that the page sees every key it saw go down go up, and no other.
-    pub fn key(&mut self, page: &impl Page, stroke: &KeyStroke) {
+    pub fn key(&mut self, page: &impl Page, browser: &dyn DefaultBrowser, stroke: &KeyStroke) {
         if !stroke.pressed {
             if self.forwarded.remove(&stroke.code) {
                 page.key(stroke);
@@ -99,7 +101,7 @@ impl PageControl {
             }
         };
         match self.keys.press(typed) {
-            KeyOutcome::Command(command) => self.run(page, command),
+            KeyOutcome::Command(command) => self.run(page, browser, command),
             KeyOutcome::Pending => {}
             KeyOutcome::Unbound => self.forward(page, stroke),
         }
@@ -165,7 +167,7 @@ impl PageControl {
         page.key(stroke);
     }
 
-    fn run(&mut self, page: &impl Page, command: PageCommand) {
+    fn run(&mut self, page: &impl Page, browser: &dyn DefaultBrowser, command: PageCommand) {
         match command {
             PageCommand::Scroll(by) => page.scroll(by),
             PageCommand::Back => page.back(),
@@ -189,6 +191,11 @@ impl PageControl {
                 self.last_request = self.last_request.next();
                 self.awaited = Some(self.last_request);
                 page.find_clickables(self.last_request);
+            }
+            PageCommand::OpenOutside => {
+                if let Some(url) = page.url() {
+                    browser.open(&url);
+                }
             }
         }
     }
@@ -218,6 +225,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::app::fake_default_browser::FakeDefaultBrowser;
     use crate::app::fake_page::{Call, FakePage, PageLog, PageState, rect, release};
     use crate::domain::geometry::Point;
     use crate::domain::key_input::KeyInput;
@@ -240,6 +248,7 @@ mod tests {
         page: FakePage,
         state: Rc<PageState>,
         log: Rc<RefCell<PageLog>>,
+        browser: FakeDefaultBrowser,
     }
 
     fn rig() -> Rig {
@@ -250,12 +259,13 @@ mod tests {
             page,
             state,
             log,
+            browser: FakeDefaultBrowser::default(),
         }
     }
 
     impl Rig {
         fn key(&mut self, stroke: &KeyStroke) {
-            self.control.key(&self.page, stroke);
+            self.control.key(&self.page, &self.browser, stroke);
         }
 
         fn type_text(&mut self, text: &str) {
@@ -344,6 +354,24 @@ mod tests {
         assert_eq!(rig.calls(), vec![]);
         rig.key(&press("g"));
         assert_eq!(rig.calls(), vec![Call::Scroll(Scroll::Top)]);
+    }
+
+    #[test]
+    fn gx_shows_the_address_in_the_default_browser_and_leaves_the_page_alone() {
+        let mut rig = rig();
+        let address = Url::parse("https://where.test/now").unwrap();
+        *rig.state.url.borrow_mut() = Some(address.clone());
+        rig.type_text("gx");
+        assert_eq!(*rig.browser.0.borrow(), vec![address]);
+        assert_eq!(rig.calls(), vec![]);
+    }
+
+    #[test]
+    fn gx_on_a_page_without_an_address_shows_nothing() {
+        let mut rig = rig();
+        rig.type_text("gx");
+        assert_eq!(*rig.browser.0.borrow(), vec![]);
+        assert_eq!(rig.calls(), vec![]);
     }
 
     #[test]

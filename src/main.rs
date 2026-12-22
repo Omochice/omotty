@@ -1,5 +1,6 @@
 //! omotty, a personal terminal that draws felis sessions in a strip of columns with egui on wgpu.
 
+mod default_browser;
 mod event_loop_sink;
 mod input;
 mod locality;
@@ -26,6 +27,7 @@ use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use winit::window::{Window, WindowAttributes, WindowId};
 
+use crate::default_browser::SystemBrowser;
 use crate::event_loop_sink::EventLoopSink;
 use crate::input::chord::chord;
 use crate::input::key_input::key_stroke;
@@ -135,6 +137,7 @@ impl App {
             spawner,
             browser,
             SystemClipboard::default(),
+            Box::new(SystemBrowser),
             default_home(),
             locality::current(),
             &parked,
