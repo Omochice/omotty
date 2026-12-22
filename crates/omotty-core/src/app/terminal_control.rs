@@ -2,7 +2,7 @@
 
 use crate::domain::copy_mode::CopyMode;
 use crate::domain::copy_mode_keys::{CopyCommand, ENTER, copy_command};
-use crate::domain::pty_keys::KeyInput;
+use crate::domain::key_stroke::KeyStroke;
 use crate::domain::strip_keys::Chord;
 use crate::port::clipboard::Clipboard;
 use crate::port::terminals::Terminal;
@@ -27,7 +27,7 @@ pub struct TerminalControl {
 impl TerminalControl {
     /// Starts copy mode on Alt+Q, runs the copy-mode command a key stands for while it is on, and hands every other key to `terminal`.
     ///
-    /// `chord` is the press read without the modifiers' effect on the key, and `input` the press as the keyboard layout produced it.
+    /// `chord` is the press read without the modifiers' effect on the key, and `stroke` the press as the keyboard layout produced it.
     /// While copy mode is on, no key reaches `terminal`.
     ///
     /// # Errors
@@ -36,7 +36,7 @@ impl TerminalControl {
         &mut self,
         terminal: &mut impl Terminal,
         chord: Option<Chord<'_>>,
-        input: &KeyInput,
+        stroke: &KeyStroke,
         clipboard: &mut C,
     ) -> Result<Pressed, C::Error> {
         let Some(copy_mode) = &mut self.copy_mode else {
@@ -44,10 +44,10 @@ impl TerminalControl {
                 self.copy_mode = Some(CopyMode::new(terminal.snapshot()));
                 return Ok(Pressed::EnteredCopyMode);
             }
-            terminal.key(input);
+            terminal.key(stroke);
             return Ok(Pressed::Terminal);
         };
-        match copy_command(input) {
+        match copy_command(&stroke.input) {
             Some(CopyCommand::Go(motion)) => copy_mode.go(motion),
             Some(CopyCommand::Select(kind)) => copy_mode.toggle_selection(kind),
             Some(CopyCommand::Copy) => {
@@ -83,7 +83,8 @@ mod tests {
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
     use crate::domain::copy_mode::RowSpan;
-    use crate::domain::pty_keys::Key;
+    use crate::domain::key_stroke::{Code, KeyCode};
+    use crate::domain::pty_keys::{Key, KeyInput};
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{at, hard, screen};
     use crate::domain::strip_keys::{ALT, Modifiers};
@@ -99,8 +100,8 @@ mod tests {
             None
         }
 
-        fn key(&self, input: &KeyInput) {
-            self.keys.borrow_mut().push(input.clone());
+        fn key(&self, stroke: &KeyStroke) {
+            self.keys.borrow_mut().push(stroke.input.clone());
         }
 
         fn snapshot(&mut self) -> ScreenText {
@@ -141,8 +142,15 @@ mod tests {
             input: &KeyInput,
         ) -> Result<Pressed, Unreachable> {
             let mut clipboard = FakeClipboard(Rc::clone(&self.clipboard));
+            let stroke = KeyStroke {
+                input: input.clone(),
+                code: KeyCode(1),
+                position: Code::Unidentified,
+                pressed: true,
+                repeat: false,
+            };
             self.control
-                .key(&mut self.terminal, chord, input, &mut clipboard)
+                .key(&mut self.terminal, chord, &stroke, &mut clipboard)
         }
 
         /// Presses the keys typing each character of `keys` in turn, Shift held for a capital or a symbol.

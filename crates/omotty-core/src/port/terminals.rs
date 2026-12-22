@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::PaneId;
-use crate::domain::pty_keys::KeyInput;
 use crate::domain::screen_text::ScreenText;
 
 /// Where a terminal gets its daemon session from.
@@ -24,7 +24,7 @@ pub trait Terminal {
     fn session(&self) -> Option<u128>;
 
     /// Writes the bytes a key press stands for into the PTY.
-    fn key(&self, input: &KeyInput);
+    fn key(&self, stroke: &KeyStroke);
 
     /// The text on the screen as it is now, for a copy mode to move over.
     ///

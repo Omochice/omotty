@@ -146,7 +146,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Hands a key press to the strip when `chord` is a strip chord, and to the focused pane otherwise.
     ///
-    /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives the input of `stroke` unless copy mode claims it, a page the whole stroke unless its keys claim it.
+    /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives `stroke` unless copy mode claims it, a page unless its keys claim it.
     ///
     /// # Errors
     /// Fails when the press asks for a column that cannot be opened, leaving the strip as it was, or copies a selection the clipboard refuses, leaving copy mode on.
@@ -332,7 +332,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let picked = match self.workspace.strip_mut().focused_mut() {
             Some(Pane::Terminal { view, control, .. }) => {
                 let pressed = control
-                    .key(view.as_mut(), chord, &stroke.input, &mut self.clipboard)
+                    .key(view.as_mut(), chord, stroke, &mut self.clipboard)
                     .map_err(KeyFailed::Clipboard)?;
                 typed_into = match pressed {
                     // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.
@@ -496,8 +496,8 @@ mod tests {
             self.session.get()
         }
 
-        fn key(&self, input: &KeyInput) {
-            self.log.borrow_mut().keys.push(input.clone());
+        fn key(&self, stroke: &KeyStroke) {
+            self.log.borrow_mut().keys.push(stroke.input.clone());
         }
 
         fn snapshot(&mut self) -> ScreenText {

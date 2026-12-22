@@ -14,8 +14,9 @@ use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
 use omotty_core::domain::copy_mode::{CopyMode, RowSpan};
+use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
-use omotty_core::domain::pty_keys::{KeyInput, key_bytes};
+use omotty_core::domain::pty_keys::key_bytes;
 use omotty_core::domain::screen_text::ScreenText;
 use omotty_core::port::terminals::{Start, Terminal, Terminals};
 use omotty_felis::daemon::Daemon;
@@ -120,9 +121,9 @@ impl Terminal for TerminalPane {
         self.session.id()
     }
 
-    fn key(&self, input: &KeyInput) {
+    fn key(&self, stroke: &KeyStroke) {
         let application_cursor = self.session.shadow().application_cursor();
-        if let Some(bytes) = key_bytes(input, application_cursor) {
+        if let Some(bytes) = key_bytes(&stroke.input, application_cursor) {
             self.session.send_bytes(bytes);
         }
     }
