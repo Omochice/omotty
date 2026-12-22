@@ -75,6 +75,7 @@ impl TerminalControl {
     /// Does what a key press asks for: `action` when its chord is bound to one, the command it stands for by `copy_keys` while copy mode is on, and otherwise whatever `terminal` makes of it.
     ///
     /// While copy mode is on, or once the session is lost, no key reaches `terminal`.
+    /// Copy mode answers to no action but [`TerminalAction::Copy`].
     ///
     /// # Errors
     /// Fails when the selection cannot be put on `clipboard`, which leaves copy mode on with the selection in it, or when what `clipboard` holds cannot be pasted.
@@ -88,9 +89,12 @@ impl TerminalControl {
     ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
         match &mut self.reading {
             Some(Reading::CopyMode(copying)) => {
-                let after = copying
-                    .key(copy_keys, &stroke.input, clipboard)
-                    .map_err(TerminalKeyFailed::Clipboard)?;
+                let after = if action == Some(TerminalAction::Copy) {
+                    copying.copy(clipboard)
+                } else {
+                    copying.key(copy_keys, &stroke.input, clipboard)
+                }
+                .map_err(TerminalKeyFailed::Clipboard)?;
                 if after == After::Leave {
                     self.leave();
                 }
@@ -132,6 +136,8 @@ impl TerminalControl {
                 }
                 Pressed::EnteredCopyMode
             }
+            // Kept from the program all the same, which would hear of the chord only when nothing happens to be selected.
+            Some(TerminalAction::Copy) => Pressed::Nowhere,
             Some(TerminalAction::Links) => {
                 let screen = terminal.snapshot();
                 self.reading =
@@ -481,6 +487,29 @@ mod tests {
         rig.control.history_read(&mut rig.terminal);
         assert_eq!(rig.control.copy_mode().map(CopyMode::top), Some(0));
         assert_eq!(rig.control.notice(), None);
+    }
+
+    #[test]
+    fn cmd_c_copies_the_selection_and_leaves_copy_mode() {
+        let mut rig = rig(two_rows());
+        let copy = Some(TerminalAction::Copy);
+        rig.enter();
+        rig.type_keys("0ve");
+        assert_eq!(rig.press(copy, &typed("c", CMD)), Ok(Pressed::CopyMode));
+        assert_eq!(rig.copied(), vec!["baz".to_owned()]);
+        assert_eq!(rig.cursor(), None);
+    }
+
+    #[test]
+    fn cmd_c_with_nothing_selected_copies_nothing_and_stays_out_of_the_program() {
+        let mut rig = rig(two_rows());
+        let copy = Some(TerminalAction::Copy);
+        assert_eq!(rig.press(copy, &typed("c", CMD)), Ok(Pressed::Nowhere));
+        rig.enter();
+        assert_eq!(rig.press(copy, &typed("c", CMD)), Ok(Pressed::CopyMode));
+        assert_eq!(rig.cursor(), cursor_at(1, 1));
+        assert!(rig.copied().is_empty());
+        assert!(rig.terminal.keys.borrow().is_empty());
     }
 
     #[test]

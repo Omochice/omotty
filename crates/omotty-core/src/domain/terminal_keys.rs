@@ -10,6 +10,8 @@ use crate::domain::strip_keys::{ALT, CMD, Chord, SHIFT};
 pub enum TerminalAction {
     /// Starts copy mode.
     CopyMode,
+    /// Copies the text selected in copy mode.
+    Copy,
     /// Pastes the text on the clipboard.
     Paste,
     /// Scrolls through what the terminal showed before.
@@ -24,6 +26,7 @@ pub enum TerminalAction {
 
 name_actions!(TerminalAction {
     CopyMode => "copy-mode",
+    Copy => "copy",
     Paste => "paste",
     Scroll(Scroll::StepDown) => "scroll-down",
     Scroll(Scroll::StepUp) => "scroll-up",
@@ -43,6 +46,7 @@ pub fn terminal_bindings() -> Bindings<TerminalAction> {
     Bindings::new(&[
         // Far from Ctrl+C on purpose: a chord a slip away from it would interrupt the program whose output was about to be copied.
         bound(ALT, "q", TerminalAction::CopyMode),
+        bound(CMD, "c", TerminalAction::Copy),
         bound(CMD, "v", TerminalAction::Paste),
         bound(CMD, "f", TerminalAction::Search),
         bound(ALT, "o", TerminalAction::Links),
@@ -74,11 +78,24 @@ mod tests {
     use crate::domain::strip_keys::Modifiers;
 
     #[test]
-    fn alt_q_starts_copy_mode_cmd_v_pastes_and_alt_o_labels_links() {
+    fn alt_q_starts_copy_mode_cmd_c_copies_cmd_v_pastes_and_alt_o_labels_links() {
         let asked = |modifiers, key| terminal_bindings().action(Chord { modifiers, key });
         assert_eq!(asked(ALT, "q"), Some(TerminalAction::CopyMode));
+        assert_eq!(asked(CMD, "c"), Some(TerminalAction::Copy));
         assert_eq!(asked(CMD, "v"), Some(TerminalAction::Paste));
         assert_eq!(asked(ALT, "o"), Some(TerminalAction::Links));
+    }
+
+    #[test]
+    fn ctrl_c_is_left_to_the_program() {
+        let chord = Chord {
+            modifiers: Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            key: "c",
+        };
+        assert_eq!(terminal_bindings().action(chord), None);
     }
 
     #[test]
