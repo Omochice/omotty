@@ -25,6 +25,8 @@ pub struct Settings {
     pub keys: Keys,
     /// How large the text of the terminals is at the start.
     pub font_size: FontSize,
+    /// Whether a program in a terminal may put text on the clipboard.
+    pub programs_copy: bool,
 }
 
 impl Default for Settings {
@@ -33,6 +35,7 @@ impl Default for Settings {
             home: Url::parse(DEFAULT_HOME).expect("the default home is a valid URL"),
             keys: Keys::default(),
             font_size: FontSize::default(),
+            programs_copy: false,
         }
     }
 }

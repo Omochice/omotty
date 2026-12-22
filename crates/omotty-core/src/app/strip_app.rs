@@ -317,6 +317,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 }
                 Flow::Continue
             }
+            AppEvent::ProgramCopied { text } => {
+                self.copy_for_program(&text);
+                Flow::Continue
+            }
             AppEvent::Status(StatusEvent::Changed { session, records }) => {
                 self.status_changed(session, records);
                 Flow::Continue
@@ -365,6 +369,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 Flow::Continue
             }
             AppEvent::PageClosed { pane } => self.page_closed(pane),
+        }
+    }
+
+    /// Puts `text` on the clipboard for the program that asked, where programs may do so.
+    fn copy_for_program(&mut self, text: &str) {
+        // Without text there is only what the clipboard holds to lose.
+        if self.settings.programs_copy && !text.is_empty() {
+            // A refusal is not told, as the user pressed no key for it and the program hears of nothing either way.
+            let _ = self.clipboard.copy(text);
         }
     }
 
@@ -2143,6 +2156,21 @@ mod tests {
             Some(Pane::Page { asked_by, .. }) => asked_by.clone(),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_program_puts_text_on_the_clipboard_only_where_the_user_lets_it() {
+        let (mut app, _log, _pages, clipboard) = app_with_clipboard(&[]);
+        let copy = |app: &mut App, text: &str| {
+            app.handle(AppEvent::ProgramCopied {
+                text: text.to_owned(),
+            })
+        };
+        copy(&mut app, "unasked");
+        app.settings.programs_copy = true;
+        copy(&mut app, "");
+        copy(&mut app, "asked");
+        assert_eq!(clipboard.borrow().copied, vec!["asked".to_owned()]);
     }
 
     #[test]

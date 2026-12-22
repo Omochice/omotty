@@ -134,6 +134,7 @@ impl App {
         let look = look::Look::load(window_settings);
         let settings = Settings {
             font_size: look.font_size().unwrap_or(settings.font_size),
+            programs_copy: look.programs_copy(),
             ..settings
         };
         let window = Arc::new(
