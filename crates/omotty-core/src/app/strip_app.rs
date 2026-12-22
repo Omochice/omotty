@@ -13,7 +13,7 @@ use crate::app::column_finder::{Candidate, ColumnFinder};
 use crate::app::dashboard::{Dashboard, Row, terminal_headline};
 use crate::app::notice::Notice;
 use crate::app::page_control::PageControl;
-use crate::app::restore::{self, Opening};
+use crate::app::restore::{self, Beginning, Opening};
 use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::attention::{Attention, Gaze};
@@ -332,7 +332,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             kept: None,
             keeping_fails: false,
         };
-        problems.extend(app.restore(restore::columns(recalled, sessions))?);
+        let Beginning { columns, drop_down } = restore::beginning(recalled, sessions);
+        problems.extend(app.restore(columns)?);
+        if let Some(terminal) = drop_down {
+            let terminal = app.attach_again(terminal)?;
+            app.workspace.drop_down_mut().hold(terminal);
+        }
         if app.workspace.strip().len() == 1 {
             app.open_new_terminal(app.new_shell_directory())?;
         }
@@ -408,9 +413,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 width: column.width,
             });
         }
+        let over = self.workspace.drop_down().held();
         SavedStrip {
             columns,
             focused,
+            drop_down: over.and_then(|pane| self.saved_terminal(pane)),
             closing: self.closed.sessions().collect(),
         }
     }
@@ -1352,19 +1359,29 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// What it takes to show `pane` again, or `None` while that is not known yet and once there is nothing to show.
     fn saved(&self, pane: &PaneOf<T, P>) -> Option<SavedPane> {
-        Some(match pane {
-            Pane::Terminal { origin, .. } if origin.ended => return None,
-            Pane::Terminal { origin, .. } => SavedPane::Terminal(SavedTerminal {
-                session: pane.session()?,
-                command: origin.command.clone(),
-                directory: match origin.command {
-                    // It runs again where it was started, wherever it went from there.
-                    Some(_) => origin.directory.clone(),
-                    None => self.directory(pane),
-                },
-            }),
-            Pane::Page { view, .. } => SavedPane::Page(view.url()?),
-            Pane::Dashboard => SavedPane::Dashboard,
+        match pane {
+            Pane::Terminal { .. } => self.saved_terminal(pane).map(SavedPane::Terminal),
+            Pane::Page { view, .. } => view.url().map(SavedPane::Page),
+            Pane::Dashboard => Some(SavedPane::Dashboard),
+        }
+    }
+
+    /// What it takes to show the terminal in `pane` again, or `None` as for [`Self::saved`] and for any other pane.
+    fn saved_terminal(&self, pane: &PaneOf<T, P>) -> Option<SavedTerminal> {
+        let Pane::Terminal { origin, .. } = pane else {
+            return None;
+        };
+        if origin.ended {
+            return None;
+        }
+        Some(SavedTerminal {
+            session: pane.session()?,
+            command: origin.command.clone(),
+            directory: match origin.command {
+                // It runs again where it was started, wherever it went from there.
+                Some(_) => origin.directory.clone(),
+                None => self.directory(pane),
+            },
         })
     }
 
@@ -2745,6 +2762,24 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_over_the_columns_comes_back_out_of_sight() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, log, _) = app_that_recalls(&store, &[4], &Rc::default());
+        press(&mut app, ALT, "t");
+        log.borrow().sessions[1].set(Some(7));
+        app.keep_columns().unwrap();
+        let left = close_window(&store);
+        let (mut again, log, _) = app_that_recalls(&store, &[4, 7], &Rc::default());
+        assert_eq!(starts(&log), [Start::Attach(4), Start::Attach(7)]);
+        assert_eq!(again.strip().len(), 2);
+        assert!(again.drop_down().is_none());
+        again.keep_columns().unwrap();
+        assert_eq!(store.borrow().kept, [left]);
+        press(&mut again, ALT, "t");
+        assert_eq!(again.drop_down().and_then(Pane::session), Some(7));
+    }
+
+    #[test]
     fn a_closed_terminal_is_kept_as_about_to_end_until_it_has() {
         let store: Shared<StoreLog> = Rc::default();
         let (mut app, _, _) = app_that_recalls(&store, &[1, 2], &Rc::default());
@@ -2833,7 +2868,7 @@ mod tests {
                     half(SavedPane::attached_to(1)),
                 ],
                 focused: 2,
-                closing: Vec::new(),
+                ..SavedStrip::default()
             }],
             problems: vec!["torn".to_owned()],
             ..Recalled::default()

@@ -23,6 +23,12 @@ impl<P> DropDown<P> {
         self.pane.replace(pane)
     }
 
+    /// Holds `pane` out of sight, returning the one it takes the place of.
+    pub fn hold(&mut self, pane: P) -> Option<P> {
+        self.shown = false;
+        self.pane.replace(pane)
+    }
+
     /// Brings up the pane put away before, telling whether there is one.
     pub fn bring_up(&mut self) -> bool {
         self.shown = self.pane.is_some();
@@ -64,6 +70,16 @@ impl<P> DropDown<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_held_is_out_of_sight_until_it_is_brought_up() {
+        let mut drop_down = DropDown::default();
+        assert_eq!(drop_down.hold(1), None);
+        assert_eq!((drop_down.shown(), drop_down.held()), (None, Some(&1)));
+        assert!(drop_down.bring_up());
+        assert_eq!(drop_down.hold(2), Some(1));
+        assert_eq!(drop_down.shown(), None);
+    }
 
     #[test]
     fn a_pane_put_away_is_held_and_comes_up_again() {

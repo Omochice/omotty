@@ -228,6 +228,7 @@ mod tests {
             }],
             focused: 0,
             closing: vec![session + 100],
+            ..SavedStrip::default()
         }
     }
 
