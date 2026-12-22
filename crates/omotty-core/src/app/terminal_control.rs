@@ -2,8 +2,9 @@
 
 use crate::domain::copy_mode::CopyMode;
 use crate::domain::copy_mode_keys::{CopyCommand, copy_command};
-use crate::domain::key_input::Key;
+use crate::domain::key_input::{Key, reaches_program};
 use crate::domain::key_stroke::KeyStroke;
+use crate::domain::scroll::Scroll;
 use crate::domain::terminal_keys::TerminalAction;
 use crate::port::clipboard::Clipboard;
 use crate::port::terminals::{Lost, PasteTooLong, Terminal};
@@ -19,6 +20,8 @@ pub enum Pressed {
     CopyMode,
     /// To the terminal, with what the clipboard held.
     Pasted,
+    /// To the terminal, to show what it showed before.
+    Scrolled,
     /// To omotty, asking for a session in place of the one the terminal lost.
     Reopen,
     /// Nowhere, as the terminal has no session to hear of it.
@@ -70,13 +73,22 @@ impl TerminalControl {
                 }
                 Some(TerminalAction::Paste) => {
                     if let Some(text) = clipboard.paste().map_err(TerminalKeyFailed::Clipboard)? {
+                        terminal.scroll(Scroll::Bottom);
                         terminal
                             .paste(text)
                             .map_err(|PasteTooLong| TerminalKeyFailed::PasteTooLong)?;
                     }
                     Pressed::Pasted
                 }
+                Some(TerminalAction::Scroll(scroll)) => {
+                    terminal.scroll(scroll);
+                    Pressed::Scrolled
+                }
                 None => {
+                    // What the program makes of the key shows at the bottom, and typing blindly into a terminal scrolled away from it is how commands get run by accident.
+                    if reaches_program(&stroke.input) {
+                        terminal.scroll(Scroll::Bottom);
+                    }
                     terminal.key(stroke);
                     Pressed::Terminal
                 }
@@ -151,6 +163,7 @@ mod tests {
         screen: ScreenText,
         keys: RefCell<Vec<KeyInput>>,
         pasted: RefCell<Vec<String>>,
+        scrolled: RefCell<Vec<Scroll>>,
         full: bool,
     }
 
@@ -169,6 +182,10 @@ mod tests {
             }
             self.pasted.borrow_mut().push(text);
             Ok(())
+        }
+
+        fn scroll(&self, scroll: Scroll) {
+            self.scrolled.borrow_mut().push(scroll);
         }
 
         fn snapshot(&mut self) -> ScreenText {
@@ -309,6 +326,37 @@ mod tests {
     }
 
     #[test]
+    fn a_bound_chord_scrolls_the_terminal_instead_of_reaching_the_program() {
+        let mut rig = rig(two_rows());
+        let up = Some(TerminalAction::Scroll(Scroll::HalfPageUp));
+        assert_eq!(rig.press(up, &typed("u", ALT)), Ok(Pressed::Scrolled));
+        assert_eq!(*rig.terminal.scrolled.borrow(), vec![Scroll::HalfPageUp]);
+        assert!(rig.terminal.keys.borrow().is_empty());
+    }
+
+    #[test]
+    fn typing_and_pasting_go_back_to_the_bottom() {
+        let mut rig = rig(two_rows());
+        let _ = rig.press(None, &typed("a", Modifiers::default()));
+        assert_eq!(*rig.terminal.scrolled.borrow(), vec![Scroll::Bottom]);
+        rig.clipboard.borrow_mut().holds = Some("ls".to_owned());
+        let _ = rig.press(Some(TerminalAction::Paste), &typed("v", CMD));
+        assert_eq!(*rig.terminal.scrolled.borrow(), vec![Scroll::Bottom; 2]);
+    }
+
+    #[test]
+    fn a_modifier_pressed_alone_leaves_a_scrolled_terminal_where_it_is() {
+        let mut rig = rig(two_rows());
+        let shift = KeyInput {
+            key: Key::Shift,
+            text: None,
+            modifiers: Modifiers::default(),
+        };
+        let _ = rig.press(None, &shift);
+        assert!(rig.terminal.scrolled.borrow().is_empty());
+    }
+
+    #[test]
     fn a_paste_that_fails_says_why() {
         let mut rig = rig(two_rows());
         rig.clipboard.borrow_mut().refuse_next = true;
@@ -360,6 +408,8 @@ mod tests {
             rig.press(Some(TerminalAction::Paste), &typed("v", CMD)),
             Ok(Pressed::Nowhere)
         );
+        let up = Some(TerminalAction::Scroll(Scroll::StepUp));
+        assert_eq!(rig.press(up, &typed("k", ALT)), Ok(Pressed::Nowhere));
         assert_eq!(rig.press(None, &enter_key()), Ok(Pressed::Reopen));
         assert!(rig.terminal.keys.borrow().is_empty());
         assert!(rig.terminal.pasted.borrow().is_empty());

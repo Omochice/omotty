@@ -435,8 +435,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 typed_into = match pressed {
                     // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.
                     Pressed::Terminal => view.session().filter(|_| reaches_program(&stroke.input)),
-                    // Starting copy mode gives the program nothing, yet setting out to read the terminal says as much as typing into it.
-                    Pressed::EnteredCopyMode | Pressed::Pasted => view.session(),
+                    // Starting copy mode or scrolling gives the program nothing, yet setting out to read the terminal says as much as typing into it.
+                    Pressed::EnteredCopyMode | Pressed::Pasted | Pressed::Scrolled => {
+                        view.session()
+                    }
                     Pressed::CopyMode | Pressed::Nowhere => None,
                     Pressed::Reopen => {
                         reopen = true;
@@ -611,6 +613,7 @@ mod tests {
         destroyed: Vec<Option<u128>>,
         keys: Vec<KeyInput>,
         pasted: Vec<String>,
+        scrolled: Vec<Scroll>,
         refuse_next_open: bool,
         /// What every terminal has on screen when its snapshot is taken.
         screen: ScreenText,
@@ -633,6 +636,10 @@ mod tests {
         fn paste(&self, text: String) -> Result<(), PasteTooLong> {
             self.log.borrow_mut().pasted.push(text);
             Ok(())
+        }
+
+        fn scroll(&self, scroll: Scroll) {
+            self.log.borrow_mut().scrolled.push(scroll);
         }
 
         fn snapshot(&mut self) -> ScreenText {
@@ -1678,6 +1685,15 @@ mod tests {
         let (mut app, log) = app_with(&[]);
         report_status(&mut app, &log, "done");
         enter_copy_mode(&mut app, &log);
+        assert_eq!(shown_state(&mut app), None);
+    }
+
+    #[test]
+    fn scrolling_a_terminal_takes_what_it_finished_off_the_dashboard() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        press(&mut app, ALT, "u");
+        assert_eq!(log.borrow().scrolled, vec![Scroll::HalfPageUp]);
         assert_eq!(shown_state(&mut app), None);
     }
 

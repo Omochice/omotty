@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::PaneId;
 use crate::domain::screen_text::ScreenText;
+use crate::domain::scroll::Scroll;
 
 /// Where a terminal gets its daemon session from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +54,11 @@ pub trait Terminal {
     /// # Errors
     /// Fails when `text` is too long, which leaves all of it out rather than cutting it short.
     fn paste(&self, text: String) -> Result<(), PasteTooLong>;
+
+    /// Scrolls through what the terminal showed before, whose bottom is the screen as the program has it now.
+    ///
+    /// A scrolled terminal stays where it is while the program goes on writing, and only scrolling to the bottom has it follow the program again.
+    fn scroll(&self, scroll: Scroll);
 
     /// The text on the screen as it is now, for a copy mode to move over.
     ///

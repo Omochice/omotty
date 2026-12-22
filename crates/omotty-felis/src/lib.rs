@@ -10,3 +10,4 @@ mod link;
 pub mod screen_text;
 pub mod session;
 pub mod status_feed;
+mod viewport;

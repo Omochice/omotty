@@ -1,15 +1,18 @@
 //! One felis session mirrored over its own daemon connection.
 
+use std::cell::Cell;
 use std::sync::{Arc, MutexGuard, OnceLock};
 
 use anyhow::Context as _;
 use felis_client_core::local_socket::resolve_local_socket;
+use felis_client_core::viewport::ViewportIntent;
 use felis_client_core::{ImageShadow, Offer, ShadowScreen, connect_or_spawn_daemon};
 use felis_protocol::limits::MAX_PASTE_BYTES;
 use felis_protocol::messages::{InputMsg, RequestedDims};
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::parked_sessions::{ListedSession, sessions_to_reattach};
+use omotty_core::domain::scroll::Scroll;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::{PasteTooLong, Start};
@@ -17,6 +20,7 @@ use tokio::sync::mpsc;
 
 use crate::key_event::{AltKey, key_event};
 use crate::link::{self, Mirror};
+use crate::viewport;
 
 /// One felis session attached over its own daemon connection.
 ///
@@ -27,6 +31,8 @@ pub struct Session {
     input: mpsc::UnboundedSender<InputMsg>,
     runtime: tokio::runtime::Handle,
     id: Arc<OnceLock<u128>>,
+    /// Where the scrolling asked for so far leads, which the shadow screen shows only once the daemon has answered.
+    intent: Cell<ViewportIntent>,
 }
 
 impl Session {
@@ -70,6 +76,7 @@ impl Session {
             input: input_tx,
             runtime: runtime.clone(),
             id,
+            intent: Cell::default(),
         }
     }
 
@@ -106,6 +113,23 @@ impl Session {
         }
         let _ = self.input.send(InputMsg::Paste(text.into_bytes()));
         Ok(())
+    }
+
+    /// Has the daemon show another part of the session's history, or the live screen at its bottom.
+    pub fn scroll(&self, scroll: Scroll) {
+        let (rows, shown) = {
+            let shadow = self.shadow();
+            (shadow.screen().rows(), shadow.viewport())
+        };
+        let mut intent = self.intent.get();
+        // Asked for on every key typed, nearly all of which find the terminal at the bottom already.
+        if scroll == Scroll::Bottom && intent.is_live(shown) {
+            return;
+        }
+        let request = viewport::request(scroll, rows);
+        intent.note(&request);
+        self.intent.set(intent);
+        let _ = self.input.send(request);
     }
 
     /// Asks the daemon to resize the session to the given cell grid.
