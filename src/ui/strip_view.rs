@@ -2,8 +2,10 @@
 
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 use omotty_core::app::copying::Copying;
+use omotty_core::app::pointer::{Area, OnPage, Pointer};
 use omotty_core::app::strip_app::{Pane, StripApp};
-use omotty_core::domain::pane_id::PaneId;
+use omotty_core::domain::geometry::{self, Point};
+use omotty_core::domain::pointer::PointerButton;
 use omotty_core::domain::strip::GAP;
 use omotty_core::domain::text_search::Direction;
 use omotty_servo::{Browser, Button, WebPage, Wheel};
@@ -32,9 +34,7 @@ pub struct StripView {
     pages: PageViews,
     /// The text typed to look for in the focused terminal.
     search: Prompt,
-    /// The pointer, in device pixels of the window.
-    cursor: PhysicalPosition<f64>,
-    capture: PointerCapture,
+    pointer: Pointer,
 }
 
 impl StripView {
@@ -45,8 +45,7 @@ impl StripView {
             opacity,
             pages: PageViews::default(),
             search: Prompt::default(),
-            cursor: PhysicalPosition::default(),
-            capture: PointerCapture::default(),
+            pointer: Pointer::default(),
         }
     }
 
@@ -65,6 +64,7 @@ impl StripView {
         let columns = layout.columns.iter().zip(panes);
         let mut prompt_action = None;
         let mut searching = false;
+        let mut areas = Vec::new();
         for (index, (placement, pane)) in columns.enumerate() {
             let is_focused = index == focused;
             // Told before the visibility check, because Servo keeps a page's focus until told otherwise and a page scrolled out of view is never painted.
@@ -76,9 +76,6 @@ impl StripView {
                 vec2(placement.width, height),
             );
             if !outer.intersects(area) {
-                if let Pane::Page { id, .. } = pane {
-                    self.pages.hide(*id);
-                }
                 continue;
             }
             let color = if is_focused {
@@ -128,10 +125,15 @@ impl StripView {
                     control,
                     asked_by,
                 } => {
-                    let action =
+                    let painted =
                         self.pages
                             .paint(*id, view, control, &painter, inner, pixels_per_point);
-                    prompt_action = action.or(prompt_action);
+                    prompt_action = painted.action.or(prompt_action);
+                    areas.push(Area::Page {
+                        pane: *id,
+                        page: core_rect(painted.page_px),
+                        prompt: painted.prompt_px.map(core_rect),
+                    });
                     if let Some(asked_by) = asked_by {
                         notice::paint(asked_by, &painter, inner);
                     }
@@ -142,6 +144,7 @@ impl StripView {
         if !searching {
             self.search.hide();
         }
+        self.pointer.painted(areas);
         // Applied once the panes are no longer borrowed, because acting on the prompt reaches into the strip.
         match prompt_action {
             Some(PromptAction::Submit) => app.submit_prompt(),
@@ -163,7 +166,7 @@ impl StripView {
         });
         self.pages.prepare(pages, device, renderer);
         let strip = app.strip();
-        self.capture.retain(|pane| {
+        self.pointer.forget_closed(|pane| {
             strip
                 .items()
                 .any(|item| matches!(item, Pane::Page { id, .. } if *id == pane))
@@ -174,10 +177,11 @@ impl StripView {
     ///
     /// `position` is in device pixels of the window.
     pub fn pointer_moved(&mut self, app: &WindowApp, position: PhysicalPosition<f64>) {
-        self.cursor = position;
-        if let Some((_, page, local)) = self.pointer_target(app) {
-            page.mouse_move(local);
-        }
+        let at = Point {
+            x: position.x,
+            y: position.y,
+        };
+        tell(app, self.pointer.moved(at), |page, at| page.mouse_move(at));
     }
 
     /// A press on a page also focuses its column, as there is no other way to reach a page with the pointer.
@@ -185,27 +189,20 @@ impl StripView {
     /// A release goes to the page its press went to, wherever the pointer is, and to no page when its press reached none.
     /// Buttons other than the left, right and middle ones reach no page.
     pub fn mouse_button(&mut self, app: &mut WindowApp, pressed: bool, button: MouseButton) {
-        let button = match button {
-            MouseButton::Left => Button::Left,
-            MouseButton::Right => Button::Right,
-            MouseButton::Middle => Button::Middle,
+        let (button, of_page) = match button {
+            MouseButton::Left => (PointerButton::Left, Button::Left),
+            MouseButton::Right => (PointerButton::Right, Button::Right),
+            MouseButton::Middle => (PointerButton::Middle, Button::Middle),
             MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => return,
         };
-        let target = if pressed {
-            self.pointer_target(app)
+        let on_page = if pressed {
+            self.pointer.press(app, button)
         } else {
-            self.capture
-                .release(button)
-                .and_then(|pane| self.captured_page(app, pane))
+            self.pointer.release(button)
         };
-        let Some((pane, page, local)) = target else {
-            return;
-        };
-        page.mouse_button(pressed, button, local);
-        if pressed {
-            self.capture.press(button, pane);
-            app.focus_pane(pane);
-        }
+        tell(app, on_page, |page, at| {
+            page.mouse_button(pressed, of_page, at);
+        });
     }
 
     /// Scrolls the page under the pointer.
@@ -214,73 +211,35 @@ impl StripView {
             MouseScrollDelta::LineDelta(x, y) => Wheel::Lines(x, y),
             MouseScrollDelta::PixelDelta(p) => Wheel::Pixels(p.x, p.y),
         };
-        if let Some((_, page, local)) = self.page_under_cursor(app) {
-            page.wheel(delta, local);
-        }
-    }
-
-    /// The page a held button was pressed on, or else the page under the pointer.
-    fn pointer_target<'a>(
-        &self,
-        app: &'a WindowApp,
-    ) -> Option<(PaneId, &'a WebPage, PhysicalPosition<f64>)> {
-        match self.capture.holder() {
-            Some(pane) => self.captured_page(app, pane),
-            None => self.page_under_cursor(app),
-        }
-    }
-
-    fn captured_page<'a>(
-        &self,
-        app: &'a WindowApp,
-        pane: PaneId,
-    ) -> Option<(PaneId, &'a WebPage, PhysicalPosition<f64>)> {
-        let page = app.strip().items().find_map(|item| match item {
-            Pane::Page { id, view, .. } if *id == pane => Some(view.as_ref()),
-            Pane::Page { .. } | Pane::Terminal { .. } | Pane::Dashboard => None,
-        })?;
-        Some((pane, page, self.pages.nearest_local(pane, self.cursor)?))
-    }
-
-    fn page_under_cursor<'a>(
-        &self,
-        app: &'a WindowApp,
-    ) -> Option<(PaneId, &'a WebPage, PhysicalPosition<f64>)> {
-        app.strip().items().find_map(|pane| match pane {
-            Pane::Page { id, view, .. } => {
-                Some((*id, view.as_ref(), self.pages.local(*id, self.cursor)?))
-            }
-            Pane::Terminal { .. } | Pane::Dashboard => None,
-        })
+        tell(app, self.pointer.wheel(), |page, at| page.wheel(delta, at));
     }
 }
 
-/// Which page each held button was pressed on, so that the page keeps the pointer until the button is let go, as a browser captures it.
-#[derive(Debug, Default)]
-struct PointerCapture(Vec<(Button, PaneId)>);
-
-impl PointerCapture {
-    /// The page the earliest button still held was pressed on.
-    fn holder(&self) -> Option<PaneId> {
-        self.0.first().map(|&(_, pane)| pane)
+/// Tells the page that `on_page` names of the pointer, if it names one, with where on the page it is.
+fn tell(
+    app: &WindowApp,
+    on_page: Option<OnPage>,
+    of: impl FnOnce(&WebPage, PhysicalPosition<f64>),
+) {
+    let Some(OnPage { pane, at }) = on_page else {
+        return;
+    };
+    let page = app.strip().items().find_map(|item| match item {
+        Pane::Page { id, view, .. } if *id == pane => Some(view.as_ref()),
+        Pane::Page { .. } | Pane::Terminal { .. } | Pane::Dashboard => None,
+    });
+    if let Some(page) = page {
+        of(page, PhysicalPosition::new(at.x, at.y));
     }
+}
 
-    fn press(&mut self, button: Button, pane: PaneId) {
-        match self.0.iter_mut().find(|(held, _)| *held == button) {
-            Some(entry) => entry.1 = pane,
-            None => self.0.push((button, pane)),
-        }
-    }
-
-    /// Lets go of `button` and names the page it was pressed on, if any.
-    fn release(&mut self, button: Button) -> Option<PaneId> {
-        let index = self.0.iter().position(|&(held, _)| held == button)?;
-        Some(self.0.remove(index).1)
-    }
-
-    /// Forgets the buttons pressed on pages for which `open` says no.
-    fn retain(&mut self, mut open: impl FnMut(PaneId) -> bool) {
-        self.0.retain(|&(_, pane)| open(pane));
+/// `rect` as the core has rectangles.
+fn core_rect(rect: Rect) -> geometry::Rect {
+    geometry::Rect {
+        left: f64::from(rect.left()),
+        top: f64::from(rect.top()),
+        width: f64::from(rect.width()),
+        height: f64::from(rect.height()),
     }
 }
 
@@ -290,73 +249,5 @@ pub fn set_scale_factor(app: &mut WindowApp, scale_factor: f64) {
         if let Pane::Page { view, .. } = pane {
             view.set_scale_factor(scale_factor);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use omotty_core::domain::pane_id::PaneIds;
-
-    use super::*;
-
-    fn two_panes() -> (PaneId, PaneId) {
-        let mut ids = PaneIds::default();
-        (ids.allocate(), ids.allocate())
-    }
-
-    #[test]
-    fn nothing_holds_the_pointer_before_a_press() {
-        assert_eq!(PointerCapture::default().holder(), None);
-    }
-
-    #[test]
-    fn a_release_names_the_page_its_press_went_to_and_lets_go() {
-        let (page, _) = two_panes();
-        let mut capture = PointerCapture::default();
-        capture.press(Button::Left, page);
-        assert_eq!(capture.holder(), Some(page));
-        assert_eq!(capture.release(Button::Left), Some(page));
-        assert_eq!(capture.holder(), None);
-    }
-
-    #[test]
-    fn a_release_without_a_press_names_no_page() {
-        let (page, _) = two_panes();
-        let mut capture = PointerCapture::default();
-        capture.press(Button::Left, page);
-        assert_eq!(capture.release(Button::Right), None);
-        assert_eq!(capture.holder(), Some(page));
-    }
-
-    #[test]
-    fn the_earliest_button_still_held_decides_the_holder() {
-        let (first, second) = two_panes();
-        let mut capture = PointerCapture::default();
-        capture.press(Button::Left, first);
-        capture.press(Button::Middle, second);
-        assert_eq!(capture.holder(), Some(first));
-        capture.release(Button::Left);
-        assert_eq!(capture.holder(), Some(second));
-    }
-
-    #[test]
-    fn pressing_a_held_button_again_moves_it_to_the_new_page() {
-        let (first, second) = two_panes();
-        let mut capture = PointerCapture::default();
-        capture.press(Button::Left, first);
-        capture.press(Button::Left, second);
-        assert_eq!(capture.release(Button::Left), Some(second));
-        assert_eq!(capture.holder(), None);
-    }
-
-    #[test]
-    fn a_closed_page_holds_no_button() {
-        let (closed, open) = two_panes();
-        let mut capture = PointerCapture::default();
-        capture.press(Button::Left, closed);
-        capture.press(Button::Right, open);
-        capture.retain(|pane| pane == open);
-        assert_eq!(capture.release(Button::Left), None);
-        assert_eq!(capture.holder(), Some(open));
     }
 }
