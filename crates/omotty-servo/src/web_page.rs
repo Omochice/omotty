@@ -386,6 +386,7 @@ impl Page for WebPage {
                 let _ = events.send(AppEvent::FieldGone { pane, text });
             }
         });
+        self.ask_editable_focused();
     }
 }
 

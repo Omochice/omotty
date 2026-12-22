@@ -105,6 +105,44 @@ pub const READ_FIELD: &str = r#"(() => {
       return null;
     }
   };
+  // Asking for innerText would be simpler, but Servo runs the items of a list together there and makes two lines of an empty one.
+  const lines = (host) => {
+    let text = "";
+    let owesBreak = false;
+    const add = (more) => {
+      text += (owesBreak ? "\n" : "") + more;
+      owesBreak = false;
+    };
+    const edge = () => {
+      owesBreak ||= text !== "" && !text.endsWith("\n");
+    };
+    const walk = (parent) => {
+      const styleOf = (element) => element.ownerDocument.defaultView.getComputedStyle(element);
+      const keepsSpaces = /^(pre|break-spaces)/.test(styleOf(parent).getPropertyValue("white-space"));
+      for (const node of parent.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          let data = node.data;
+          if (!keepsSpaces) {
+            data = data.replace(/[ \t\n\r\f]+/g, " ");
+            if (owesBreak || text === "" || /[ \n]$/.test(text)) data = data.replace(/^ /, "");
+          }
+          if (data !== "") add(data);
+        } else if (node.localName === "br") {
+          add("\n");
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+          const display = styleOf(node).getPropertyValue("display");
+          if (display === "none") continue;
+          const block = !/^(inline|contents|ruby)/.test(display);
+          if (block) edge();
+          walk(node);
+          if (block) edge();
+        }
+      }
+    };
+    walk(host);
+    // The last break only ends the line before it, as the one that editors keep in an empty field does.
+    return text.replace(/\n$/, "");
+  };
   let field = document.activeElement;
   for (let inner = field; inner; inner = inside(inner)) field = inner;
   if (!field) return null;
@@ -116,6 +154,10 @@ pub const READ_FIELD: &str = r#"(() => {
     if (types.includes(field.type) && !field.readOnly && !field.matches(":disabled")) {
       text = field.value;
     }
+  } else if (field.isContentEditable) {
+    // What holds the focus can be a part of the text, such as a link in it.
+    while (field.parentElement && field.parentElement.isContentEditable) field = field.parentElement;
+    text = lines(field);
   }
   if (text !== null) window.__omottyField = field;
   return text;
@@ -137,11 +179,26 @@ const WRITE_FIELD: &str = r#"(text) => {
   field.focus();
   if (!onPage(field)) return false;
   const view = field.ownerDocument.defaultView;
-  const { prototype } = field.localName === "input" ? view.HTMLInputElement : view.HTMLTextAreaElement;
-  // Assigning to the field itself could go through a property that a framework put there to track the value, which would then take the event for no change.
-  Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, text);
-  field.dispatchEvent(new view.InputEvent("input", { bubbles: true, composed: true, inputType: "insertReplacementText" }));
-  field.dispatchEvent(new view.Event("change", { bubbles: true }));
+  const inputType = "insertReplacementText";
+  if (field.localName === "input" || field.localName === "textarea") {
+    const { prototype } = field.localName === "input" ? view.HTMLInputElement : view.HTMLTextAreaElement;
+    // Assigning to the field itself could go through a property that a framework put there to track the value, which would then take the event for no change.
+    Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, text);
+    field.dispatchEvent(new view.InputEvent("input", { bubbles: true, composed: true, inputType }));
+    field.dispatchEvent(new view.Event("change", { bubbles: true }));
+    return true;
+  }
+  const selection = view.getSelection();
+  selection.selectAllChildren(field);
+  // The text goes as data rather than as the dataTransfer that is due for this kind of change, which Servo leaves out of the event.
+  const change = { bubbles: true, composed: true, inputType, data: text };
+  // An editor that keeps the text itself cancels this and makes the change from what the event carries.
+  if (!field.dispatchEvent(new view.InputEvent("beforeinput", { ...change, cancelable: true }))) return true;
+  // A break at the very end shows no line of its own, so a last empty line takes one more.
+  field.innerText = text.replace(/\n$/, "\n\n");
+  selection.selectAllChildren(field);
+  selection.collapseToEnd();
+  field.dispatchEvent(new view.InputEvent("input", change));
   return true;
 }"#;
 
