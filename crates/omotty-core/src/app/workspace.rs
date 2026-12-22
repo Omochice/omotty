@@ -301,6 +301,7 @@ mod tests {
                 id: String::new(),
                 state: "blocked".to_owned(),
                 kind: None,
+                progress: None,
                 app: Some("claude".to_owned()),
                 title: None,
                 msg: None,
@@ -315,6 +316,7 @@ mod tests {
                     status: Some(Summary {
                         state: State::Blocked,
                         kind: None,
+                        progress: None,
                         app: Some("claude".to_owned()),
                         title: None,
                         msg: None,

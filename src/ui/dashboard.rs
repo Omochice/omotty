@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use egui::text::{Galley, LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Painter, Rect, pos2};
-use omotty_core::app::dashboard::{Dashboard, Row, terminal_headline};
+use omotty_core::app::dashboard::{Dashboard, Row, terminal_headline, terminal_progress};
 use omotty_core::app::workspace::RowContent;
 use omotty_core::domain::display_text::without_bidi_controls;
 use omotty_core::domain::program_status::State;
@@ -25,6 +25,7 @@ const ROW_PADDING_Y: f32 = 4.0;
 const DOT_SIZE: f32 = 8.0;
 const DOT_TOP: f32 = 5.0;
 const DOT_GAP: f32 = 8.0;
+const PROGRESS_HEIGHT: f32 = 2.0;
 
 /// Paints `dashboard` into `rect`, given in points.
 pub fn paint(dashboard: &Dashboard, painter: &Painter, rect: Rect) {
@@ -54,6 +55,7 @@ pub fn paint(dashboard: &Dashboard, painter: &Painter, rect: Rect) {
 /// Paints `row` across `content` from `top`, returning the height it took.
 fn paint_row(painter: &Painter, row: &Row, content: Rect, top: f32, selected: bool) -> f32 {
     let (dot, headline, detail) = row_text(&row.content);
+    let RowContent::Terminal { status, .. } = &row.content;
     let text_left = content.left() + ROW_PADDING_X + DOT_SIZE + DOT_GAP;
     let text_width = (content.right() - ROW_PADDING_X - text_left).max(0.0);
     let headline = single_line(painter, headline, TEXT, text_width);
@@ -79,6 +81,13 @@ fn paint_row(painter: &Painter, row: &Row, content: Rect, top: f32, selected: bo
     painter.galley(pos2(text_left, text_top), headline, TEXT);
     if let Some(detail) = detail {
         painter.galley(pos2(text_left, text_top + headline_height), detail, DETAIL);
+    }
+    if let Some(fraction) = terminal_progress(status.as_ref()) {
+        let bar = Rect::from_min_max(
+            pos2(content.left(), top + height - PROGRESS_HEIGHT),
+            pos2(content.left() + content.width() * fraction, top + height),
+        );
+        painter.rect_filled(bar, 0.0, state_color(State::Working));
     }
     height
 }

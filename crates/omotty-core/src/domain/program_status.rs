@@ -7,6 +7,8 @@ pub struct Record {
     pub state: String,
     /// What the program waits for, kept as text like the state.
     pub kind: Option<String>,
+    /// How far the work is, in percent.
+    pub progress: Option<u8>,
     /// The program that set the record.
     pub app: Option<String>,
     /// A short title.
@@ -67,6 +69,8 @@ pub struct Summary {
     pub state: State,
     /// What the record waits for, only when it is blocked and says so in a known word.
     pub kind: Option<Kind>,
+    /// How far the work is, from 0 to 100 percent, only when the record is working and says so.
+    pub progress: Option<u8>,
     /// The program that sent the record.
     pub app: Option<String>,
     /// The record's short title.
@@ -130,6 +134,9 @@ impl Reports {
                 .as_deref()
                 .filter(|_| state == State::Blocked)
                 .and_then(parse_kind),
+            progress: record
+                .progress
+                .filter(|progress| state == State::Working && *progress <= 100),
             app: app_of(record, &self.records),
             title: record.title.clone(),
             msg: record.msg.clone(),
@@ -180,6 +187,7 @@ mod tests {
             id: id.to_owned(),
             state: state.to_owned(),
             kind: None,
+            progress: None,
             app: None,
             title: None,
             msg: None,
@@ -323,6 +331,55 @@ mod tests {
         let records = [waiting_for("blocked", "coffee")];
         assert_eq!(state_of(&records), Some(State::Blocked));
         assert_eq!(kind_of(&records), None);
+    }
+
+    fn at(state: &str, progress: u8) -> Record {
+        let mut record = record("", state);
+        record.progress = Some(progress);
+        record
+    }
+
+    fn progress_of(records: &[Record]) -> Option<u8> {
+        reports(records)
+            .summary()
+            .and_then(|summary| summary.progress)
+    }
+
+    #[test]
+    fn a_working_record_says_how_far_it_is() {
+        for progress in [0, 40, 100] {
+            assert_eq!(progress_of(&[at("working", progress)]), Some(progress));
+        }
+    }
+
+    #[test]
+    fn progress_past_the_end_is_ignored() {
+        assert_eq!(progress_of(&[at("working", 101)]), None);
+    }
+
+    #[test]
+    fn progress_on_a_record_that_is_not_working_is_ignored() {
+        for state in ["idle", "done", "error", "blocked"] {
+            assert_eq!(progress_of(&[at(state, 40)]), None, "{state}");
+        }
+    }
+
+    #[test]
+    fn a_seen_record_stays_hidden_while_another_record_advances() {
+        let finished = record("a", "done");
+        let advancing = |progress| {
+            let mut record = at("working", progress);
+            record.id = "b".to_owned();
+            record
+        };
+        let mut reports = reports(&[finished.clone(), advancing(10)]);
+        reports.see();
+        reports.replace(vec![finished.clone(), advancing(20)]);
+        reports.replace(vec![finished, record("b", "idle")]);
+        assert_eq!(
+            reports.summary().map(|summary| summary.state),
+            Some(State::Idle)
+        );
     }
 
     #[test]
