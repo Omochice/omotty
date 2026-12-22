@@ -20,6 +20,16 @@ pub enum TextCell {
     Spacer,
 }
 
+impl TextCell {
+    fn is_space(&self) -> bool {
+        match self {
+            Self::Blank => true,
+            Self::Char(text) => text == " ",
+            Self::Spacer => false,
+        }
+    }
+}
+
 /// One row of cells.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextRow {
@@ -27,6 +37,24 @@ pub struct TextRow {
     pub cells: Vec<TextCell>,
     /// Whether the row goes on from the row above because the text ran past the edge, rather than starting after a line break.
     pub continued: bool,
+}
+
+impl TextRow {
+    /// Whether the row reads as `other` does, whichever of their spaces were written and whichever only passed over.
+    // A tab passes over cells, and a daemon that is asked for the row again answers with spaces in their place.
+    pub fn reads_as(&self, other: &Self) -> bool {
+        let (here, there) = (self.text(), other.text());
+        here.len() == there.len()
+            && here
+                .iter()
+                .zip(there)
+                .all(|(here, there)| here == there || (here.is_space() && there.is_space()))
+    }
+
+    fn text(&self) -> &[TextCell] {
+        let end = self.cells.iter().rposition(|cell| !cell.is_space());
+        &self.cells[..end.map_or(0, |last| last + 1)]
+    }
 }
 
 /// The cells of a screen and where the cursor was among them.
@@ -149,6 +177,28 @@ pub(crate) mod tests {
         let text = screen(4, &[hard("ab")]);
         assert_eq!(text.cell(at(0, 3)), Some(&TextCell::Blank));
         assert_eq!(text.width(0), 4);
+    }
+
+    #[test]
+    fn rows_read_the_same_whatever_spaces_end_them() {
+        let text = screen(6, &[hard("a b"), hard("a b  "), hard("a  b"), hard("")]);
+        assert!(text.rows[0].reads_as(&text.rows[1]));
+        assert!(!text.rows[0].reads_as(&text.rows[2]));
+        assert!(text.rows[3].reads_as(&TextRow {
+            cells: Vec::new(),
+            continued: true
+        }));
+    }
+
+    #[test]
+    fn cells_a_tab_passed_over_read_as_the_spaces_they_are_sent_again_as() {
+        let mut passed_over = screen(6, &[hard("a  b")]).rows.remove(0);
+        passed_over.cells[1] = TextCell::Blank;
+        passed_over.cells[2] = TextCell::Blank;
+        let sent_again = &screen(6, &[hard("a  b")]).rows[0];
+        assert!(passed_over.reads_as(sent_again));
+        assert!(!passed_over.reads_as(&screen(6, &[hard("a-b")]).rows[0]));
+        assert!(!passed_over.reads_as(&screen(6, &[hard("a  c")]).rows[0]));
     }
 
     #[test]

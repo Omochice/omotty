@@ -236,6 +236,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         match event {
             AppEvent::Redraw => Flow::Continue,
             AppEvent::SessionEnded { pane, end } => self.session_ended(pane, end),
+            AppEvent::HistoryRead { pane } => {
+                for item in self.workspace.strip_mut().items_mut() {
+                    if let Pane::Terminal { id, view, control } = item
+                        && *id == pane
+                    {
+                        control.history_read(view.as_mut());
+                    }
+                }
+                Flow::Continue
+            }
             AppEvent::Status(StatusEvent::Changed { session, records }) => {
                 self.workspace.record_status(session, records);
                 Flow::Continue
@@ -603,7 +613,7 @@ mod tests {
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
     use crate::port::pages::{ClickablesRequest, Scroll};
-    use crate::port::terminals::{Lost, PasteTooLong};
+    use crate::port::terminals::{History, Lost, PasteTooLong};
 
     /// What the fake terminals were asked to do, shared with the test that drives the app.
     #[derive(Default)]
@@ -615,6 +625,7 @@ mod tests {
         keys: Vec<KeyInput>,
         pasted: Vec<String>,
         scrolled: Vec<Scroll>,
+        history: Option<History>,
         refuse_next_open: bool,
         /// What every terminal has on screen when its snapshot is taken.
         screen: ScreenText,
@@ -647,6 +658,12 @@ mod tests {
 
         fn snapshot(&mut self) -> ScreenText {
             self.log.borrow().screen.clone()
+        }
+
+        fn read_history(&self) {}
+
+        fn take_history(&mut self) -> Option<History> {
+            self.log.borrow_mut().history.take()
         }
     }
 
@@ -1681,6 +1698,26 @@ mod tests {
         assert_eq!(in_copy_mode(&app), 0);
         press(&mut app, Modifiers::default(), "a");
         assert_eq!(log.borrow().keys, vec![typed("a")]);
+    }
+
+    #[test]
+    fn a_history_goes_to_the_copy_mode_of_the_terminal_that_read_it() {
+        let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
+        press(&mut app, ALT, "c");
+        let panes: Vec<PaneId> = log.borrow().opened.iter().map(|(pane, _)| *pane).collect();
+        enter_copy_mode(&mut app, &log);
+        let history = || History {
+            text: screen(12, &[hard("old"), hard("hello world")]),
+            below: 0,
+        };
+        for pane in panes {
+            log.borrow_mut().history = Some(history());
+            app.handle(AppEvent::HistoryRead { pane });
+        }
+        for key in ["k", "v", "e", "y"] {
+            press(&mut app, Modifiers::default(), key);
+        }
+        assert_eq!(clipboard.borrow().copied, vec!["old".to_owned()]);
     }
 
     #[test]

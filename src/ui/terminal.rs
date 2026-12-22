@@ -6,7 +6,7 @@ use egui::{
     Color32, ColorImage, Mesh, Rect, Rgba, Shape, TextureHandle, TextureOptions, pos2, vec2,
 };
 use felis_client_core::{ImageDraw, ImageLayout, ImageShadow, ShadowScreen};
-use felis_grid::ScreenBuffer;
+use felis_grid::{Grid, ScreenBuffer};
 use felis_render_core::display_list::{AtlasKind, RowPaint};
 use felis_render_core::glyphs::{
     AtlasView as _, GLYPH_ATLAS_SIDE, GlyphIndex, GridWalker, ShapeFrame, color_atlas_side,
@@ -19,8 +19,9 @@ use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::screen_text::ScreenText;
 use omotty_core::domain::scroll::{PromptJump, Scroll};
-use omotty_core::port::terminals::{PasteTooLong, Start, Terminal, Terminals};
+use omotty_core::port::terminals::{History, PasteTooLong, Start, Terminal, Terminals};
 use omotty_felis::daemon::Daemon;
+use omotty_felis::history::History as Rows;
 use omotty_felis::key_event::AltKey;
 use omotty_felis::screen_text::screen_text;
 use omotty_felis::session::Session;
@@ -34,6 +35,17 @@ pub struct TerminalPane {
     picture: Picture,
     grid: Option<(u16, u16)>,
     alt: AltKey,
+    /// The text the snapshot under a copy mode was taken of.
+    held: ScreenText,
+    /// What a copy mode moves over, once it goes past the snapshot.
+    frozen: Option<Frozen>,
+}
+
+/// The history a copy mode moves over, and which part of it the picture shows.
+struct Frozen {
+    rows: Rows,
+    /// The first of the rows in the picture, or `None` while the picture is still that of the snapshot.
+    pictured: Option<usize>,
 }
 
 /// What a terminal draws, built from its screen and kept until it is built again.
@@ -115,6 +127,8 @@ impl Terminals for TerminalSpawner {
             } else {
                 AltKey::Modifies
             },
+            held: ScreenText::default(),
+            frozen: None,
         })
     }
 
@@ -152,7 +166,28 @@ impl Terminal for TerminalPane {
         // Without the terminal's own cursor, as copy mode draws its own.
         self.picture
             .rebuild(shadow, || self.session.images(), false);
+        self.held = text.clone();
         text
+    }
+
+    fn read_history(&self) {
+        self.session.read_history();
+    }
+
+    fn take_history(&mut self) -> Option<History> {
+        let (text, rows) = self.session.take_history()?;
+        let shadow = self.session.shadow();
+        let fits = rows.cols() == shadow.screen().cols()
+            && rows.len() >= usize::from(shadow.screen().rows());
+        let below = usize::try_from(shadow.viewport()).unwrap_or(usize::MAX);
+        drop(shadow);
+        fits.then(|| {
+            self.frozen = Some(Frozen {
+                rows,
+                pictured: None,
+            });
+            History { text, below }
+        })
     }
 }
 
@@ -169,14 +204,60 @@ impl TerminalPane {
         focused: bool,
         copy_mode: Option<&CopyMode>,
     ) {
-        if copy_mode.is_none() {
-            self.picture
-                .rebuild(self.session.shadow(), || self.session.images(), focused);
+        match copy_mode {
+            Some(copy_mode) => self.picture_rows(copy_mode.top()),
+            None => {
+                self.thaw();
+                self.picture
+                    .rebuild(self.session.shadow(), || self.session.images(), focused);
+            }
         }
         self.picture.draw(painter, rect, pixels_per_point);
         if let Some(copy_mode) = copy_mode {
             self.picture
                 .draw_copy_mode(painter, rect, pixels_per_point, copy_mode);
+        }
+    }
+
+    /// Has the picture show the rows of the history from `top` on, if a copy mode moves over one.
+    fn picture_rows(&mut self, top: usize) {
+        let Some(frozen) = &mut self.frozen else {
+            return;
+        };
+        if frozen.pictured == Some(top) {
+            return;
+        }
+        let shadow = self.session.shadow();
+        let height = shadow.screen().rows();
+        let reverse_video = shadow.reverse_video();
+        drop(shadow);
+        let grid = frozen.rows.screen(top, height);
+        let first = frozen.pictured.replace(top).is_none();
+        // The picture of the snapshot is kept for as long as it shows the same rows, because the history comes without the images.
+        if first && same_text(&screen_text(grid.screen()), &self.held) {
+            return;
+        }
+        let rows = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+        let below = frozen.rows.len().saturating_sub(top + usize::from(height));
+        self.picture.show_cells_only(
+            grid.screen(),
+            View {
+                below: rows(below),
+                total: rows(frozen.rows.len()),
+                reverse_video,
+                cursor_visible: false,
+            },
+        );
+    }
+
+    /// Lets go of the history a copy mode moved over.
+    fn thaw(&mut self) {
+        if let Some(frozen) = self.frozen.take() {
+            // One read for a copy mode that was left before it came.
+            self.session.take_history();
+            if frozen.pictured.is_some() {
+                self.picture.forget_walk();
+            }
         }
     }
 
@@ -240,6 +321,26 @@ impl Picture {
         drop(shadow);
         self.image_textures
             .sync(&images, self.image_layout.live_images());
+    }
+
+    /// Builds the picture from `screen`, which is another one than the last time, and leaves the images out.
+    fn show_cells_only(&mut self, screen: &ScreenBuffer, view: View) {
+        self.forget_walk();
+        self.build_cells(screen, view);
+        self.image_layout = ImageLayout::new();
+    }
+
+    /// Has the next screen be walked in full rather than only where it says it changed, as it does not know what another screen left in the picture.
+    // By walking a screen of another size, which is all felis-render-core offers to that end.
+    fn forget_walk(&mut self) {
+        let blank = Grid::new(1, 1);
+        self.walker.walk(
+            &mut self.index,
+            blank.screen(),
+            &mut self.shaper,
+            &[],
+            &mut self.shape_frame,
+        );
     }
 
     /// Builds the cells of the picture from `screen`, uploading the glyphs it needs.
@@ -400,6 +501,10 @@ impl Picture {
             Some(mesh)
         })
     }
+}
+
+fn same_text(a: &ScreenText, b: &ScreenText) -> bool {
+    a.rows.len() == b.rows.len() && a.rows.iter().zip(&b.rows).all(|(a, b)| a.reads_as(b))
 }
 
 /// How opaque the shade over the cells selected in copy mode is.

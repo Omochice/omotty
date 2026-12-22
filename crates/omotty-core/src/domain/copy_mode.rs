@@ -1,6 +1,7 @@
 //! A cursor moved over the text of a terminal's screen by Vim's motions, selecting text to copy.
 
 use std::iter::Peekable;
+use std::ops::Range;
 
 use crate::domain::screen_text::{Position, ScreenText, TextCell};
 
@@ -25,9 +26,9 @@ pub enum Motion {
     PreviousWord,
     /// To the end of this word or the next, as `e` moves.
     WordEnd,
-    /// Half the screen's rows down, as Ctrl+D moves.
+    /// Half the screen's rows down, taking the screen along, as Ctrl+D moves.
     HalfScreenDown,
-    /// Half the screen's rows up, as Ctrl+U moves.
+    /// Half the screen's rows up, taking the screen along, as Ctrl+U moves.
     HalfScreenUp,
 }
 
@@ -43,7 +44,7 @@ pub enum SelectionKind {
 /// Columns `first` to `last` of one row, both included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowSpan {
-    /// The row.
+    /// The row, from the top of the screen.
     pub row: usize,
     /// The leftmost column.
     pub first: usize,
@@ -51,10 +52,16 @@ pub struct RowSpan {
     pub last: usize,
 }
 
-/// The cursor and the selection over a terminal's text held still.
+/// The cursor and the selection over a terminal's text held still, of which a screenful is shown.
 #[derive(Debug)]
 pub struct CopyMode {
     text: ScreenText,
+    /// The first row of the text on screen.
+    top: usize,
+    /// How many rows the screen has.
+    height: usize,
+    /// Whether the text holds everything the terminal showed rather than its screen alone.
+    whole: bool,
     /// Always the first cell of a character, never a spacer.
     cursor: Position,
     want: Want,
@@ -126,6 +133,9 @@ impl CopyMode {
         let col = text.cursor.col.min(text.width(row).saturating_sub(1));
         let (col, _) = text.char_span(Position { row, col });
         Self {
+            top: 0,
+            height: text.rows.len(),
+            whole: false,
             text,
             cursor: Position { row, col },
             want: Want::Column(col),
@@ -133,11 +143,54 @@ impl CopyMode {
         }
     }
 
+    /// Goes on over `history`, everything the terminal showed, of which the text so far is the screenful with `below` rows under it.
+    ///
+    /// The cursor and the selection stay on the cells they are on.
+    pub fn widen(&mut self, history: ScreenText, below: usize) {
+        let above = history.rows.len().saturating_sub(self.height + below);
+        let above = self.nearest_match(&history, above).unwrap_or(above);
+        self.top += above;
+        self.cursor.row += above;
+        if let Some(selection) = &mut self.selection {
+            selection.anchor.row += above;
+        }
+        self.text = history;
+        self.whole = true;
+        // The program may have written over the screen since, and left the middle of a wide character under the cursor.
+        self.cursor = self.lead(self.cursor.row, self.cursor.col);
+    }
+
+    /// Whether the text holds everything the terminal showed already.
+    pub fn is_whole(&self) -> bool {
+        self.whole
+    }
+
+    /// The row of `history` closest to `expected` from which on it reads as the text so far.
+    // Looked for rather than trusted to be `expected`, because a program that goes on writing pushes rows up between the moment the screen was held and the moment the history was read.
+    fn nearest_match(&self, history: &ScreenText, expected: usize) -> Option<usize> {
+        let last = history.rows.len().checked_sub(self.height)?;
+        let reads_the_same = |&from: &usize| {
+            let there = &history.rows[from..from + self.height];
+            there
+                .iter()
+                .zip(&self.text.rows)
+                .all(|(there, here)| there.reads_as(here))
+        };
+        (0..=last)
+            .filter(reads_the_same)
+            .min_by_key(|from| from.abs_diff(expected))
+    }
+
+    /// The first row of the text on screen.
+    pub fn top(&self) -> usize {
+        self.top
+    }
+
     /// The cells of the character under the cursor.
     pub fn cursor(&self) -> RowSpan {
         let (first, last) = self.text.char_span(self.cursor);
         RowSpan {
-            row: self.cursor.row,
+            row: self.cursor.row - self.top,
             first,
             last,
         }
@@ -166,12 +219,27 @@ impl CopyMode {
             Motion::NextWord => self.land(self.next_word()),
             Motion::PreviousWord => self.land(self.previous_word()),
             Motion::WordEnd => self.land(self.word_end()),
-            Motion::HalfScreenDown => {
-                let last = self.text.rows.len().saturating_sub(1);
-                self.go_to_row((row + self.half_screen()).min(last));
-            }
-            Motion::HalfScreenUp => self.go_to_row(row.saturating_sub(self.half_screen())),
+            Motion::HalfScreenDown => self.scroll_down(self.half_screen()),
+            Motion::HalfScreenUp => self.scroll_up(self.half_screen()),
         }
+        self.keep_cursor_on_screen();
+    }
+
+    fn scroll_down(&mut self, rows: usize) {
+        let len = self.text.rows.len();
+        self.top = (self.top + rows).min(len.saturating_sub(self.height));
+        self.go_to_row((self.cursor.row + rows).min(len.saturating_sub(1)));
+    }
+
+    fn scroll_up(&mut self, rows: usize) {
+        self.top = self.top.saturating_sub(rows);
+        self.go_to_row(self.cursor.row.saturating_sub(rows));
+    }
+
+    fn keep_cursor_on_screen(&mut self) {
+        let row = self.cursor.row;
+        let bottom_at_cursor = (row + 1).saturating_sub(self.height.max(1));
+        self.top = self.top.clamp(bottom_at_cursor, row);
     }
 
     /// Starts selecting `kind`-wise from the cursor, stops selecting when a `kind` selection is under way, or makes the one under way `kind`.
@@ -186,15 +254,24 @@ impl CopyMode {
         };
     }
 
-    /// The cells selected, row by row from the top.
+    /// The cells selected on screen, row by row from the top.
     pub fn selection(&self) -> Vec<RowSpan> {
+        let mut spans = self.selected_rows(self.top..self.top + self.height);
+        for span in &mut spans {
+            span.row -= self.top;
+        }
+        spans
+    }
+
+    /// The cells selected in `rows` of the text, whose rows the spans count by.
+    fn selected_rows(&self, rows: Range<usize>) -> Vec<RowSpan> {
         let Some(selection) = self.selection else {
             return Vec::new();
         };
         let start = selection.anchor.min(self.cursor);
         let end = selection.anchor.max(self.cursor);
         let (_, end_last) = self.text.char_span(end);
-        (start.row..=end.row)
+        (start.row.max(rows.start)..(end.row + 1).min(rows.end))
             .map(|row| {
                 let row_last = self.text.width(row).saturating_sub(1);
                 let (first, last) = match selection.kind {
@@ -214,7 +291,7 @@ impl CopyMode {
     /// Rows join with a line break, and lose the blanks at their end, unless the row ran on into the next one.
     pub fn selected_text(&self) -> Option<String> {
         self.selection?;
-        let spans = self.selection();
+        let spans = self.selected_rows(0..self.text.rows.len());
         let mut out = String::new();
         for (index, span) in spans.iter().enumerate() {
             let mut line = String::new();
@@ -254,7 +331,7 @@ impl CopyMode {
 
     /// Half the rows of the screen, and one row where the screen is too short to halve, so the keys still move.
     fn half_screen(&self) -> usize {
-        (self.text.rows.len() / 2).max(1)
+        (self.height / 2).max(1)
     }
 
     fn go_to_row(&mut self, row: usize) {
@@ -532,6 +609,107 @@ mod tests {
             trail(&text, at(3, 1), HalfScreenUp, 2),
             vec![at(1, 1), at(0, 1)]
         );
+    }
+
+    /// The rows "0", "1" and so on up to `count` of them, on a screen two cells wide.
+    fn numbered(count: usize) -> ScreenText {
+        let rows: Vec<String> = (0..count).map(|row| row.to_string()).collect();
+        let rows: Vec<_> = rows.iter().map(|row| hard(row)).collect();
+        screen(2, &rows)
+    }
+
+    /// Copy mode on a screen of three rows, with the cursor in the middle, over a history of ten rows of which `below` lie under the screen.
+    fn widened(below: usize) -> CopyMode {
+        let history = numbered(10);
+        let mut shown = history.clone();
+        shown.rows = history.rows[7 - below..10 - below].to_vec();
+        let mut mode = mode_at(shown, at(1, 0));
+        mode.widen(history, below);
+        mode
+    }
+
+    #[test]
+    fn widening_keeps_the_screen_the_cursor_and_the_selection_where_they_are() {
+        for below in [0, 4, 7] {
+            let mode = widened(below);
+            assert_eq!(mode.top(), 7 - below);
+            assert_eq!(place(&mode), at(1, 0));
+        }
+        let mut mode = mode_at(screen(2, &[hard("8"), hard("9")]), at(0, 0));
+        mode.toggle_selection(SelectionKind::Rows);
+        mode.go(Down);
+        mode.widen(numbered(10), 0);
+        assert_eq!(mode.selection(), vec![span(0, 0, 1), span(1, 0, 1)]);
+        assert_eq!(mode.selected_text().as_deref(), Some("8\n9"));
+    }
+
+    #[test]
+    fn rows_written_after_the_screen_was_held_are_found_to_be_below_it() {
+        let mut mode = mode_at(screen(2, &[hard("4"), hard("5")]), at(0, 0));
+        mode.widen(numbered(10), 0);
+        assert_eq!(mode.top(), 4);
+    }
+
+    #[test]
+    fn of_two_places_reading_the_same_the_one_closest_to_the_screen_is_taken() {
+        let history = screen(1, &[hard("a"), hard("a"), hard("b"), hard("a"), hard("c")]);
+        let mut mode = mode_at(screen(1, &[hard("a")]), at(0, 0));
+        mode.widen(history, 0);
+        assert_eq!(mode.top(), 3);
+    }
+
+    #[test]
+    fn a_screen_written_over_since_is_taken_to_be_where_it_was() {
+        let mut mode = mode_at(screen(4, &[hard("abc"), hard("d")]), at(0, 2));
+        mode.widen(screen(4, &[hard("0"), hard("a字"), hard("d")]), 0);
+        assert_eq!(mode.top(), 1);
+        assert_eq!(mode.cursor(), span(0, 1, 2));
+    }
+
+    #[test]
+    fn the_screen_follows_the_cursor_over_the_history_and_stops_at_its_ends() {
+        let mut mode = widened(4);
+        assert_eq!(go(&mut mode, &[Up]), at(0, 0));
+        assert_eq!(mode.top(), 3);
+        assert_eq!(go(&mut mode, &[Up]), at(0, 0));
+        assert_eq!(mode.top(), 2);
+        assert_eq!(go(&mut mode, &[Down, Down, Down]), at(2, 0));
+        assert_eq!(mode.top(), 3);
+        for _ in 0..20 {
+            mode.go(Down);
+        }
+        assert_eq!((mode.top(), place(&mode)), (7, at(2, 0)));
+        for _ in 0..20 {
+            mode.go(Up);
+        }
+        assert_eq!((mode.top(), place(&mode)), (0, at(0, 0)));
+    }
+
+    #[test]
+    fn half_a_screen_up_and_down_takes_the_screen_along_until_only_the_cursor_can_go_on() {
+        let mut mode = widened(0);
+        assert_eq!(go(&mut mode, &[HalfScreenUp]), at(1, 0));
+        assert_eq!(mode.top(), 6);
+        for _ in 0..6 {
+            mode.go(HalfScreenUp);
+        }
+        assert_eq!((mode.top(), place(&mode)), (0, at(1, 0)));
+        assert_eq!(go(&mut mode, &[HalfScreenUp]), at(0, 0));
+    }
+
+    #[test]
+    fn a_selection_reaches_past_the_screen_but_only_its_part_on_screen_is_shown() {
+        let mut mode = widened(0);
+        mode.toggle_selection(SelectionKind::Characters);
+        for _ in 0..4 {
+            mode.go(Up);
+        }
+        assert_eq!(mode.top(), 4);
+        assert_eq!(
+            mode.selection(),
+            vec![span(0, 0, 1), span(1, 0, 1), span(2, 0, 1)]
+        );
+        assert_eq!(mode.selected_text().as_deref(), Some("4\n5\n6\n7\n8"));
     }
 
     #[test]

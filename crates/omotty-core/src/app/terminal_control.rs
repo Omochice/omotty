@@ -7,7 +7,7 @@ use crate::domain::key_stroke::KeyStroke;
 use crate::domain::scroll::Scroll;
 use crate::domain::terminal_keys::TerminalAction;
 use crate::port::clipboard::Clipboard;
-use crate::port::terminals::{Lost, PasteTooLong, Terminal};
+use crate::port::terminals::{History, Lost, PasteTooLong, Terminal};
 
 /// Where a key press on a terminal went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +62,7 @@ impl TerminalControl {
             return Ok(match action {
                 Some(TerminalAction::CopyMode) => {
                     self.copy_mode = Some(CopyMode::new(terminal.snapshot()));
+                    terminal.read_history();
                     Pressed::EnteredCopyMode
                 }
                 _ if self.lost.is_some() => {
@@ -122,6 +123,19 @@ impl TerminalControl {
         self.copy_mode = None;
     }
 
+    /// Has copy mode go on over the history `terminal` read for it.
+    pub fn history_read(&mut self, terminal: &mut impl Terminal) {
+        // The one read for an earlier copy mode may arrive first and serves as well, and the one after it is left alone, as the cursor would have to be found in it all over again.
+        if self.copy_mode.as_ref().is_some_and(CopyMode::is_whole) {
+            return;
+        }
+        // Taken even when copy mode was left meanwhile, as the terminal would hold on to it otherwise.
+        let history = terminal.take_history();
+        if let (Some(copy_mode), Some(History { text, below })) = (&mut self.copy_mode, history) {
+            copy_mode.widen(text, below);
+        }
+    }
+
     /// Notes that the terminal lost its session, whose last screen it goes on showing.
     pub fn lose(&mut self, lost: Lost) {
         self.lost = Some(lost);
@@ -150,7 +164,7 @@ impl TerminalControl {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use super::*;
@@ -162,6 +176,7 @@ mod tests {
     use crate::domain::screen_text::tests::{at, hard, screen};
     use crate::domain::scroll::PromptJump;
     use crate::domain::strip_keys::{ALT, CMD, Modifiers};
+    use crate::port::terminals::History;
 
     #[derive(Default)]
     struct FakeTerminal {
@@ -170,6 +185,8 @@ mod tests {
         pasted: RefCell<Vec<String>>,
         scrolled: RefCell<Vec<Scroll>>,
         jumped: RefCell<Vec<PromptJump>>,
+        history: Option<History>,
+        reads: Cell<usize>,
         full: bool,
     }
 
@@ -200,6 +217,14 @@ mod tests {
 
         fn snapshot(&mut self) -> ScreenText {
             self.screen.clone()
+        }
+
+        fn read_history(&self) {
+            self.reads.set(self.reads.get() + 1);
+        }
+
+        fn take_history(&mut self) -> Option<History> {
+            self.history.take()
         }
     }
 
@@ -314,6 +339,45 @@ mod tests {
         let pressed = rig.press(None, &typed("q", ALT));
         assert_eq!(pressed, Ok(Pressed::Terminal));
         assert_eq!(rig.cursor(), None);
+    }
+
+    /// The history "old", "foo bar" and so on, whose screen is [`two_rows`].
+    fn history() -> History {
+        let mut text = screen(12, &[hard("old")]);
+        text.rows.extend(two_rows().rows);
+        History { text, below: 0 }
+    }
+
+    #[test]
+    fn copy_mode_goes_on_over_the_history_once_it_is_read() {
+        let mut rig = rig(two_rows());
+        rig.enter();
+        assert_eq!(rig.terminal.reads.get(), 1);
+        rig.terminal.history = Some(history());
+        rig.control.history_read(&mut rig.terminal);
+        rig.type_keys("kk0vey");
+        assert_eq!(rig.copied(), vec!["old".to_owned()]);
+    }
+
+    #[test]
+    fn a_history_read_for_an_earlier_copy_mode_is_not_followed_by_another() {
+        let mut rig = rig(two_rows());
+        rig.enter();
+        rig.terminal.history = Some(history());
+        rig.control.history_read(&mut rig.terminal);
+        rig.terminal.history = Some(history());
+        rig.control.history_read(&mut rig.terminal);
+        assert!(rig.terminal.history.is_some());
+        assert_eq!(rig.control.copy_mode().map(CopyMode::top), Some(1));
+    }
+
+    #[test]
+    fn a_history_arriving_after_copy_mode_was_left_changes_nothing() {
+        let mut rig = rig(two_rows());
+        rig.terminal.history = Some(history());
+        rig.control.history_read(&mut rig.terminal);
+        assert!(rig.control.copy_mode().is_none());
+        assert!(rig.terminal.history.is_none());
     }
 
     #[test]

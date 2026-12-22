@@ -41,6 +41,15 @@ pub struct Lost {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasteTooLong;
 
+/// Everything a terminal showed, its screen included.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    /// The rows from the oldest to the bottom of the screen.
+    pub text: ScreenText,
+    /// How many of the rows lie under those shown, as a terminal scrolled back has them.
+    pub below: usize,
+}
+
 /// A terminal shown in one column.
 pub trait Terminal {
     /// The daemon's id for the session shown, once the daemon has created it or attached to it.
@@ -67,6 +76,15 @@ pub trait Terminal {
     ///
     /// The terminal keeps the picture of that very screen to show under the copy mode, so that what is picked out of the text is what the user sees.
     fn snapshot(&mut self) -> ScreenText;
+
+    /// Starts reading everything the terminal showed, which arrives as [`AppEvent::HistoryRead`](crate::port::event::AppEvent::HistoryRead), or never when it cannot be read.
+    // Told of rather than waited for, because thousands of rows take longer to come than a frame may take.
+    fn read_history(&self);
+
+    /// The history read last, or `None` when none was read since the last call or the screen has another size by now.
+    ///
+    /// From here on the picture under a copy mode is that of the rows the copy mode has on screen, counted from the top of this history.
+    fn take_history(&mut self) -> Option<History>;
 }
 
 /// Opens and ends the terminals of a window.

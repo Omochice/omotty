@@ -1,7 +1,7 @@
 //! One felis session mirrored over its own daemon connection.
 
 use std::cell::Cell;
-use std::sync::{Arc, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::Context as _;
 use felis_client_core::local_socket::resolve_local_socket;
@@ -12,12 +12,14 @@ use felis_protocol::messages::{InputMsg, RequestedDims};
 use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::parked_sessions::{ListedSession, sessions_to_reattach};
+use omotty_core::domain::screen_text::ScreenText;
 use omotty_core::domain::scroll::{PromptJump, Scroll};
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::{PasteTooLong, Start};
 use tokio::sync::mpsc;
 
+use crate::history::History;
 use crate::key_event::{AltKey, key_event};
 use crate::link::{self, Mirror};
 use crate::viewport;
@@ -31,6 +33,10 @@ pub struct Session {
     input: mpsc::UnboundedSender<InputMsg>,
     runtime: tokio::runtime::Handle,
     id: Arc<OnceLock<u128>>,
+    events: Arc<dyn EventSink>,
+    pane: PaneId,
+    /// The history read last and its text, until it is taken.
+    history: Arc<Mutex<Option<(ScreenText, History)>>>,
     /// Where the scrolling asked for so far leads, which the shadow screen shows only once the daemon has answered.
     intent: Cell<ViewportIntent>,
 }
@@ -52,12 +58,13 @@ impl Session {
         let task_mirror = mirror.clone();
         let id = Arc::new(OnceLock::new());
         let task_id = Arc::clone(&id);
+        let task_events = Arc::clone(&events);
         runtime.spawn(async move {
             let end = link::run(
                 task_mirror,
                 &task_id,
                 input_rx,
-                &*events,
+                &*task_events,
                 start,
                 RequestedDims {
                     rows: u32::from(rows),
@@ -68,7 +75,7 @@ impl Session {
             )
             .await;
             if let Some(end) = end {
-                let _ = events.send(AppEvent::SessionEnded { pane, end });
+                let _ = task_events.send(AppEvent::SessionEnded { pane, end });
             }
         });
         Self {
@@ -76,6 +83,9 @@ impl Session {
             input: input_tx,
             runtime: runtime.clone(),
             id,
+            events,
+            pane,
+            history: Arc::default(),
             intent: Cell::default(),
         }
     }
@@ -138,6 +148,40 @@ impl Session {
         intent.note(&request);
         self.intent.set(intent);
         let _ = self.input.send(request);
+    }
+
+    /// Reads everything the session showed, announcing it with an event once [`Self::take_history`] has it.
+    ///
+    /// A history that cannot be read is logged and never announced.
+    pub fn read_history(&self) {
+        let Some(&session) = self.id.get() else {
+            return;
+        };
+        let cols = self.shadow().screen().cols();
+        let (slot, events, pane) = (
+            Arc::clone(&self.history),
+            Arc::clone(&self.events),
+            self.pane,
+        );
+        self.runtime.spawn(async move {
+            match History::read(session, cols).await {
+                Ok(history) => {
+                    // Read here rather than when it is taken, because laying out thousands of rows would hold up a frame.
+                    let text = history.text();
+                    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((text, history));
+                    let _ = events.send(AppEvent::HistoryRead { pane });
+                }
+                Err(err) => eprintln!("omotty: {err:#}"),
+            }
+        });
+    }
+
+    /// The history read last with its text, unless it was taken before.
+    pub fn take_history(&self) -> Option<(ScreenText, History)> {
+        self.history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// Asks the daemon to resize the session to the given cell grid.
