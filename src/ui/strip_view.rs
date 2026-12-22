@@ -33,6 +33,9 @@ const BORDER: f32 = 2.0;
 const FOCUSED_BORDER: Color32 = Color32::from_rgb(0x4c, 0x8b, 0xf5);
 const BORDER_COLOR: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
 
+/// How much of the window's height the terminal over the columns takes, as the rest shows what it was brought up over.
+const DROP_DOWN_SHARE: f32 = 0.5;
+
 /// How far the strip of one window is scrolled, what the UI keeps of its page columns, and where the pointer is.
 pub struct StripView {
     offset: f32,
@@ -58,7 +61,7 @@ impl StripView {
         }
     }
 
-    /// Lays the columns of `app` out across `ui`'s whole area and paints every one in view.
+    /// Lays the columns of `app` out across `ui`'s whole area and paints every one in view, with the terminal over them on top.
     pub fn paint(&mut self, app: &mut WindowApp, ui: &egui::Ui) {
         app.list_columns_on_the_dashboard();
         let area = ui.max_rect();
@@ -72,6 +75,7 @@ impl StripView {
         let layout = strip.layout(area.width());
         let focused = strip.focused_index();
         let height = (area.height() - 2.0 * GAP).max(0.0);
+        let covered = app.drop_down().is_some();
         let (panes, state) = app.panes_mut();
         let columns = layout.columns.iter().zip(panes);
         let mut prompt_action = None;
@@ -79,7 +83,7 @@ impl StripView {
         let mut searching = false;
         let mut areas = Vec::new();
         for (index, (placement, pane)) in columns.enumerate() {
-            let is_focused = index == focused;
+            let is_focused = index == focused && !covered;
             // Told before the visibility check, because Servo keeps a page's focus until told otherwise and a page scrolled out of view is never painted.
             if let Pane::Page { view, .. } = pane {
                 view.set_focused(is_focused);
@@ -153,6 +157,34 @@ impl StripView {
                 shows,
             });
         }
+        if let Some(Pane::Terminal {
+            id,
+            view,
+            control,
+            origin,
+        }) = app.drop_down_mut()
+        {
+            let outer = drop_down_rect(area);
+            // What lies behind the window may show through a terminal, but not the columns, which would run into its text.
+            painter.rect_filled(outer, 0.0, view.background());
+            let border = Stroke::new(BORDER, FOCUSED_BORDER);
+            painter.rect_stroke(outer, 0.0, border, StrokeKind::Inside);
+            let inner = outer.shrink(BORDER);
+            let search = &mut self.search;
+            let prompt = paint_terminal(view, control, origin, search, &painter, inner, true);
+            if let Some(shown) = prompt {
+                searching = true;
+                prompt_action = shown.inner.or(prompt_action);
+                prompt_px = Some(shown.response.rect * pixels_per_point);
+            }
+            let shows = Shows::Terminal {
+                pane: *id,
+                grid: view.cells(inner, pixels_per_point),
+            };
+            // Ahead of the columns it lies over, as the pointer is on the first area it is in.
+            let column = core_rect(outer * pixels_per_point);
+            areas.insert(0, Area { column, shows });
+        }
         if !searching {
             self.search.hide();
         }
@@ -181,12 +213,7 @@ impl StripView {
             Pane::Terminal { .. } | Pane::Dashboard => None,
         });
         self.pages.prepare(pages, device, renderer);
-        let strip = app.strip();
-        self.pointer.forget_closed(|pane| {
-            strip
-                .items()
-                .any(|item| matches!(item, Pane::Page { id, .. } | Pane::Terminal { id, .. } if *id == pane))
-        });
+        self.pointer.forget_closed(|pane| app.has_pane(pane));
     }
 
     /// Moves the pointer over the column under it, or over the one a held button was pressed on wherever the pointer is.
@@ -284,6 +311,11 @@ fn settle(
     }
     // A page with something new to show asks for its own redraw.
     false
+}
+
+/// Where the terminal over the columns lies in the window's `area`, in points.
+fn drop_down_rect(area: Rect) -> Rect {
+    Rect::from_min_size(area.min, area.size() * vec2(1.0, DROP_DOWN_SHARE))
 }
 
 /// Paints a terminal into `rect` with all that is open over it, and returns the prompt a search is typed in as it was shown, if one is open.

@@ -1,5 +1,6 @@
 //! The strip of one window as the app runs it: key presses, daemon events, and opening and closing columns.
 
+mod dropping_down;
 mod pointing;
 
 use std::fmt;
@@ -143,6 +144,28 @@ impl Origin {
             "the session is gone: {} · Enter runs {command} again · Escape starts a new shell",
             lost.reason
         ))
+    }
+}
+
+/// Whether what `action` does is seen in the columns.
+fn is_among_columns(action: StripAction) -> bool {
+    match action {
+        StripAction::FocusLeft
+        | StripAction::FocusRight
+        | StripAction::MoveLeft
+        | StripAction::MoveRight
+        | StripAction::CycleWidth
+        | StripAction::Open
+        | StripAction::OpenPage
+        | StripAction::FocusNumber(_)
+        | StripAction::FocusDashboard
+        | StripAction::FocusPrevious
+        | StripAction::BringBack => true,
+        // What the finder is asked for puts the terminal away, and not before anything is.
+        StripAction::FindColumn
+        | StripAction::Close
+        | StripAction::FontSize(_)
+        | StripAction::DropDown => false,
     }
 }
 
@@ -311,7 +334,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         };
         problems.extend(app.restore(restore::columns(recalled, sessions))?);
         if app.workspace.strip().len() == 1 {
-            app.open_new_terminal()?;
+            app.open_new_terminal(app.new_shell_directory())?;
         }
         app.follow_focus();
         Ok((app, problems))
@@ -433,13 +456,13 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.window_focused = focused;
     }
 
-    /// Focuses the column named `pane`, staying put when no column has that name.
+    /// Focuses the column named `pane`, putting away the terminal over the columns, or stays put when no column has that name.
     pub fn focus_pane(&mut self, pane: PaneId) {
         self.workspace.focus_where(|item| item.id() == Some(pane));
         self.follow_focus();
     }
 
-    /// Acts on the prompt open over the focused column and closes it; nothing happens when no prompt is open.
+    /// Acts on the prompt open over the pane that has the keys and closes it; nothing happens when no prompt is open.
     pub fn submit_prompt(&mut self) {
         match self.workspace.focused_mut() {
             Some(Pane::Page { view, control, .. }) => control.submit(view.as_ref()),
@@ -452,7 +475,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
     }
 
-    /// Closes the prompt open over the focused column, and whatever else is open over a page.
+    /// Closes the prompt open over the pane that has the keys, and whatever else is open over a page.
     pub fn dismiss_prompt(&mut self) {
         match self.workspace.focused_mut() {
             Some(Pane::Page { control, .. }) => control.dismiss(),
@@ -465,7 +488,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
     }
 
-    /// The text of the prompt open over the focused column, for the UI to edit in place.
+    /// The text of the prompt open over the pane that has the keys, for the UI to edit in place.
     pub fn prompt_mut(&mut self) -> Option<&mut String> {
         match self.workspace.focused_mut()? {
             Pane::Page { control, .. } => control.prompt_mut(),
@@ -484,6 +507,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     pub fn open_page(&mut self, url: Url) -> Result<(), P::Error> {
         let id = self.ids.allocate();
         let view = Box::new(self.pages.open(id, url)?);
+        self.workspace.drop_down_mut().put_away();
         self.workspace.strip_mut().open(Pane::Page {
             id,
             view,
@@ -633,6 +657,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.workspace.strip()
     }
 
+    /// Whether a column or the terminal over them is named `pane`.
+    pub fn has_pane(&self, pane: PaneId) -> bool {
+        self.workspace.panes().any(|item| item.id() == Some(pane))
+    }
+
     /// The panes from left to right for painting, with the dashboard state the dashboard column shows.
     pub fn panes_mut(
         &mut self,
@@ -717,7 +746,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Opens what a program in the terminal showing `asker` wants in a column right of that terminal, leaving the focus where it is.
     fn open_for_program(&mut self, asker: u128, wanted: Wanted) -> Answer {
-        let Some(index) = self.index_of_session(asker) else {
+        // Beside the column under it, as the terminal over the columns has no place among them.
+        let under = || self.workspace.strip().focused_index();
+        let index = self
+            .index_of_session(asker)
+            .or_else(|| self.drops_down(asker).then(under));
+        let Some(index) = index else {
             return Answer::NotHere;
         };
         let strip = self.workspace.strip();
@@ -775,7 +809,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             .position(|item| item.session() == Some(session))
     }
 
-    /// Where the user looks, as seen from the terminal showing `session`, or `None` when no column shows it.
+    /// Where the user looks, as seen from the terminal showing `session`, or `None` when no terminal here shows it.
     fn gaze(&self, session: u128) -> Option<Gaze> {
         let shows = |pane: &PaneOf<T, P>| pane.session() == Some(session);
         if !self.workspace.panes().any(shows) {
@@ -790,9 +824,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         })
     }
 
-    /// Closes the column of the terminal named `pane` when its shell exited, and keeps the column with its last screen when the session was lost or ran a command.
+    /// Closes the terminal named `pane` when its shell exited, and keeps it with its last screen when the session was lost or ran a command.
     ///
-    /// A pane no longer in the strip, such as one already closed by the user, is ignored.
+    /// A pane that is gone, such as one already closed by the user, is ignored.
     fn session_ended(&mut self, pane: PaneId, end: SessionEnd) -> Flow {
         if let SessionEnd::Lost(lost) = end {
             for item in self.workspace.panes_mut() {
@@ -803,6 +837,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                     break;
                 }
             }
+            return Flow::Continue;
+        }
+        let over = self.workspace.drop_down().held();
+        if over.and_then(Pane::terminal_id) == Some(pane) {
+            self.close_drop_down();
             return Flow::Continue;
         }
         let Some(index) = self
@@ -1069,16 +1108,24 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     fn apply(&mut self, action: StripAction) -> KeyResult<T, P, C> {
+        let directory = self.new_shell_directory();
+        // Out of the way of what happens among the columns, which it would hide.
+        if is_among_columns(action) {
+            self.workspace.drop_down_mut().put_away();
+        }
         match action {
             StripAction::FocusLeft => self.workspace.strip_mut().focus_left(),
             StripAction::FocusRight => self.workspace.strip_mut().focus_right(),
             StripAction::MoveLeft => self.workspace.strip_mut().move_left(),
             StripAction::MoveRight => self.workspace.strip_mut().move_right(),
             StripAction::CycleWidth => self.workspace.strip_mut().cycle_width(),
-            StripAction::Open => self.open_new_terminal().map_err(KeyFailed::Terminal)?,
+            StripAction::Open => self
+                .open_new_terminal(directory)
+                .map_err(KeyFailed::Terminal)?,
             StripAction::OpenPage => self
                 .open_page(self.settings.home.clone())
                 .map_err(KeyFailed::Page)?,
+            StripAction::Close if self.drop_down().is_some() => self.close_drop_down(),
             StripAction::Close => return Ok(self.close_focused()),
             StripAction::FontSize(change) => self.change_font_size(change),
             StripAction::FocusNumber(number) => self.focus_number(number),
@@ -1090,6 +1137,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             }
             StripAction::FindColumn => self.open_finder(),
             StripAction::BringBack => return self.bring_back(),
+            StripAction::DropDown => self.toggle_drop_down().map_err(KeyFailed::Terminal)?,
         }
         Ok(Flow::Continue)
     }
@@ -1124,8 +1172,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Opens a terminal on a new session whose shell starts where the shell of the focused terminal is.
-    fn open_new_terminal(&mut self) -> Result<(), T::Error> {
-        let cwd = self.new_shell_directory();
+    fn open_new_terminal(&mut self, cwd: Option<PathBuf>) -> Result<(), T::Error> {
         let terminal = self.terminal(Start::Create { cwd })?;
         self.workspace.strip_mut().open(terminal);
         Ok(())
@@ -2202,6 +2249,17 @@ mod tests {
         report_cwd(&mut app, &log, "file://box/srv/my%20notes");
         press(&mut app, ALT, "c");
         assert_eq!(last_start(&log), Some(create_in("/srv/my notes")));
+    }
+
+    #[test]
+    fn a_new_terminal_starts_in_the_directory_of_the_one_over_the_columns() {
+        let (mut app, log) = app_with_drop_down();
+        app.handle(AppEvent::Cwd(CwdChange {
+            session: 7,
+            cwd: Some("file:///srv/over".to_owned()),
+        }));
+        press(&mut app, ALT, "c");
+        assert_eq!(last_start(&log), Some(create_in("/srv/over")));
     }
 
     #[test]
@@ -3574,5 +3632,137 @@ mod tests {
             Some(KeyFailed::Clipboard(Unreachable))
         );
         assert_eq!(in_copy_mode(&app), 1);
+    }
+
+    /// An app with the terminal over the columns in sight, and the log of its terminals, that one last.
+    fn app_with_drop_down() -> (App, Shared<Log>) {
+        let (mut app, log) = app_with(&[4]);
+        log.borrow().sessions[0].set(Some(4));
+        press(&mut app, ALT, "t");
+        log.borrow().sessions[1].set(Some(7));
+        (app, log)
+    }
+
+    #[test]
+    fn a_terminal_comes_up_over_the_columns_and_is_put_away_with_its_session_running() {
+        let (mut app, log) = app_with_drop_down();
+        assert_eq!(app.drop_down().and_then(Pane::session), Some(7));
+        assert_eq!(app.strip().len(), 2);
+        press(&mut app, ALT, "t");
+        assert!(app.drop_down().is_none());
+        press(&mut app, ALT, "t");
+        assert_eq!(app.drop_down().and_then(Pane::session), Some(7));
+        assert_eq!(log.borrow().opened.len(), 2);
+        assert!(log.borrow().destroyed.is_empty());
+    }
+
+    #[test]
+    fn the_terminal_over_the_columns_starts_where_the_focused_one_is() {
+        let (mut app, log) = app_with(&[4]);
+        log.borrow().sessions[0].set(Some(4));
+        report_cwd(&mut app, &log, "file:///srv/a");
+        press(&mut app, ALT, "t");
+        assert_eq!(last_start(&log), Some(create_in("/srv/a")));
+    }
+
+    #[test]
+    fn a_terminal_that_cannot_be_opened_over_the_columns_is_an_error() {
+        let (mut app, log) = app_with(&[4]);
+        log.borrow_mut().refuse_next_open = true;
+        let outcome = app.key(Some(chord(ALT, "t")), &stroke(typed("t")));
+        assert_eq!(outcome, Err(KeyFailed::Terminal(Refused)));
+        assert!(app.drop_down().is_none());
+    }
+
+    #[test]
+    fn closing_the_terminal_over_the_columns_ends_its_session_and_leaves_the_columns() {
+        let (mut app, log) = app_with_drop_down();
+        press(&mut app, CMD, "w");
+        assert_eq!(log.borrow().destroyed, vec![7]);
+        assert_eq!(app.strip().len(), 2);
+        press(&mut app, ALT, "t");
+        assert_eq!(log.borrow().opened.len(), 3);
+    }
+
+    #[test]
+    fn the_terminal_over_the_columns_goes_when_its_shell_exits() {
+        let (mut app, log) = app_with_drop_down();
+        let (pane, _) = log.borrow().opened[1].clone();
+        assert_eq!(
+            end_session(&mut app, pane, SessionEnd::Exited),
+            Flow::Continue
+        );
+        assert!(app.drop_down().is_none());
+        assert_eq!(app.strip().len(), 2);
+        assert_eq!(log.borrow().destroyed, vec![7]);
+    }
+
+    #[test]
+    fn the_terminal_over_the_columns_that_lost_its_session_gets_another_with_enter() {
+        let (mut app, log) = app_with_drop_down();
+        let (pane, _) = log.borrow().opened[1].clone();
+        let lost = Lost {
+            reason: "gone".to_owned(),
+            may_go_on: true,
+        };
+        end_session(&mut app, pane, SessionEnd::Lost(lost));
+        let enter = KeyInput {
+            key: Key::Enter,
+            ..typed("\r")
+        };
+        app.key(None, &stroke(enter)).unwrap();
+        assert_eq!(log.borrow().opened[2], (pane, Start::Attach(7)));
+        assert_eq!(app.strip().len(), 2);
+    }
+
+    #[test]
+    fn asking_for_something_among_the_columns_puts_the_terminal_over_them_away() {
+        for key in ["h", "f", "c", "b"] {
+            let (mut app, _log) = app_with_drop_down();
+            press(&mut app, ALT, key);
+            assert!(app.drop_down().is_none(), "{key}");
+        }
+        let (mut app, _log) = app_with_drop_down();
+        app.open_page(home()).unwrap();
+        assert!(app.drop_down().is_none());
+    }
+
+    #[test]
+    fn the_terminal_over_the_columns_takes_the_font_size_and_stays() {
+        let (mut app, log) = app_with_drop_down();
+        press(&mut app, CMD, "=");
+        assert_eq!(font_sizes(&log), vec![15.0, 15.0]);
+        assert!(app.drop_down().is_some());
+    }
+
+    #[test]
+    fn a_prompt_over_a_column_closes_when_the_terminal_over_it_comes_up() {
+        let (mut app, _log, _pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        press(&mut app, Modifiers::default(), "o");
+        press(&mut app, ALT, "t");
+        assert_eq!(app.prompt_mut(), None);
+        press(&mut app, ALT, "t");
+        assert_eq!(app.prompt_mut(), None);
+    }
+
+    #[test]
+    fn a_search_is_typed_into_the_terminal_over_the_columns() {
+        let (mut app, _log) = app_with_drop_down();
+        press(&mut app, CMD, "f");
+        app.prompt_mut().unwrap().push_str("foo");
+        press(&mut app, ALT, "t");
+        press(&mut app, ALT, "t");
+        assert_eq!(app.prompt_mut(), None);
+    }
+
+    #[test]
+    fn a_program_in_the_terminal_over_the_columns_opens_columns_beside_the_one_under_it() {
+        let (mut app, _log) = app_with_drop_down();
+        assert_eq!(ask(&mut app, 7, Wanted::Page(home())), Some(Answer::Opened));
+        assert!(matches!(
+            app.strip().items().nth(2),
+            Some(Pane::Page { .. })
+        ));
     }
 }
