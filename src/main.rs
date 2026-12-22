@@ -12,6 +12,7 @@ mod session_environment;
 mod system_clipboard;
 mod system_notifier;
 mod ui;
+mod xdg;
 
 use std::process::ExitCode;
 use std::sync::Arc;
