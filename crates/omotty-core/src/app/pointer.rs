@@ -447,6 +447,7 @@ mod tests {
     use crate::app::fake_default_browser::FakeDefaultBrowser;
     use crate::app::fake_notifier::FakeNotifier;
     use crate::app::fake_page::{FakePages, PageLog};
+    use crate::app::fake_strip_store::left_behind;
     use crate::app::fake_terminals::{Call, FakeTerminals, TerminalLog};
     use crate::app::strip_app::{Flow, Pane};
     use crate::app::terminal_control::Reading;
@@ -454,7 +455,6 @@ mod tests {
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{Code, KeyCode, KeyStroke};
     use crate::domain::mouse_report::MouseReport;
-    use crate::domain::parked_sessions::tests::listed;
     use crate::domain::screen_text::tests::{at, hard, screen};
     use crate::domain::scroll::Scroll;
     use crate::domain::settings::Settings;
@@ -496,7 +496,7 @@ mod tests {
     fn rig() -> Rig {
         let log = Rc::new(RefCell::new(TerminalLog::default()));
         let pages = Rc::new(RefCell::new(PageLog::default()));
-        let mut app = StripApp::start(
+        let (mut app, _) = StripApp::start(
             FakeTerminals(Rc::clone(&log)),
             FakePages(Rc::clone(&pages)),
             FakeClipboard(Rc::default()),
@@ -509,7 +509,7 @@ mod tests {
                 home: None,
                 host: "box".to_owned(),
             },
-            listed(&[1, 2]),
+            left_behind(&[1, 2]),
         )
         .unwrap_or_else(|_| panic!("the fake opens every terminal"));
         let home = Url::parse("https://example.test/").unwrap();

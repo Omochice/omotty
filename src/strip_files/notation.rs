@@ -1,0 +1,225 @@
+//! How the columns of a window are written down.
+//!
+//! ```json
+//! {
+//!   "version": 1,
+//!   "columns": [
+//!     { "width": "half", "shows": "dashboard" },
+//!     { "width": "full", "shows": { "terminal": { "session": "0190…", "command": ["make", "test"] } } },
+//!     { "width": "half", "shows": { "page": "https://example.com/" } }
+//!   ],
+//!   "focused": 1,
+//!   "closing": []
+//! }
+//! ```
+
+use anyhow::Context as _;
+use omotty_core::domain::strip::{Column, Width};
+use omotty_core::port::pages::Url;
+use omotty_core::port::strip_store::{SavedPane, SavedStrip, SavedTerminal};
+use omotty_core::port::terminals::Command;
+use serde::{Deserialize, Serialize};
+
+/// Raised when a file of the version before can no longer be read as one of this version.
+const VERSION: u32 = 1;
+
+#[derive(Deserialize)]
+struct Versioned {
+    version: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StripText {
+    version: u32,
+    columns: Vec<ColumnText>,
+    focused: usize,
+    closing: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ColumnText {
+    width: WidthText,
+    shows: PaneText,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum WidthText {
+    OneThird,
+    Half,
+    TwoThirds,
+    Full,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum PaneText {
+    Dashboard,
+    Terminal(TerminalText),
+    Page(String),
+}
+
+#[derive(Serialize, Deserialize)]
+struct TerminalText {
+    /// In hexadecimal, as felis names a session, because JSON readers lose digits of a number this long.
+    session: String,
+    /// The program and its arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command: Option<Vec<String>>,
+}
+
+/// `strip` as text for [`strip`] to read.
+pub fn text(strip: &SavedStrip) -> String {
+    let columns = strip.columns.iter().map(|column| ColumnText {
+        width: match column.width {
+            Width::OneThird => WidthText::OneThird,
+            Width::Half => WidthText::Half,
+            Width::TwoThirds => WidthText::TwoThirds,
+            Width::Full => WidthText::Full,
+        },
+        shows: match &column.item {
+            SavedPane::Dashboard => PaneText::Dashboard,
+            SavedPane::Terminal(terminal) => PaneText::Terminal(terminal_text(terminal)),
+            SavedPane::Page(url) => PaneText::Page(url.to_string()),
+        },
+    });
+    let written = StripText {
+        version: VERSION,
+        columns: columns.collect(),
+        focused: strip.focused,
+        closing: strip.closing.iter().copied().map(session_text).collect(),
+    };
+    serde_json::to_string_pretty(&written).expect("it holds nothing but text and numbers")
+}
+
+fn terminal_text(terminal: &SavedTerminal) -> TerminalText {
+    TerminalText {
+        session: session_text(terminal.session),
+        command: terminal.command.as_ref().map(|command| {
+            let program = std::iter::once(&command.program);
+            program.chain(&command.args).cloned().collect()
+        }),
+    }
+}
+
+fn session_text(session: u128) -> String {
+    format!("{session:032x}")
+}
+
+/// The strip that `text` is the notation of.
+///
+/// # Errors
+/// Fails when `text` is no such notation, or that of another version.
+pub fn strip(text: &str) -> anyhow::Result<SavedStrip> {
+    let Versioned { version } = serde_json::from_str(text)?;
+    anyhow::ensure!(version == VERSION, "it is of version {version}");
+    let written: StripText = serde_json::from_str(text)?;
+    Ok(SavedStrip {
+        columns: written
+            .columns
+            .into_iter()
+            .map(column)
+            .collect::<anyhow::Result<_>>()?,
+        focused: written.focused,
+        closing: written
+            .closing
+            .iter()
+            .map(|id| session(id))
+            .collect::<anyhow::Result<_>>()?,
+    })
+}
+
+fn column(written: ColumnText) -> anyhow::Result<Column<SavedPane>> {
+    Ok(Column {
+        width: match written.width {
+            WidthText::OneThird => Width::OneThird,
+            WidthText::Half => Width::Half,
+            WidthText::TwoThirds => Width::TwoThirds,
+            WidthText::Full => Width::Full,
+        },
+        item: match written.shows {
+            PaneText::Dashboard => SavedPane::Dashboard,
+            PaneText::Terminal(terminal) => SavedPane::Terminal(SavedTerminal {
+                session: session(&terminal.session)?,
+                command: terminal.command.map(command).transpose()?,
+            }),
+            PaneText::Page(address) => SavedPane::Page(
+                Url::parse(&address).with_context(|| format!("{address} is no address"))?,
+            ),
+        },
+    })
+}
+
+fn session(id: &str) -> anyhow::Result<u128> {
+    u128::from_str_radix(id, 16).with_context(|| format!("{id} is no session"))
+}
+
+fn command(words: Vec<String>) -> anyhow::Result<Command> {
+    let mut words = words.into_iter();
+    Ok(Command {
+        program: words.next().context("a command has no program")?,
+        args: words.collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn every_kind() -> SavedStrip {
+        let column = |width, item| Column { item, width };
+        SavedStrip {
+            columns: vec![
+                column(Width::OneThird, SavedPane::attached_to(7)),
+                column(Width::Half, SavedPane::Dashboard),
+                column(
+                    Width::TwoThirds,
+                    SavedPane::Terminal(SavedTerminal {
+                        session: u128::MAX,
+                        command: Some(Command {
+                            program: "claude".to_owned(),
+                            args: vec!["say \"hi\"\n".to_owned(), String::new()],
+                        }),
+                    }),
+                ),
+                column(
+                    Width::Full,
+                    SavedPane::Page(Url::parse("https://example.test/a?b#c").unwrap()),
+                ),
+            ],
+            focused: 2,
+            closing: vec![1],
+        }
+    }
+
+    #[test]
+    fn a_strip_is_read_as_it_was_written() {
+        assert_eq!(strip(&text(&every_kind())).unwrap(), every_kind());
+    }
+
+    #[test]
+    fn what_is_no_strip_is_an_error() {
+        for (told, broken) in [
+            ("empty", String::new()),
+            ("no json", "columns".to_owned()),
+            ("cut short", text(&every_kind()).split_off(40)),
+            (
+                "no session",
+                text(&every_kind()).replace("0000000000000007", "seven"),
+            ),
+            ("no address", text(&every_kind()).replace("https:", "")),
+            (
+                "no width",
+                text(&every_kind()).replace("one-third", "narrow"),
+            ),
+        ] {
+            assert!(strip(&broken).is_err(), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_strip_of_another_version_is_an_error_that_says_so() {
+        let err = strip("{\"version\": 2, \"rows\": []}").unwrap_err();
+        assert_eq!(err.to_string(), "it is of version 2");
+    }
+}

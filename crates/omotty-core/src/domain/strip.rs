@@ -86,6 +86,17 @@ impl<T> Strip<T> {
         }
     }
 
+    /// A strip of `columns` with the one at `focused` focused, or the last one when there is no such column.
+    pub fn of(columns: Vec<Column<T>>, focused: usize) -> Self {
+        let focused = focused.min(columns.len().saturating_sub(1));
+        Self { columns, focused }
+    }
+
+    /// Takes the strip apart into its columns, from left to right.
+    pub fn into_columns(self) -> Vec<Column<T>> {
+        self.columns
+    }
+
     /// The number of columns.
     pub fn len(&self) -> usize {
         self.columns.len()
@@ -327,6 +338,16 @@ mod tests {
             assert_eq!(items_of(&strip), items);
             assert_eq!(strip.focused(), Some(&"b"), "right of {index}");
         }
+    }
+
+    #[test]
+    fn a_strip_made_of_columns_focuses_the_last_when_there_is_none_to_focus() {
+        let columns = strip_of(&["a", "b"]).into_columns();
+        for (wanted, focused) in [(0, 0), (1, 1), (7, 1)] {
+            let strip = Strip::of(columns.clone(), wanted);
+            assert_eq!(strip.focused_index(), focused);
+        }
+        assert_eq!(Strip::<&str>::of(Vec::new(), 3).focused(), None);
     }
 
     #[test]
