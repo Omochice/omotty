@@ -1,8 +1,10 @@
 //! The keys omotty itself answers to on a terminal, ahead of the PTY.
 
 mod pointing;
+mod selecting;
 
 pub use pointing::{Spot, Wheel};
+pub use selecting::SelectStep;
 
 use crate::app::copying::{After, Copying};
 use crate::app::link_hints::{LinkHints, LinkPick};
@@ -17,6 +19,7 @@ use crate::domain::wheel::WheelRemainder;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Url;
 use crate::port::terminals::{History, Lost, PasteTooLong, Terminal};
+use selecting::Selecting;
 
 /// Where a key press on a terminal went.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,12 +62,13 @@ pub enum Reading {
     Links(LinkHints),
 }
 
-/// What omotty keeps of one terminal apart from the terminal itself: what the user reads it with, how it lost its session, and how far the wheel is on its way to the next line.
+/// What omotty keeps of one terminal apart from the terminal itself: what the user reads it with, how it lost its session, how far the wheel is on its way to the next line, and what the pointer is about to select.
 #[derive(Debug, Default)]
 pub struct TerminalControl {
     reading: Option<Reading>,
     lost: Option<Lost>,
     wheel: WheelRemainder,
+    selecting: Selecting,
 }
 
 impl TerminalControl {
@@ -185,6 +189,7 @@ impl TerminalControl {
     /// Lets go of what the user reads the terminal with, if anything.
     pub fn leave(&mut self) {
         self.reading = None;
+        self.selecting = Selecting::default();
     }
 
     /// Has copy mode go on over the history `terminal` read for it.

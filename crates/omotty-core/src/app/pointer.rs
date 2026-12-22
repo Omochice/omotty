@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use crate::app::strip_app::StripApp;
-use crate::app::terminal_control::{Spot, Wheel};
+use crate::app::terminal_control::{SelectStep, Spot, Wheel};
 use crate::domain::cell_grid::CellGrid;
 use crate::domain::click_streak::ClickStreak;
 use crate::domain::geometry::{Point, Rect};
@@ -85,12 +85,14 @@ enum Holder {
     Page(PaneId),
     /// The program in the terminal of this column.
     Program(PaneId),
+    /// The selection made in the terminal of this column.
+    Selection(PaneId),
 }
 
 impl Holder {
     fn pane(self) -> PaneId {
         match self {
-            Self::Page(pane) | Self::Program(pane) => pane,
+            Self::Page(pane) | Self::Program(pane) | Self::Selection(pane) => pane,
         }
     }
 }
@@ -140,6 +142,7 @@ impl Pointer {
 
     /// Moves the pointer to `at`, which the page or the program under it hears of, or the one a held button was pressed on wherever the pointer is.
     ///
+    /// With the left button held over a terminal whose program does not have the pointer, it selects text.
     /// A program hears of it only once the pointer is on another cell.
     pub fn moved<T: Terminals, P: Pages, C: Clipboard>(
         &mut self,
@@ -151,6 +154,12 @@ impl Pointer {
         let (held, pane) = match self.held.first() {
             Some((_, &Holder::Page(pane))) => return self.nearest(pane).into(),
             Some((button, &Holder::Program(pane))) => (Some(button), pane),
+            Some((_, &Holder::Selection(pane))) => {
+                return match self.spot(pane) {
+                    Some(spot) => select(app, pane, SelectStep::Drag(spot.cell())),
+                    None => Outcome::Nothing,
+                };
+            }
             None => match self.area().map(|area| &area.shows) {
                 Some(&Shows::Terminal { pane, .. }) if app.program_has_pointer(pane, modifiers) => {
                     (None, pane)
@@ -188,11 +197,14 @@ impl Pointer {
             return Outcome::Nothing;
         };
         match &area.shows {
-            &Shows::Terminal { pane, .. } => {
+            &Shows::Terminal { pane, grid } => {
                 app.focus_pane(pane);
                 if app.program_has_pointer(pane, modifiers) {
                     self.held.press(button, Holder::Program(pane));
                     self.report(app, pane, pressed, modifiers);
+                } else if button == PointerButton::Left {
+                    self.held.press(button, Holder::Selection(pane));
+                    select(app, pane, SelectStep::Press(grid.nearest_cell(self.at)));
                 }
             }
             &Shows::Page { pane, .. } => {
@@ -246,6 +258,10 @@ impl Pointer {
                 self.report(app, pane, action, modifiers);
                 Outcome::Nothing
             }
+            Holder::Selection(pane) if action == MouseAction::Release(PointerButton::Left) => {
+                select(app, pane, SelectStep::Release)
+            }
+            Holder::Selection(_) => Outcome::Nothing,
         }
     }
 
@@ -323,6 +339,19 @@ impl Pointer {
             }),
             _ => None,
         })
+    }
+}
+
+/// Takes `step` towards a selection on the terminal in `pane`.
+fn select<T: Terminals, P: Pages, C: Clipboard>(
+    app: &mut StripApp<T, P, C>,
+    pane: PaneId,
+    step: SelectStep,
+) -> Outcome {
+    if app.select_on_terminal(pane, step) {
+        Outcome::Strip
+    } else {
+        Outcome::Nothing
     }
 }
 
@@ -556,7 +585,7 @@ mod tests {
         for (x, index) in [(DASHBOARD, 0), (FIRST, 1), (SECOND, 2), (PAGE, 3)] {
             for button in [Left, Right] {
                 let mut rig = rig();
-                rig.press_at(FIRST, 50.0, Left);
+                rig.click_at(FIRST, 50.0);
                 rig.press_at(x, 50.0, button);
                 assert_eq!(rig.focused(), index, "{x} {button:?}");
             }
@@ -857,6 +886,125 @@ mod tests {
         assert_eq!(reported(&rig), []);
     }
 
+    /// The strip with "one two" and "three" on the screen of its terminals.
+    fn rig_of_text() -> Rig {
+        let rig = rig();
+        rig.log.borrow_mut().screen = screen(9, &[hard("one two"), hard("three")]);
+        rig
+    }
+
+    /// The text selected in the copy mode of the first terminal, if that is on.
+    fn selected_text(rig: &Rig) -> Option<String> {
+        rig.copy_mode(0)?.selected_text()
+    }
+
+    /// The middle of the cell in column `col` of `row` of the first terminal.
+    fn cell_of_first(row: u8, col: u8) -> (f64, f64) {
+        let middle = |index, side| (f64::from(index) + 0.5) * side;
+        (102.0 + middle(col, 10.0), 2.0 + middle(row, 20.0))
+    }
+
+    /// Moves the pointer on to the cell `to` of the first terminal.
+    fn drag_on(rig: &mut Rig, to: (u8, u8)) -> Outcome {
+        let (x, y) = cell_of_first(to.0, to.1);
+        rig.move_to(x, y)
+    }
+
+    /// Presses the left button on the cell `from` of the first terminal and moves it to the cell `to`.
+    fn drag(rig: &mut Rig, from: (u8, u8), to: (u8, u8)) -> Outcome {
+        let (x, y) = cell_of_first(from.0, from.1);
+        rig.press_at(x, y, Left);
+        drag_on(rig, to)
+    }
+
+    #[test]
+    fn dragging_over_a_terminal_selects_text_that_stays_for_the_keys_of_copy_mode() {
+        let mut rig = rig_of_text();
+        assert_eq!(drag(&mut rig, (0, 4), (1, 1)), Outcome::Strip);
+        rig.release(Left);
+        assert_eq!(rig.focused(), 1);
+        assert_eq!(selected_text(&rig).as_deref(), Some("two\nth"));
+        rig.move_to(FIRST, 10.0);
+        rig.key("l", Modifiers::default());
+        assert_eq!(selected_text(&rig).as_deref(), Some("two\nthr"));
+    }
+
+    #[test]
+    fn a_click_alone_selects_nothing_and_leaves_the_terminal_running() {
+        let mut rig = rig_of_text();
+        rig.press_at(FIRST, 10.0, Left);
+        assert_eq!(rig.move_to(FIRST + 1.0, 11.0), Outcome::Nothing);
+        rig.release(Left);
+        assert!(rig.copy_mode(0).is_none());
+    }
+
+    #[test]
+    fn a_click_leaves_the_copy_mode_a_drag_started_and_keeps_the_one_a_key_started() {
+        let mut rig = rig_of_text();
+        drag(&mut rig, (0, 0), (0, 2));
+        rig.release(Left);
+        rig.click_at(FIRST, 10.0);
+        assert!(rig.copy_mode(0).is_none());
+        rig.key("q", ALT);
+        drag(&mut rig, (0, 0), (0, 2));
+        rig.release(Left);
+        rig.click_at(FIRST, 10.0);
+        assert_eq!(selected_text(&rig).as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn dragging_with_the_right_button_selects_nothing() {
+        let mut rig = rig_of_text();
+        rig.press_at(FIRST, 10.0, Right);
+        rig.move_to(FIRST + 20.0, 10.0);
+        assert!(rig.copy_mode(0).is_none());
+    }
+
+    #[test]
+    fn shift_selects_over_a_program_that_asked_for_the_mouse() {
+        let mut rig = rig_of_text();
+        rig.log.borrow_mut().modes.mouse = true;
+        rig.modifiers = SHIFT;
+        drag(&mut rig, (0, 0), (0, 2));
+        rig.modifiers = Modifiers::default();
+        drag_on(&mut rig, (0, 6));
+        assert_eq!(selected_text(&rig).as_deref(), Some("one two"));
+        assert_eq!(reported(&rig), []);
+    }
+
+    #[test]
+    fn a_drag_keeps_its_terminal_when_the_pointer_leaves_the_column() {
+        let mut rig = rig_of_text();
+        drag(&mut rig, (0, 4), (0, 5));
+        assert_eq!(rig.move_to(PAGE, 10.0), Outcome::Strip);
+        assert_eq!(rig.press(Right), Outcome::Nothing);
+        rig.release(Right);
+        rig.release(Left);
+        assert_eq!(selected_text(&rig).as_deref(), Some("two"));
+        assert!(matches!(rig.move_to(PAGE, 10.0), Outcome::Page(_)));
+    }
+
+    #[test]
+    fn a_drag_goes_on_selecting_nothing_once_copy_mode_was_left() {
+        let mut rig = rig_of_text();
+        drag(&mut rig, (0, 0), (0, 2));
+        rig.key("q", Modifiers::default());
+        assert!(rig.copy_mode(0).is_none());
+        assert_eq!(drag_on(&mut rig, (1, 2)), Outcome::Nothing);
+        rig.release(Left);
+        assert!(rig.copy_mode(0).is_none());
+    }
+
+    #[test]
+    fn dragging_over_labels_puts_copy_mode_in_their_place() {
+        let mut rig = rig();
+        rig.log.borrow_mut().screen = screen(20, &[hard("http://a.example/")]);
+        rig.app.focus_pane(rig.terminals[0]);
+        rig.key("o", ALT);
+        drag(&mut rig, (0, 0), (0, 3));
+        assert_eq!(selected_text(&rig).as_deref(), Some("http"));
+    }
+
     #[test]
     fn a_page_hears_of_the_wheel_and_the_dashboard_does_not() {
         let mut rig = rig();
@@ -872,7 +1020,7 @@ mod tests {
     #[test]
     fn a_press_beside_the_columns_leaves_the_focus() {
         let mut rig = rig();
-        rig.press_at(FIRST, 50.0, Left);
+        rig.click_at(FIRST, 50.0);
         rig.press_at(FIRST, 150.0, Left);
         assert_eq!(rig.focused(), 1);
     }
@@ -880,7 +1028,7 @@ mod tests {
     #[test]
     fn a_press_on_the_frame_of_a_page_focuses_it_without_the_page_hearing_of_it() {
         let mut rig = rig();
-        rig.press_at(FIRST, 50.0, Left);
+        rig.click_at(FIRST, 50.0);
         assert_eq!(rig.press_at(301.0, 50.0, Left), Outcome::Strip);
         assert_eq!(rig.focused(), 3);
         assert_eq!(rig.release(Left), Outcome::Nothing);

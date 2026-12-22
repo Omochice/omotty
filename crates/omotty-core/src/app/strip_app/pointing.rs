@@ -1,7 +1,7 @@
 //! What the pointer asks of the strip.
 
 use super::{Pane, StripApp};
-use crate::app::terminal_control::{Spot, TerminalControl, Wheel};
+use crate::app::terminal_control::{SelectStep, Spot, TerminalControl, Wheel};
 use crate::domain::mouse_report::MouseAction;
 use crate::domain::pane_id::PaneId;
 use crate::domain::strip_keys::Modifiers;
@@ -27,6 +27,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Scrolling it says as much of the user having looked at it as typing into it.
     pub fn wheel_on_terminal(&mut self, pane: PaneId, wheel: Wheel) -> bool {
         self.look_at(pane, |view, control| control.wheel(view, wheel))
+    }
+
+    /// Takes one step towards a selection on the terminal named `pane`, telling whether that changed anything.
+    pub fn select_on_terminal(&mut self, pane: PaneId, step: SelectStep) -> bool {
+        self.look_at(pane, |view, control| control.select(view, step))
     }
 
     /// Whether the presses and moves of the pointer over the terminal named `pane` are for its program.
