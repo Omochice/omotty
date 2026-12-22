@@ -37,4 +37,9 @@ pub enum AppEvent {
         /// The column of the page that asks.
         opener: PaneId,
     },
+    /// The page in column `pane` closed itself, as a script calling `window.close` does, and shows nothing new from now on.
+    PageClosed {
+        /// The column of the page.
+        pane: PaneId,
+    },
 }

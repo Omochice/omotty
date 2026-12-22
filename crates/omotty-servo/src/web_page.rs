@@ -429,6 +429,10 @@ impl WebViewDelegate for Delegate {
         }
     }
 
+    fn notify_closed(&self, _: WebView) {
+        let _ = self.events.send(AppEvent::PageClosed { pane: self.pane });
+    }
+
     fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
         let request = &load.request;
         // The top-level document is loaded whatever its host, because opening its address or following a link to it is asking for it.

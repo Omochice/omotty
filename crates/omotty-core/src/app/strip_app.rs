@@ -275,6 +275,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.open_requested_page(opener);
                 Flow::Continue
             }
+            AppEvent::PageClosed { pane } => self.page_closed(pane),
         }
     }
 
@@ -394,6 +395,22 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         };
         // Closed as the user would close it, because the daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
         self.close_column(index)
+    }
+
+    /// Closes the column of the page named `pane`, which closed itself.
+    ///
+    /// A pane no longer in the strip, such as one already closed by the user, is ignored.
+    fn page_closed(&mut self, pane: PaneId) -> Flow {
+        // Whoever opened it, because the engine has ended the page already and a column kept for it could only show its last picture.
+        let closed = self
+            .workspace
+            .strip()
+            .items()
+            .position(|item| matches!(item, Pane::Page { id, .. } if *id == pane));
+        match closed {
+            Some(index) => self.close_column(index),
+            None => Flow::Continue,
+        }
     }
 
     /// Closes the column at `index`, whose content ended by itself, leaving the focus where it is when another column has it.
@@ -1304,6 +1321,57 @@ mod tests {
         app.handle(AppEvent::PageRequested { opener });
         assert_eq!(pages.borrow().opened_for, vec![]);
         assert_eq!(app.strip().len(), 2);
+    }
+
+    /// Opens a page and another that it asks for, naming both.
+    fn open_page_with_a_requested_one(app: &mut App, pages: &RefCell<PageLog>) -> (PaneId, PaneId) {
+        open_page(app);
+        let (opener, _) = pages.borrow().opened[0].clone();
+        app.handle(AppEvent::PageRequested { opener });
+        let (requested, _) = pages.borrow().opened_for[0];
+        (opener, requested)
+    }
+
+    #[test]
+    fn a_page_another_asked_for_takes_its_column_along_when_it_closes_itself() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let (opener, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        let flow = app.handle(AppEvent::PageClosed { pane: requested });
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(pages.borrow().closed, vec![requested]);
+        assert_eq!(pane_ids(&app)[1..], [opener]);
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(opener));
+    }
+
+    #[test]
+    fn a_page_closing_itself_out_of_focus_leaves_the_focus_where_it_is() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let (_, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        press(&mut app, ALT, "c");
+        let focused = app.strip().focused().and_then(Pane::id);
+        app.handle(AppEvent::PageClosed { pane: requested });
+        assert_eq!(pages.borrow().closed, vec![requested]);
+        assert_eq!(app.strip().focused().and_then(Pane::id), focused);
+    }
+
+    #[test]
+    fn a_page_the_user_opened_takes_its_column_along_too() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let (pane, _) = pages.borrow().opened[0].clone();
+        assert_eq!(app.handle(AppEvent::PageClosed { pane }), Flow::Continue);
+        assert_eq!(pages.borrow().closed, vec![pane]);
+        assert_eq!(app.strip().len(), 2);
+    }
+
+    #[test]
+    fn a_page_that_closed_itself_after_its_column_did_changes_nothing() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let (_, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        press(&mut app, CMD, "w");
+        app.handle(AppEvent::PageClosed { pane: requested });
+        assert_eq!(pages.borrow().closed, vec![requested]);
+        assert_eq!(app.strip().len(), 3);
     }
 
     #[test]
