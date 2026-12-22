@@ -34,6 +34,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.look_at(pane, |view, control| control.select(view, step))
     }
 
+    /// Types the path of a file dropped on the window into the focused terminal, telling whether that is one that takes it.
+    pub fn drop_file(&mut self, path: &str) -> bool {
+        let focused = self.workspace.strip_mut().focused_mut();
+        let Some(pane) = focused.and_then(|pane| pane.terminal_id()) else {
+            return false;
+        };
+        self.look_at(pane, |view, control| control.drop_file(view, path))
+    }
+
     /// Whether the presses and moves of the pointer over the terminal named `pane` are for its program.
     pub fn program_has_pointer(&mut self, pane: PaneId, modifiers: Modifiers) -> bool {
         self.terminal_mut(pane)

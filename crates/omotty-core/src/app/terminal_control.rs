@@ -1,5 +1,6 @@
 //! The keys omotty itself answers to on a terminal, ahead of the PTY.
 
+mod dropping;
 mod pointing;
 mod selecting;
 

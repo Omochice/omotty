@@ -31,6 +31,7 @@ pub mod screen_text;
 pub mod scroll;
 pub mod sequences;
 pub mod settings;
+pub mod shell_word;
 pub mod strip;
 pub mod strip_keys;
 pub mod terminal_keys;

@@ -29,7 +29,9 @@ pub(crate) struct TerminalLog {
 /// One thing a fake terminal was asked to do.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Call {
+    Scroll(Scroll),
     ScrollLines(i32),
+    Paste(String),
     PagerKey(PagerKey, u32),
     Mouse(MouseReport),
 }
@@ -65,11 +67,14 @@ impl Terminal for FakeTerminal {
         self.record(Call::Mouse(report));
     }
 
-    fn paste(&self, _: String) -> Result<(), PasteTooLong> {
+    fn paste(&self, text: String) -> Result<(), PasteTooLong> {
+        self.record(Call::Paste(text));
         Ok(())
     }
 
-    fn scroll(&self, _: Scroll) {}
+    fn scroll(&self, scroll: Scroll) {
+        self.record(Call::Scroll(scroll));
+    }
 
     fn scroll_lines(&self, lines: i32) {
         self.record(Call::ScrollLines(lines));

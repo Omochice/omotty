@@ -399,6 +399,16 @@ impl ApplicationHandler<UserEvent> for App {
                     running.window.request_redraw();
                 }
             }
+            // Sent once for every file, and without the place it was dropped at.
+            // The pointer was last heard of before the drag began, so the focus says better which terminal is meant.
+            WindowEvent::DroppedFile(path) => {
+                if path
+                    .to_str()
+                    .is_some_and(|path| running.app.drop_file(path))
+                {
+                    running.window.request_redraw();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 match key(&mut running.app, &event, running.modifiers) {
                     Ok(Flow::Continue) => running.window.request_redraw(),

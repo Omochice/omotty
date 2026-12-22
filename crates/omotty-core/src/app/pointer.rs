@@ -451,6 +451,7 @@ mod tests {
     use crate::domain::key_stroke::{Code, KeyCode, KeyStroke};
     use crate::domain::mouse_report::MouseReport;
     use crate::domain::screen_text::tests::{at, hard, screen};
+    use crate::domain::scroll::Scroll;
     use crate::domain::settings::Settings;
     use crate::domain::strip_keys::{ALT, Chord, SHIFT};
     use crate::domain::working_dir::Locality;
@@ -827,15 +828,20 @@ mod tests {
         assert_eq!(rig.log.borrow().calls.len(), 1);
     }
 
-    #[test]
-    fn a_terminal_that_lost_its_session_scrolls_in_copy_mode_alone() {
-        let mut rig = rig();
+    /// Has the first terminal lose its session.
+    fn lose_first(rig: &mut Rig) {
         let end = SessionEnd::Lost(Lost {
             reason: "why".to_owned(),
             may_go_on: false,
         });
         let pane = rig.terminals[0];
         rig.app.handle(AppEvent::SessionEnded { pane, end });
+    }
+
+    #[test]
+    fn a_terminal_that_lost_its_session_scrolls_in_copy_mode_alone() {
+        let mut rig = rig();
+        lose_first(&mut rig);
         let turn = Turn::Notches(1.0);
         assert_eq!(rig.wheel_at(FIRST, turn), Outcome::Nothing);
         copy_mode_on(&mut rig, 0);
@@ -1152,6 +1158,41 @@ mod tests {
         rig.key("o", ALT);
         drag(&mut rig, (0, 0), (0, 3));
         assert_eq!(selected_text(&rig).as_deref(), Some("http"));
+    }
+
+    #[test]
+    fn files_dropped_together_are_typed_into_the_focused_terminal_in_one_line() {
+        let mut rig = rig();
+        copy_mode_on(&mut rig, 0);
+        assert!(rig.app.drop_file("/tmp/a b"));
+        assert!(rig.app.drop_file("/tmp/c"));
+        assert!(rig.copy_mode(0).is_none());
+        let bottom = Call::Scroll(Scroll::Bottom);
+        let typed = [
+            bottom.clone(),
+            Call::Paste("'/tmp/a b' ".to_owned()),
+            bottom,
+            Call::Paste("/tmp/c ".to_owned()),
+        ];
+        assert_eq!(rig.calls(), typed);
+        let first = rig.terminals[0];
+        assert!(
+            rig.log
+                .borrow()
+                .calls
+                .iter()
+                .all(|(pane, _)| *pane == first)
+        );
+    }
+
+    #[test]
+    fn a_file_dropped_without_a_terminal_to_take_it_goes_nowhere() {
+        let mut rig = rig();
+        assert!(!rig.app.drop_file("/tmp/a"));
+        lose_first(&mut rig);
+        rig.app.focus_pane(rig.terminals[0]);
+        assert!(!rig.app.drop_file("/tmp/a"));
+        assert_eq!(rig.calls(), []);
     }
 
     #[test]
