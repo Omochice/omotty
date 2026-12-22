@@ -698,8 +698,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         };
         // A key typed into a terminal rather than focus landing on it, because focus also passes over a terminal on the way to another and rests on one the user has walked away from.
         if let Some(session) = typed_into {
-            self.workspace.see_status(session);
-            self.attention.see(session);
+            self.see(session);
         }
         if reopen {
             self.reopen_focused().map_err(KeyFailed::Terminal)?;
@@ -712,6 +711,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 .focus_where(|pane| pane.terminal_id() == Some(picked));
         }
         Ok(Flow::Continue)
+    }
+
+    /// Notes that the user has looked at the terminal showing `session`.
+    fn see(&mut self, session: u128) {
+        self.workspace.see_status(session);
+        self.attention.see(session);
     }
 
     /// Closes what is open over every pane but the focused one, as a prompt, hints or copy mode belong to the pane being worked on.
