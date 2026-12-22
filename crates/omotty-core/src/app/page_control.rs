@@ -9,8 +9,9 @@ use crate::domain::geometry::Rect;
 use crate::domain::hints::{HintPicker, Pick};
 use crate::domain::key_input::Key;
 use crate::domain::key_stroke::{KeyCode, KeyStroke};
-use crate::domain::page_keys::PageCommand;
-use crate::domain::sequences::{Sequences, Typed, Typing};
+use crate::domain::page_keys::{PageCommand, PageKeys};
+use crate::domain::sequences::{Typed, Typing};
+use crate::domain::strip_keys::Chord;
 use crate::port::default_browser::DefaultBrowser;
 use crate::port::pages::{ClickablesRequest, Page};
 
@@ -61,13 +62,15 @@ pub struct PageControl {
 impl PageControl {
     /// Runs the command a key completes, or hands the key to `page` when it belongs there.
     ///
+    /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key.
     /// `bound` says which keys ask for which command, and `browser` is where a command shows the page outside the app.
     /// A release reaches the page only when its press did, so that the page sees every key it saw go down go up, and no other.
     pub fn key(
         &mut self,
         page: &impl Page,
         browser: &dyn DefaultBrowser,
-        bound: &Sequences<PageCommand>,
+        bound: &PageKeys,
+        chord: Option<Chord<'_>>,
         stroke: &KeyStroke,
     ) {
         if !stroke.pressed {
@@ -94,6 +97,11 @@ impl PageControl {
             }
             return;
         }
+        if let Some(command) = chord.and_then(|chord| bound.pressed.action(chord)) {
+            self.typing.cancel();
+            self.run(page, browser, command);
+            return;
+        }
         let modifiers = stroke.input.modifiers;
         let chorded = modifiers.control || modifiers.alt || modifiers.platform;
         let typed = match &stroke.input.key {
@@ -107,7 +115,7 @@ impl PageControl {
                 return;
             }
         };
-        match self.typing.press(bound, typed) {
+        match self.typing.press(&bound.typed, typed) {
             Typed::Complete(command) => self.run(page, browser, command),
             Typed::Begun => {}
             Typed::Unbound => self.forward(page, stroke),
@@ -237,7 +245,6 @@ mod tests {
     use crate::domain::geometry::Point;
     use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::Code;
-    use crate::domain::page_keys::page_sequences;
     use crate::domain::pane_id::PaneIds;
     use crate::domain::scroll::Scroll;
     use crate::domain::strip_keys::Modifiers;
@@ -252,6 +259,7 @@ mod tests {
     };
 
     struct Rig {
+        keys: PageKeys,
         control: PageControl,
         page: FakePage,
         state: Rc<PageState>,
@@ -263,6 +271,7 @@ mod tests {
         let log = Rc::new(RefCell::new(PageLog::default()));
         let (page, state) = FakePage::new(PaneIds::default().allocate(), Rc::clone(&log));
         Rig {
+            keys: PageKeys::default(),
             control: PageControl::default(),
             page,
             state,
@@ -273,8 +282,17 @@ mod tests {
 
     impl Rig {
         fn key(&mut self, stroke: &KeyStroke) {
+            let input = &stroke.input;
+            let chord = match &input.key {
+                Key::Character(text) => Some(text.as_str()),
+                key => key.name(),
+            }
+            .map(|key| Chord {
+                modifiers: input.modifiers,
+                key,
+            });
             self.control
-                .key(&self.page, &self.browser, &page_sequences(), stroke);
+                .key(&self.page, &self.browser, &self.keys, chord, stroke);
         }
 
         fn type_text(&mut self, text: &str) {
@@ -449,6 +467,26 @@ mod tests {
         rig.control.submit(&rig.page);
         assert_eq!(rig.calls(), vec![]);
         assert_eq!(rig.control.prompt_mut(), None);
+    }
+
+    #[test]
+    fn a_key_held_with_a_modifier_asks_for_what_the_user_bound_to_it() {
+        let mut rig = rig();
+        let chord = Chord {
+            modifiers: CONTROL,
+            key: "u",
+        };
+        rig.keys
+            .pressed
+            .bind(chord, PageCommand::Scroll(Scroll::HalfPageUp));
+        rig.type_text("g");
+        let control_u = with_modifiers("u", CONTROL);
+        rig.key(&control_u);
+        rig.type_text("g");
+        assert_eq!(rig.calls(), [Call::Scroll(Scroll::HalfPageUp)]);
+        rig.state.editing.set(true);
+        rig.key(&control_u);
+        assert_eq!(rig.forwarded(), [control_u]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The Vim-like keys a page answers to while nothing on it takes text, in the manner of Surfingkeys.
 
 use crate::domain::action_name::name_actions;
+use crate::domain::bindings::Bindings;
 use crate::domain::scroll::Scroll;
 use crate::domain::sequences::Sequences;
 
@@ -47,8 +48,25 @@ name_actions!(PageCommand {
     OpenOutside => "open-outside",
 });
 
-/// The key sequences bound to page commands unless the user says otherwise.
-pub fn page_sequences() -> Sequences<PageCommand> {
+/// The keys that ask for page commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageKeys {
+    /// Those that go by the text they type, one after another.
+    pub typed: Sequences<PageCommand>,
+    /// Those that go by the modifiers held with them, each by itself.
+    pub pressed: Bindings<PageCommand>,
+}
+
+impl Default for PageKeys {
+    fn default() -> Self {
+        Self {
+            typed: page_sequences(),
+            pressed: Bindings::new(&[]),
+        }
+    }
+}
+
+fn page_sequences() -> Sequences<PageCommand> {
     Sequences::new(&[
         ("j", PageCommand::Scroll(Scroll::StepDown)),
         ("k", PageCommand::Scroll(Scroll::StepUp)),

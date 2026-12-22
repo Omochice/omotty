@@ -450,6 +450,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                     view.as_ref(),
                     self.desktop.browser.as_ref(),
                     &self.settings.keys.page,
+                    None,
                     stroke,
                 );
             }
@@ -978,6 +979,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                     view.as_ref(),
                     self.desktop.browser.as_ref(),
                     &self.settings.keys.page,
+                    chord,
                     stroke,
                 );
                 None

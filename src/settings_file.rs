@@ -23,9 +23,10 @@
 //! [keys.terminal]
 //! "cmd+shift+c" = "copy-mode"
 //!
-//! # The keys of a page and of copy mode are named by the text they type.
+//! # The keys of a page and of copy mode are named by the text they type, unless a modifier is held with them.
 //! [keys.page]
 //! "ge" = "bottom"
+//! "ctrl+d" = "half-page-down"
 //!
 //! [keys.copy-mode]
 //! "y" = "unbind"
