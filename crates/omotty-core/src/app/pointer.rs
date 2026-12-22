@@ -249,13 +249,20 @@ mod tests {
     use crate::app::fake_notifier::FakeNotifier;
     use crate::app::fake_page::{FakePages, PageLog};
     use crate::app::fake_terminals::{Call, FakeTerminals, TerminalLog};
+    use crate::app::strip_app::{Flow, Pane};
+    use crate::app::terminal_control::Reading;
+    use crate::domain::copy_mode::CopyMode;
+    use crate::domain::key_input::{Key, KeyInput};
+    use crate::domain::key_stroke::{Code, KeyCode, KeyStroke};
     use crate::domain::pane_id::PaneIds;
+    use crate::domain::screen_text::tests::{hard, screen};
     use crate::domain::settings::Settings;
+    use crate::domain::strip_keys::{ALT, Chord, Modifiers};
     use crate::domain::working_dir::Locality;
     use crate::port::desktop::Desktop;
     use crate::port::event::AppEvent;
     use crate::port::pages::Url;
-    use crate::port::terminals::SessionEnd;
+    use crate::port::terminals::{History, Lost, SessionEnd};
     use PointerButton::{Left, Right};
 
     /// A strip of the dashboard, two terminals and a page, each 100 pixels wide and right of the one before, with the pointer over it.
@@ -362,6 +369,44 @@ mod tests {
             self.pointer.wheel(&mut self.app, turn)
         }
 
+        /// Presses the key typing `text` with `modifiers`.
+        fn key(&mut self, text: &str, modifiers: Modifiers) {
+            let stroke = KeyStroke {
+                input: KeyInput {
+                    key: Key::Character(text.to_owned()),
+                    text: Some(text.to_owned()),
+                    modifiers,
+                },
+                code: KeyCode(1),
+                position: Code::Unidentified,
+                pressed: true,
+                repeat: false,
+            };
+            let chord = Chord {
+                modifiers,
+                key: text,
+            };
+            assert_eq!(self.app.key(Some(chord), &stroke), Ok(Flow::Continue));
+        }
+
+        /// What the terminal `index` is read with, if with anything.
+        fn reading(&self, index: usize) -> Option<&Reading> {
+            self.app.strip().items().find_map(|item| match item {
+                Pane::Terminal { id, control, .. } if *id == self.terminals[index] => {
+                    control.reading()
+                }
+                _ => None,
+            })
+        }
+
+        /// The copy mode of the terminal `index`, if it is on.
+        fn copy_mode(&self, index: usize) -> Option<&CopyMode> {
+            match self.reading(index)? {
+                Reading::CopyMode(copying) => Some(copying.mode()),
+                Reading::Links(_) => None,
+            }
+        }
+
         fn click_at(&mut self, x: f64, y: f64) {
             self.press_at(x, y, Left);
             self.pointer.release(Left);
@@ -454,6 +499,59 @@ mod tests {
         let [first, second] = rig.terminals;
         let line = Call::ScrollLines(1);
         assert_eq!(scrolled, [(second, line.clone()), (first, line)]);
+    }
+
+    /// Has the terminal `index` go into copy mode by the key, on the rows "6" to "9" of a history of ten.
+    fn copy_mode_on(rig: &mut Rig, index: usize) {
+        let numbers: Vec<String> = (0..10).map(|row| row.to_string()).collect();
+        let rows: Vec<_> = numbers.iter().map(|row| hard(row)).collect();
+        rig.log.borrow_mut().screen = screen(9, &rows[6..]);
+        rig.log.borrow_mut().history = Some(History {
+            text: screen(9, &rows),
+            below: 0,
+        });
+        let pane = rig.terminals[index];
+        rig.app.focus_pane(pane);
+        rig.key("q", ALT);
+        rig.app.handle(AppEvent::HistoryRead { pane });
+    }
+
+    #[test]
+    fn in_copy_mode_the_wheel_moves_its_view_and_not_the_terminal() {
+        let mut rig = rig();
+        copy_mode_on(&mut rig, 0);
+        assert_eq!(rig.wheel_at(FIRST, Turn::Notches(1.0)), Outcome::Strip);
+        assert_eq!(rig.copy_mode(0).map(CopyMode::top), Some(3));
+        assert!(rig.log.borrow().calls.is_empty());
+    }
+
+    #[test]
+    fn labels_over_links_go_away_when_the_wheel_scrolls_the_links_from_under_them() {
+        let mut rig = rig();
+        rig.log.borrow_mut().screen = screen(20, &[hard("http://a.example/")]);
+        rig.app.focus_pane(rig.terminals[0]);
+        rig.key("o", ALT);
+        assert_eq!(rig.wheel_at(FIRST, Turn::Pixels(1.0)), Outcome::Nothing);
+        assert!(rig.reading(0).is_some());
+        assert_eq!(rig.wheel_at(FIRST, Turn::Notches(1.0)), Outcome::Strip);
+        assert!(rig.reading(0).is_none());
+        assert_eq!(rig.log.borrow().calls.len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_that_lost_its_session_scrolls_in_copy_mode_alone() {
+        let mut rig = rig();
+        let end = SessionEnd::Lost(Lost {
+            reason: "why".to_owned(),
+            may_go_on: false,
+        });
+        let pane = rig.terminals[0];
+        rig.app.handle(AppEvent::SessionEnded { pane, end });
+        let turn = Turn::Notches(1.0);
+        assert_eq!(rig.wheel_at(FIRST, turn), Outcome::Nothing);
+        copy_mode_on(&mut rig, 0);
+        assert_eq!(rig.wheel_at(FIRST, turn), Outcome::Strip);
+        assert!(rig.log.borrow().calls.is_empty());
     }
 
     #[test]

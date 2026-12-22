@@ -1,6 +1,6 @@
 //! What the pointer does on a terminal.
 
-use super::TerminalControl;
+use super::{Reading, TerminalControl};
 use crate::domain::wheel::Turn;
 use crate::port::terminals::Terminal;
 
@@ -16,19 +16,26 @@ pub struct Wheel {
 }
 
 impl TerminalControl {
-    /// Scrolls `terminal` through what it showed before, telling whether it did.
+    /// Scrolls `terminal` through what it showed before, or copy mode while that is on, telling whether it did.
     ///
-    /// A terminal without its session or held still for reading stays where it is.
+    /// Labels over the links go away, as they would no longer be where the links are.
+    /// A terminal without its session stays where it is out of copy mode.
     pub fn wheel(&mut self, terminal: &mut impl Terminal, wheel: Wheel) -> bool {
-        if self.reading.is_some() || self.lost.is_some() {
-            return false;
-        }
         let lines = self
             .wheel
             .steps(wheel.turn, wheel.lines_per_notch, wheel.cell_height);
-        if lines != 0 {
-            terminal.scroll_lines(lines);
+        if lines == 0 {
+            return false;
         }
-        lines != 0
+        let labelled = matches!(self.reading, Some(Reading::Links(_)));
+        if labelled {
+            self.leave();
+        }
+        match &mut self.reading {
+            Some(Reading::CopyMode(copying)) => copying.mode_mut().scroll(lines),
+            _ if self.lost.is_some() => return labelled,
+            _ => terminal.scroll_lines(lines),
+        }
+        true
     }
 }

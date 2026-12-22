@@ -17,6 +17,10 @@ pub(crate) struct TerminalLog {
     pub opened: Vec<PaneId>,
     /// What the terminals were asked to do, with the terminal asked.
     pub calls: Vec<(PaneId, Call)>,
+    /// What every terminal has on screen when its snapshot is taken.
+    pub screen: ScreenText,
+    /// What every terminal showed before and has on screen, for it to read.
+    pub history: Option<History>,
 }
 
 /// One thing a fake terminal was asked to do.
@@ -57,7 +61,7 @@ impl Terminal for FakeTerminal {
     fn jump_to_prompt(&self, _: PromptJump) {}
 
     fn snapshot(&mut self) -> ScreenText {
-        ScreenText::default()
+        self.log.borrow().screen.clone()
     }
 
     fn marked_links(&self) -> Vec<Link> {
@@ -67,7 +71,7 @@ impl Terminal for FakeTerminal {
     fn read_history(&self) {}
 
     fn take_history(&mut self) -> Option<History> {
-        None
+        self.log.borrow().history.clone()
     }
 
     fn set_font_size(&mut self, _: FontSize) {}
