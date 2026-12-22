@@ -742,7 +742,7 @@ mod tests {
         let mut rig = rig();
         let [first, second] = rig.terminals;
         rig.app.focus_pane(first);
-        let end = SessionEnd::Exited;
+        let end = SessionEnd::Exited { failed: false };
         rig.app.handle(AppEvent::SessionEnded { pane: first, end });
         rig.app.list_columns_on_the_dashboard();
         rig.click_at(DASHBOARD, 50.0);

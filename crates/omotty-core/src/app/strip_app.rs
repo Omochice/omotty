@@ -1749,7 +1749,7 @@ mod tests {
         let (mut app, log) = app_with(&[7, 9]);
         log.borrow().sessions[0].set(Some(7));
         let (pane, _) = log.borrow().opened[0];
-        let flow = end_session(&mut app, pane, SessionEnd::Exited);
+        let flow = end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         assert_eq!(flow, Flow::Continue);
         assert_eq!(log.borrow().destroyed, vec![7]);
         assert_eq!(app.strip().len(), 2);
@@ -1759,7 +1759,7 @@ mod tests {
     fn the_last_shell_exiting_leaves_the_dashboard_and_the_app_running() {
         let (mut app, log) = app_with(&[]);
         let (pane, _) = log.borrow().opened[0];
-        let flow = end_session(&mut app, pane, SessionEnd::Exited);
+        let flow = end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         assert_eq!(flow, Flow::Continue);
         assert_eq!(app.strip().len(), 1);
         assert!(matches!(app.strip().focused(), Some(Pane::Dashboard)));
@@ -1767,7 +1767,7 @@ mod tests {
 
     #[test]
     fn the_end_of_a_session_whose_column_is_already_gone_changes_nothing() {
-        for end in [SessionEnd::Exited, lost(true)] {
+        for end in [SessionEnd::Exited { failed: false }, lost(true)] {
             let (mut app, log) = app_with(&[]);
             log.borrow().sessions[0].set(Some(3));
             let (pane, _) = log.borrow().opened[0];
@@ -1883,7 +1883,7 @@ mod tests {
         press_enter(&mut app);
         assert_eq!(log.borrow().opened[2], (pane, run_make()));
         assert_eq!(told(&app), None);
-        end_session(&mut app, pane, SessionEnd::Exited);
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         assert_eq!(app.strip().len(), 3);
     }
 
@@ -1893,7 +1893,7 @@ mod tests {
         end_session(&mut app, pane, lost(false));
         press_escape(&mut app);
         assert_eq!(log.borrow().opened[2], (pane, create_in("/srv")));
-        end_session(&mut app, pane, SessionEnd::Exited);
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         assert_eq!(app.strip().len(), 2);
     }
 
@@ -1916,7 +1916,7 @@ mod tests {
         end_session(&mut app, pane, lost(true));
         press_enter(&mut app);
         assert_eq!(last_start(&log), Some(Start::Attach(5)));
-        end_session(&mut app, pane, SessionEnd::Exited);
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         assert_eq!(app.strip().len(), 3);
     }
 
@@ -2604,7 +2604,7 @@ mod tests {
         let (before, _) = log.borrow().opened[0];
         press(&mut app, CMD, "w");
         press(&mut app, CMD_SHIFT, "t");
-        end_session(&mut app, before, SessionEnd::Exited);
+        end_session(&mut app, before, SessionEnd::Exited { failed: false });
         assert_eq!(app.strip().len(), 2);
     }
 
@@ -2617,7 +2617,7 @@ mod tests {
         press(&mut app, CMD, "w");
         press(&mut app, CMD_SHIFT, "t");
         let (pane, _) = log.borrow().opened[2];
-        end_session(&mut app, pane, SessionEnd::Exited);
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         assert_eq!(app.strip().len(), 3);
     }
 
@@ -2629,7 +2629,7 @@ mod tests {
         let (page, _) = pages.borrow().opened[0].clone();
         app.handle(AppEvent::PageClosed { pane: page });
         let (terminal, _) = log.borrow().opened[1];
-        end_session(&mut app, terminal, SessionEnd::Exited);
+        end_session(&mut app, terminal, SessionEnd::Exited { failed: false });
         assert_eq!(log.borrow().destroyed, vec![5]);
         let (cut_off, _) = log.borrow().opened[0];
         end_session(&mut app, cut_off, lost(true));
@@ -2813,7 +2813,7 @@ mod tests {
         });
         assert_eq!(store.borrow().kept[0].columns[2].item, running);
         let (pane, _) = log.borrow().opened[1];
-        end_session(&mut app, pane, SessionEnd::Exited);
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         app.keep_columns().unwrap();
         assert_eq!(store.borrow().kept[1].columns.len(), 2);
     }
@@ -3399,7 +3399,7 @@ mod tests {
         ask(&mut app, 5, Wanted::Terminal(run_make()));
         log.borrow().sessions[2].set(Some(6));
         let (pane, _) = log.borrow().opened[2].clone();
-        end_session(&mut app, pane, SessionEnd::Exited);
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         assert_eq!(app.strip().len(), 4);
         assert_eq!(log.borrow().destroyed, vec![6]);
         press(&mut app, ALT, "l");
@@ -3413,11 +3413,11 @@ mod tests {
         let (mut app, log, _pages) = app_with_two_terminals();
         ask(&mut app, 5, Wanted::Terminal(run_make()));
         let (pane, _) = log.borrow().opened[2].clone();
-        end_session(&mut app, pane, SessionEnd::Exited);
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         press(&mut app, ALT, "l");
         press_enter(&mut app);
         assert_eq!(log.borrow().opened[3], (pane, create_in("/srv")));
-        end_session(&mut app, pane, SessionEnd::Exited);
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         assert_eq!(app.strip().len(), 3);
     }
 
@@ -3726,7 +3726,7 @@ mod tests {
         let (mut app, log) = app_with_drop_down();
         let (pane, _) = log.borrow().opened[1].clone();
         assert_eq!(
-            end_session(&mut app, pane, SessionEnd::Exited),
+            end_session(&mut app, pane, SessionEnd::Exited { failed: false }),
             Flow::Continue
         );
         assert!(app.drop_down().is_none());
