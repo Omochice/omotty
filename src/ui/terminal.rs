@@ -26,18 +26,12 @@ use omotty_felis::session::Session;
 use crate::look::Look;
 use crate::ui::image_textures::{ImageTextures, source_uv};
 
-/// What Alt does to the characters of this platform's keyboards.
-const ALT_KEY: AltKey = if cfg!(target_os = "macos") {
-    AltKey::Composes
-} else {
-    AltKey::Modifies
-};
-
 /// One felis session drawn through felis-render-core's cell painter into egui meshes.
 pub struct TerminalPane {
     session: Session,
     picture: Picture,
     grid: Option<(u16, u16)>,
+    alt: AltKey,
 }
 
 /// What a terminal draws, built from its screen and kept until it is built again.
@@ -64,7 +58,7 @@ pub struct TerminalSpawner {
     pub scale_factor: f32,
     /// The largest texture side the GPU accepts, in pixels.
     pub max_texture_side: usize,
-    /// The font and colors from the felis config.
+    /// What the felis config says of the terminals.
     pub look: Look,
 }
 
@@ -114,6 +108,11 @@ impl Terminals for TerminalSpawner {
                 image_textures: ImageTextures::new(self.egui.clone(), max_side),
             },
             grid: None,
+            alt: if cfg!(target_os = "macos") && !self.look.option_as_alt() {
+                AltKey::Composes
+            } else {
+                AltKey::Modifies
+            },
         })
     }
 
@@ -129,7 +128,7 @@ impl Terminal for TerminalPane {
     }
 
     fn key(&self, stroke: &KeyStroke) {
-        self.session.send_key(stroke, ALT_KEY);
+        self.session.send_key(stroke, self.alt);
     }
 
     // The picture is rebuilt here, from the same lock as the text, rather than kept from the last frame, so that output arriving since that frame cannot make the two differ.

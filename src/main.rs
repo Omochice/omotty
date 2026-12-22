@@ -92,14 +92,14 @@ struct Running {
 
 impl App {
     fn start(&self, event_loop: &ActiveEventLoop) -> anyhow::Result<Running> {
+        let look = look::Look::load();
         let window = Arc::new(
             event_loop
-                .create_window(window_attributes())
+                .create_window(window_attributes(&look))
                 .context("create the window")?,
         );
         let gpu = Gpu::new(window.clone())?;
         let egui = egui::Context::default();
-        let look = look::Look::load();
         egui.set_fonts(egui_fonts::definitions(look.family()));
         // A blinking cursor would need a redraw on a timer, which the event loop only does when something asks.
         egui.all_styles_mut(|style| style.visuals.text_cursor.blink = false);
@@ -154,15 +154,21 @@ impl App {
     }
 }
 
-fn window_attributes() -> WindowAttributes {
+#[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
+fn window_attributes(look: &look::Look) -> WindowAttributes {
     let attributes = Window::default_attributes()
         .with_title(APP_TITLE)
         .with_inner_size(LogicalSize::new(1400.0, 900.0));
     // The title bar stays as a transparent strip rather than going away with `with_decorations(false)`, because the strip is what lets the window be dragged without `with_movable_by_window_background`, which would also move the window on a drag inside a terminal.
     #[cfg(target_os = "macos")]
     let attributes = {
-        use winit::platform::macos::WindowAttributesExtMacOS as _;
+        use winit::platform::macos::{OptionAsAlt, WindowAttributesExtMacOS as _};
         attributes
+            .with_option_as_alt(if look.option_as_alt() {
+                OptionAsAlt::Both
+            } else {
+                OptionAsAlt::None
+            })
             .with_titlebar_buttons_hidden(true)
             .with_titlebar_transparent(true)
             .with_title_hidden(true)
