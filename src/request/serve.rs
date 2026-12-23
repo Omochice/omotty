@@ -110,7 +110,9 @@ async fn answer(line: &[u8], events: &dyn EventSink) -> Result<Answer, String> {
         column_request::Answer::TooMany => {
             Err("programs have as many columns open as they may; close some of them".to_owned())
         }
-        column_request::Answer::Failed => Err("omotty could not open it".to_owned()),
+        column_request::Answer::Failed(reason) => {
+            Err(format!("omotty could not open it: {reason}"))
+        }
     }
 }
 

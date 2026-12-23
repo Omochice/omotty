@@ -310,6 +310,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     pub fn handle(&mut self, event: AppEvent) -> Flow
     where
         T::Error: fmt::Display,
+        P::Error: fmt::Display,
     {
         match event {
             AppEvent::Redraw => Flow::Continue,
