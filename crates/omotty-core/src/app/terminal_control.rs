@@ -804,11 +804,21 @@ mod tests {
 
     #[test]
     fn y_on_a_selection_of_blanks_alone_keeps_what_the_clipboard_holds() {
-        let mut rig = rig(screen(4, &[hard("")]));
+        for keys in ["vly", "Vjy"] {
+            let mut rig = rig(screen(4, &[hard(""), hard("")]));
+            rig.enter();
+            rig.type_keys(keys);
+            assert!(rig.copied().is_empty(), "{keys}");
+            assert!(rig.cursor().is_some(), "{keys}");
+        }
+    }
+
+    #[test]
+    fn blanks_around_the_text_selected_are_copied_with_it() {
+        let mut rig = rig(screen(4, &[hard(""), hard("  a"), hard("")]));
         rig.enter();
-        rig.type_keys("vly");
-        assert!(rig.copied().is_empty());
-        assert!(rig.cursor().is_some());
+        rig.type_keys("Vjjy");
+        assert_eq!(rig.copied(), vec!["\n  a\n".to_owned()]);
     }
 
     #[test]
