@@ -234,7 +234,7 @@ impl Session {
 pub(crate) fn destroy(runtime: &tokio::runtime::Handle, id: u128) -> tokio::task::JoinHandle<()> {
     runtime.spawn(async move {
         let result = async {
-            let mut conn = Dial::OrSpawn.connect(Offer::ops()).await?;
+            let mut conn = Dial::OnlyRunning.connect(Offer::ops()).await?;
             conn.destroy_session(format!("{id:032x}"))
                 .await
                 .context("destroy the session")?;
