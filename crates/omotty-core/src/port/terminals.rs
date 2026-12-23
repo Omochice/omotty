@@ -18,6 +18,24 @@ pub enum Start {
     Attach(u128),
 }
 
+/// How a terminal came to follow its session no longer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// Its shell exited.
+    Exited,
+    /// It lost the session, though its shell did not exit as far as is known.
+    Lost(Lost),
+}
+
+/// A terminal's session as the terminal lost it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lost {
+    /// What happened, for the user to read.
+    pub reason: String,
+    /// Whether the daemon may still have the session, so that attaching to it again is worth a try.
+    pub may_go_on: bool,
+}
+
 /// Text too long for a terminal to take in one paste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasteTooLong;
