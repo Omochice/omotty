@@ -1,7 +1,7 @@
 //! The daemon connection of one session: starting the session over it, mirroring what arrives and writing what is asked for.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -21,7 +21,7 @@ use omotty_core::domain::parked_sessions::SESSION_TAG;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::{Command, Lost, SessionEnd, Start};
-use tokio::sync::mpsc;
+use tokio::sync::{SetOnce, mpsc};
 use tokio::time::Instant;
 
 use crate::dial::Dial;
@@ -72,7 +72,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Returns nothing once nobody is left to tell.
 pub(crate) async fn run(
     mirror: Mirror,
-    id: &OnceLock<u128>,
+    id: &SetOnce<u128>,
     input: mpsc::UnboundedReceiver<InputMsg>,
     events: &dyn EventSink,
     start: Start,
@@ -228,7 +228,7 @@ struct NotOpened {
 
 /// Connects to the daemon, spawning it when none is listening, and creates or attaches the session `start` names.
 async fn open(
-    id: &OnceLock<u128>,
+    id: &SetOnce<u128>,
     start: Start,
     environment: Vec<(String, String)>,
     dims: RequestedDims,
