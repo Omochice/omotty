@@ -13,8 +13,8 @@ use felis_client_core::{
 };
 use felis_protocol::MessageKind;
 use felis_protocol::messages::{
-    AttachFailure, ClipboardSelection, ClipboardWrite, GridDims, GridMsg, ImageMsg, InputMsg,
-    PushMsg, RequestedDims, SpawnArgs,
+    AttachFailure, ClipboardSelection, ClipboardWrite, ExitStatus, GridDims, GridMsg, ImageMsg,
+    InputMsg, PushMsg, RequestedDims, SpawnArgs,
 };
 use felis_transport::{ClientDriver, Delivery, FrameReader, Incoming, TransportError};
 use omotty_core::domain::parked_sessions::SESSION_TAG;
@@ -88,7 +88,7 @@ pub(crate) async fn run(
         // At the size the daemon has the session in rather than the one the pane asked for, as that is what the daemon goes on sending until it has heard of the other.
         mirror.clear(opened.dims);
         let broken = match serve(opened.conn, &mirror, &mut outbox, events).await {
-            Served::Exited => return Some(SessionEnd::Exited),
+            Served::Exited { failed } => return Some(SessionEnd::Exited { failed }),
             Served::TakenAway(reason) => {
                 return Some(SessionEnd::Lost(Lost {
                     reason,
@@ -142,7 +142,9 @@ async fn redial(session: u128) -> Result<Opened, SessionEnd> {
             conn: landed.conn,
             dims: landed.attach.dims,
         }),
-        Err(ReconnectError::SessionGone(err)) if shell_exited(&err) => Err(SessionEnd::Exited),
+        Err(ReconnectError::SessionGone(err)) if shell_exited(&err) => {
+            Err(SessionEnd::Exited { failed: false })
+        }
         Err(ReconnectError::SessionGone(err)) => Err(lost(&err.into(), false)),
         Err(err) => Err(lost(&err.into(), true)),
     }
@@ -299,10 +301,15 @@ fn spawn_args(cwd: Option<PathBuf>, command: Option<Command>, dims: RequestedDim
     }
 }
 
+/// Whether a program that ended with `status` says that it failed, which one the daemon knows no status of does not.
+fn is_failure(status: Option<ExitStatus>) -> bool {
+    status.is_some_and(|status| status != ExitStatus::Code(0))
+}
+
 /// How the service of one connection came to an end.
 enum Served {
-    /// The session's shell exited.
-    Exited,
+    /// The session's shell exited, saying that it failed or not.
+    Exited { failed: bool },
     /// The daemon took the session away from this connection, for the reason given, and keeps it.
     TakenAway(String),
     /// The connection failed.
@@ -387,7 +394,11 @@ async fn mirror_frames(
                     continue;
                 };
                 match delivered.msg {
-                    PushMsg::SessionExited { .. } => return Ok(Served::Exited),
+                    PushMsg::SessionExited { status, .. } => {
+                        return Ok(Served::Exited {
+                            failed: is_failure(status),
+                        });
+                    }
                     PushMsg::Evicted { reason } => return Ok(Served::TakenAway(reason)),
                     PushMsg::Reattach { .. } | PushMsg::RetargetHost { .. } => continue,
                 }
@@ -439,6 +450,18 @@ mod tests {
         assert_eq!(write(clipboard | primary, b"a").as_deref(), Some("a"));
         assert_eq!(write(primary, b"a"), None);
         assert_eq!(write(clipboard, b"\xff"), None);
+    }
+
+    #[test]
+    fn a_program_fails_with_any_status_but_zero() {
+        for (status, failed) in [
+            (Some(ExitStatus::Code(0)), false),
+            (None, false),
+            (Some(ExitStatus::Code(1)), true),
+            (Some(ExitStatus::Signal(9)), true),
+        ] {
+            assert_eq!(is_failure(status), failed, "{status:?}");
+        }
     }
 
     #[test]

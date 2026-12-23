@@ -43,6 +43,20 @@ pub enum AppEvent {
         /// The clickable elements, in device pixels from the page's top-left corner.
         targets: Vec<Rect>,
     },
+    /// The page in column `pane` answered what the focused field holds.
+    FieldRead {
+        /// The column of the page.
+        pane: PaneId,
+        /// The text of the field, or `None` when nothing that can be edited as text has the focus.
+        text: Option<String>,
+    },
+    /// The page in column `pane` was given a text for the field read last.
+    FieldWritten {
+        /// The column of the page.
+        pane: PaneId,
+        /// Whether the text is in the field, as far as the page tells.
+        taken: bool,
+    },
     /// The page in column `opener` asks for a page beside it, as a link that names a new window does.
     PageRequested {
         /// The column of the page that asks.

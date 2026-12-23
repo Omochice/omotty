@@ -250,14 +250,14 @@ impl WebPage {
         ask_editable_focused(&self.webview, self.shared.editable_focused.clone());
     }
 
-    /// Runs `script` in the page and hands its value to `done`, redrawing the window afterwards so that whatever `done` keeps is shown.
-    fn evaluate(&self, script: impl ToString, done: impl FnOnce(JSValue) + 'static) {
+    /// Runs `script` in the page and hands its value to `done`, or nothing when it could not be run, redrawing the window afterwards so that whatever `done` keeps is shown.
+    fn evaluate(&self, script: impl ToString, done: impl FnOnce(Option<JSValue>) + 'static) {
         let events = Arc::clone(&self.events);
         self.webview.evaluate_javascript(script, move |result| {
-            match result {
-                Ok(value) => done(value),
-                Err(err) => eprintln!("omotty: run a script in the page: {err:?}"),
+            if let Err(err) = &result {
+                eprintln!("omotty: run a script in the page: {err:?}");
             }
+            done(result.ok());
             let _ = events.send(AppEvent::Redraw);
         });
     }
@@ -334,6 +334,9 @@ impl Page for WebPage {
         // Read now rather than in the callback, which cannot borrow the webview.
         let scale = self.webview.device_pixels_per_css_pixel().get();
         self.evaluate(scripts::CLICKABLE, move |value| {
+            let Some(value) = value else {
+                return;
+            };
             let targets = scripts::clickable_rects(value, scale);
             let _ = events.send(AppEvent::Clickables {
                 pane,
@@ -362,6 +365,27 @@ impl Page for WebPage {
     fn leave_editing(&self) {
         self.shared.editable_focused.set(false);
         self.evaluate(scripts::BLUR, |_| {});
+    }
+
+    fn read_field(&self) {
+        let pane = self.pane;
+        let events = Arc::clone(&self.events);
+        self.evaluate(scripts::READ_FIELD, move |value| {
+            let text = value.and_then(scripts::field_text);
+            let _ = events.send(AppEvent::FieldRead { pane, text });
+        });
+    }
+
+    fn write_field(&self, text: &str) {
+        let pane = self.pane;
+        let events = Arc::clone(&self.events);
+        // Before the text goes in, because the field is told of the focus once more when the page gains it, and may empty itself at that.
+        self.set_focused(true);
+        self.evaluate(scripts::write_field(text), move |value| {
+            let taken = value.is_some_and(scripts::field_written);
+            let _ = events.send(AppEvent::FieldWritten { pane, taken });
+        });
+        self.ask_editable_focused();
     }
 }
 

@@ -445,6 +445,7 @@ mod tests {
     use super::*;
     use crate::app::fake_clipboard::FakeClipboard;
     use crate::app::fake_default_browser::FakeDefaultBrowser;
+    use crate::app::fake_editor::FakeEditor;
     use crate::app::fake_notifier::FakeNotifier;
     use crate::app::fake_page::{FakePages, PageLog};
     use crate::app::fake_strip_store::left_behind;
@@ -503,6 +504,7 @@ mod tests {
             Desktop {
                 browser: Box::new(FakeDefaultBrowser::default()),
                 notifier: Box::new(FakeNotifier::default()),
+                editor: Box::new(FakeEditor::default()),
             },
             Settings::default(),
             Locality {
@@ -742,7 +744,7 @@ mod tests {
         let mut rig = rig();
         let [first, second] = rig.terminals;
         rig.app.focus_pane(first);
-        let end = SessionEnd::Exited;
+        let end = SessionEnd::Exited { failed: false };
         rig.app.handle(AppEvent::SessionEnded { pane: first, end });
         rig.app.list_columns_on_the_dashboard();
         rig.click_at(DASHBOARD, 50.0);

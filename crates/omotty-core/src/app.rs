@@ -13,6 +13,8 @@ mod fake_clipboard;
 #[cfg(test)]
 mod fake_default_browser;
 #[cfg(test)]
+mod fake_editor;
+#[cfg(test)]
 mod fake_notifier;
 #[cfg(test)]
 mod fake_page;

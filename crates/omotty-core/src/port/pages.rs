@@ -56,6 +56,12 @@ pub trait Page {
 
     /// Takes the focus away from whatever on the page takes text.
     fn leave_editing(&self);
+
+    /// Asks the page for the text of the field that holds the focus; the answer arrives as [`crate::port::event::AppEvent::FieldRead`].
+    fn read_field(&self);
+
+    /// Puts `text` in the field read last and gives it the focus back; the page answers with [`crate::port::event::AppEvent::FieldWritten`], or never when it does not answer any more.
+    fn write_field(&self, text: &str);
 }
 
 /// Which request for a page's clickables an answer belongs to, so that an answer to an earlier request can be told from the latest.

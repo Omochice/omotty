@@ -92,6 +92,141 @@ pub fn step(direction: i32) -> String {
     format!("window.__omottyFind && window.__omottyFind.step({direction})")
 }
 
+/// Answers the text of the field that holds the focus and keeps the field for [`write_field`], or answers `null` when nothing that can be edited as text holds it.
+///
+/// Without a field to answer for, the one kept before stays kept, since the text for it may still be on its way.
+pub const READ_FIELD: &str = r#"(() => {
+  // The document names only the shadow host or the frame that the focus is somewhere inside of.
+  const inside = (element) => {
+    if (element.shadowRoot) return element.shadowRoot.activeElement;
+    try {
+      return element.contentDocument && element.contentDocument.activeElement;
+    } catch {
+      return null;
+    }
+  };
+  // Asking for innerText would be simpler, but Servo runs the items of a list together there and makes two lines of an empty one.
+  const lines = (host) => {
+    let text = "";
+    let owesBreak = false;
+    const add = (more) => {
+      text += (owesBreak ? "\n" : "") + more;
+      owesBreak = false;
+    };
+    const edge = () => {
+      owesBreak ||= text !== "" && !text.endsWith("\n");
+    };
+    const walk = (parent) => {
+      const styleOf = (element) => element.ownerDocument.defaultView.getComputedStyle(element);
+      const keepsSpaces = /^(pre|break-spaces)/.test(styleOf(parent).getPropertyValue("white-space"));
+      for (const node of parent.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          let data = node.data;
+          if (!keepsSpaces) {
+            data = data.replace(/[ \t\n\r\f]+/g, " ");
+            if (owesBreak || text === "" || /[ \n]$/.test(text)) data = data.replace(/^ /, "");
+          }
+          if (data !== "") add(data);
+        } else if (node.localName === "br") {
+          add("\n");
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+          const display = styleOf(node).getPropertyValue("display");
+          if (display === "none") continue;
+          const block = !/^(inline|contents|ruby)/.test(display);
+          if (block) edge();
+          walk(node);
+          if (block) edge();
+        }
+      }
+    };
+    walk(host);
+    // The last break only ends the line before it, as the one that editors keep in an empty field does.
+    return text.replace(/\n$/, "");
+  };
+  let field = document.activeElement;
+  for (let inner = field; inner; inner = inside(inner)) field = inner;
+  if (!field) return null;
+  let text = null;
+  if (field.localName === "input" || field.localName === "textarea") {
+    // The types to accept are listed rather than those to refuse, because an input such as a number drops text that is no value for it.
+    // A password must never be among them, since the text read ends up in a file.
+    const types = ["text", "search", "url", "tel", "email", "textarea"];
+    if (types.includes(field.type) && !field.readOnly && !field.matches(":disabled")) {
+      text = field.value;
+    }
+  } else if (field.isContentEditable) {
+    // What holds the focus can be a part of the text, such as a link in it.
+    while (field.parentElement && field.parentElement.isContentEditable) field = field.parentElement;
+    text = lines(field);
+  }
+  if (text !== null) window.__omottyField = field;
+  return text;
+})()"#;
+
+/// Puts the text it is called with in the field [`READ_FIELD`] kept, and answers whether that field was still on the page and has changed.
+const WRITE_FIELD: &str = r#"(text) => {
+  const field = window.__omottyField;
+  if (!field) return false;
+  // A field stays connected to the document of its frame when the frame is removed or shows another document, so the frames around it are asked too.
+  const onPage = (element) => {
+    const page = element.ownerDocument;
+    if (!element.isConnected) return false;
+    if (page === document) return true;
+    const frame = page.defaultView && page.defaultView.frameElement;
+    return !!frame && frame.contentDocument === page && onPage(frame);
+  };
+  // Focused before the text goes in rather than after, because a page may empty or replace a field that gains the focus.
+  field.focus();
+  if (!onPage(field)) return false;
+  const view = field.ownerDocument.defaultView;
+  const inputType = "insertReplacementText";
+  if (field.localName === "input" || field.localName === "textarea") {
+    const { prototype } = field.localName === "input" ? view.HTMLInputElement : view.HTMLTextAreaElement;
+    const before = field.value;
+    // Assigning to the field itself could go through a property that a framework put there to track the value, which would then take the event for no change.
+    Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, text);
+    field.dispatchEvent(new view.InputEvent("input", { bubbles: true, composed: true, inputType }));
+    field.dispatchEvent(new view.Event("change", { bubbles: true }));
+    // Compared with what it was rather than with the text, as a page may well bring the text into a form of its own.
+    return field.value !== before;
+  }
+  const selection = view.getSelection();
+  selection.selectAllChildren(field);
+  // The text goes as data rather than as the dataTransfer that is due for this kind of change, which Servo leaves out of the event.
+  const change = { bubbles: true, composed: true, inputType, data: text };
+  const before = field.innerHTML;
+  // An editor that keeps the text itself cancels this and makes the change from what the event carries, but so does one that wants no change.
+  if (!field.dispatchEvent(new view.InputEvent("beforeinput", { ...change, cancelable: true }))) return field.innerHTML !== before;
+  // A break at the very end shows no line of its own, so a last empty line takes one more.
+  field.innerText = text.replace(/\n$/, "\n\n");
+  selection.selectAllChildren(field);
+  selection.collapseToEnd();
+  field.dispatchEvent(new view.InputEvent("input", change));
+  return true;
+}"#;
+
+/// Puts `text` in the field [`READ_FIELD`] kept and gives it the focus, telling the page of the change as if the user had made it.
+///
+/// The answer is for [`field_written`].
+pub fn write_field(text: &str) -> String {
+    format!("({WRITE_FIELD})({})", string_literal(text))
+}
+
+/// The text [`READ_FIELD`] answered with, or `None` when there is no field to edit.
+pub fn field_text(value: JSValue) -> Option<String> {
+    match value {
+        JSValue::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// Whether the script of [`write_field`] answered that the text is in the field.
+///
+/// An answer it never gives counts as not, so that the text is not taken for written.
+pub fn field_written(value: JSValue) -> bool {
+    value == JSValue::Boolean(true)
+}
+
 /// The rectangles [`CLICKABLE`] answered with, in device pixels, given `scale` device pixels per CSS pixel.
 ///
 /// Anything but a flat array of numbers finds nothing, and a trailing partial rectangle is dropped.
@@ -191,5 +326,38 @@ mod tests {
     #[test]
     fn anything_but_an_array_finds_nothing() {
         assert_eq!(clickable_rects(JSValue::Null, 1.0), Vec::new());
+    }
+
+    #[test]
+    fn an_empty_field_is_still_a_field() {
+        assert_eq!(
+            field_text(JSValue::String(String::new())),
+            Some(String::new())
+        );
+    }
+
+    #[test]
+    fn anything_but_a_string_is_no_field() {
+        for value in [JSValue::Null, JSValue::Undefined, JSValue::Number(1.0)] {
+            assert_eq!(field_text(value.clone()), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn the_text_to_write_reaches_the_script_as_a_literal() {
+        assert!(write_field("a\"b").ends_with("(\"a\\u0022b\")"));
+    }
+
+    #[test]
+    fn only_true_means_the_text_was_written() {
+        assert!(field_written(JSValue::Boolean(true)));
+        for value in [
+            JSValue::Boolean(false),
+            JSValue::Null,
+            JSValue::Undefined,
+            JSValue::String("true".to_owned()),
+        ] {
+            assert!(!field_written(value.clone()), "{value:?}");
+        }
     }
 }
