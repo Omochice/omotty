@@ -13,9 +13,12 @@ mod fake_default_browser;
 mod fake_notifier;
 #[cfg(test)]
 mod fake_page;
+#[cfg(test)]
+mod fake_terminals;
 pub mod link_hints;
 pub mod notice;
 pub mod page_control;
+pub mod pointer;
 pub mod strip_app;
 pub mod terminal_control;
 pub mod workspace;

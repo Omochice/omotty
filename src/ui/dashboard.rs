@@ -7,6 +7,7 @@ use egui::{Color32, FontId, Painter, Rect, pos2};
 use omotty_core::app::dashboard::{Dashboard, Row, terminal_headline, terminal_progress};
 use omotty_core::app::workspace::RowContent;
 use omotty_core::domain::display_text::without_bidi_controls;
+use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::program_status::State;
 
 use crate::ui::backdrop;
@@ -30,7 +31,14 @@ const DOT_GAP: f32 = 8.0;
 const PROGRESS_HEIGHT: f32 = 2.0;
 
 /// Paints `dashboard` into `rect`, given in points, on a background as opaque as `opacity` says, from 0 to 1.
-pub fn paint(dashboard: &Dashboard, painter: &Painter, rect: Rect, opacity: f32) {
+///
+/// Returns where each row went, in points, with the column it stands for.
+pub fn paint(
+    dashboard: &Dashboard,
+    painter: &Painter,
+    rect: Rect,
+    opacity: f32,
+) -> Vec<(PaneId, Rect)> {
     let painter = painter.with_clip_rect(rect);
     backdrop::paint(&painter, rect, BACKGROUND, opacity);
     let content = rect.shrink(PADDING);
@@ -42,9 +50,11 @@ pub fn paint(dashboard: &Dashboard, painter: &Painter, rect: Rect, opacity: f32)
     top += header_height + ROW_GAP;
 
     let selected = dashboard.selected();
+    let mut rows = Vec::new();
     for (index, row) in dashboard.rows().iter().enumerate() {
-        let height = paint_row(&painter, row, content, top, selected == Some(index));
-        top += height + ROW_GAP;
+        let area = paint_row(&painter, row, content, top, selected == Some(index));
+        top += area.height() + ROW_GAP;
+        rows.push((row.key, area));
     }
 
     if let Some(reason) = dashboard.unavailable() {
@@ -52,10 +62,11 @@ pub fn paint(dashboard: &Dashboard, painter: &Painter, rect: Rect, opacity: f32)
         let galley = painter.layout(text, font(), UNAVAILABLE, content.width());
         painter.galley(pos2(content.left(), top), galley, UNAVAILABLE);
     }
+    rows
 }
 
-/// Paints `row` across `content` from `top`, returning the height it took.
-fn paint_row(painter: &Painter, row: &Row, content: Rect, top: f32, selected: bool) -> f32 {
+/// Paints `row` across `content` from `top`, returning the area it took.
+fn paint_row(painter: &Painter, row: &Row, content: Rect, top: f32, selected: bool) -> Rect {
     let (dot, headline, detail) = row_text(&row.content);
     let RowContent::Terminal { status, .. } = &row.content;
     let text_left = content.left() + ROW_PADDING_X + DOT_SIZE + DOT_GAP;
@@ -66,11 +77,11 @@ fn paint_row(painter: &Painter, row: &Row, content: Rect, top: f32, selected: bo
     let text_height = headline_height + detail.as_ref().map_or(0.0, |detail| detail.size().y);
     let height = text_height + 2.0 * ROW_PADDING_Y;
 
+    let area = Rect::from_min_max(
+        pos2(content.left(), top),
+        pos2(content.right(), top + height),
+    );
     if selected {
-        let area = Rect::from_min_max(
-            pos2(content.left(), top),
-            pos2(content.right(), top + height),
-        );
         painter.rect_filled(area, 2.0, SELECTED);
     }
     let radius = DOT_SIZE / 2.0;
@@ -91,7 +102,7 @@ fn paint_row(painter: &Painter, row: &Row, content: Rect, top: f32, selected: bo
         );
         painter.rect_filled(bar, 0.0, state_color(State::Working));
     }
-    height
+    area
 }
 
 /// Lays `text` out on one line, cut short with an ellipsis where it would pass `width`.

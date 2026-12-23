@@ -10,18 +10,21 @@ use felis_client_core::{ImageShadow, Offer, ShadowScreen, connect_or_spawn_daemo
 use felis_protocol::limits::MAX_PASTE_BYTES;
 use felis_protocol::messages::{InputMsg, RequestedDims};
 use omotty_core::domain::key_stroke::KeyStroke;
+use omotty_core::domain::mouse_report::MouseReport;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::parked_sessions::{ListedSession, sessions_to_reattach};
 use omotty_core::domain::screen_text::ScreenText;
 use omotty_core::domain::scroll::{PromptJump, Scroll};
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
-use omotty_core::port::terminals::{PasteTooLong, Start};
+use omotty_core::port::terminals::{PagerKey, PasteTooLong, Start};
 use tokio::sync::mpsc;
 
 use crate::history::History;
 use crate::key_event::{AltKey, key_event};
 use crate::link::{self, Mirror};
+use crate::mouse_event::mouse_event;
+use crate::pager_key::pager_key_event;
 use crate::viewport;
 
 /// One felis session attached over its own daemon connection.
@@ -116,6 +119,20 @@ impl Session {
         }
     }
 
+    /// Has the daemon write the bytes of `key` into the session's PTY, `times` times.
+    // Encoded by the daemon for the same reason as the keys the user presses: `less` puts the arrow keys in a mode of their own and knows them by no other bytes.
+    pub fn press_pager_key(&self, key: PagerKey, times: u32) {
+        for _ in 0..times {
+            let _ = self.input.send(InputMsg::Key(pager_key_event(key)));
+        }
+    }
+
+    /// Tells the session's program what the mouse did, unless it did not ask to hear of that.
+    // Encoded by the daemon, which also leaves out what the program did not ask for, as only it knows how much the program wants to hear and in which form.
+    pub fn report_mouse(&self, report: MouseReport) {
+        let _ = self.input.send(InputMsg::Mouse(mouse_event(report)));
+    }
+
     /// Has the daemon write `text` into the session's PTY, between the markers of a paste when the program asked for them.
     ///
     /// # Errors
@@ -139,6 +156,15 @@ impl Session {
             return;
         }
         self.send_viewport(viewport::request(scroll, rows));
+    }
+
+    /// Has the daemon show the history from `lines` further up, or further down when negative.
+    pub fn scroll_lines(&self, lines: i32) {
+        // A swipe goes on sending long after the bottom is reached.
+        if lines < 0 && self.intent.get().is_live(self.shadow().viewport()) {
+            return;
+        }
+        self.send_viewport(InputMsg::ViewportStep { rows: lines });
     }
 
     /// Has the daemon show another prompt of the shell, as far as the shell reports where they are.

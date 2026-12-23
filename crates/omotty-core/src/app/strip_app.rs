@@ -1,5 +1,7 @@
 //! The strip of one window as the app runs it: key presses, daemon events, and opening and closing columns.
 
+mod pointing;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -696,8 +698,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         };
         // A key typed into a terminal rather than focus landing on it, because focus also passes over a terminal on the way to another and rests on one the user has walked away from.
         if let Some(session) = typed_into {
-            self.workspace.see_status(session);
-            self.attention.see(session);
+            self.see(session);
         }
         if reopen {
             self.reopen_focused().map_err(KeyFailed::Terminal)?;
@@ -710,6 +711,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 .focus_where(|pane| pane.terminal_id() == Some(picked));
         }
         Ok(Flow::Continue)
+    }
+
+    /// Notes that the user has looked at the terminal showing `session`.
+    fn see(&mut self, session: u128) {
+        self.workspace.see_status(session);
+        self.attention.see(session);
     }
 
     /// Closes what is open over every pane but the focused one, as a prompt, hints or copy mode belong to the pane being worked on.
@@ -861,6 +868,7 @@ mod tests {
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::links::Link;
+    use crate::domain::mouse_report::MouseReport;
     use crate::domain::program_status::{Record, State};
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{hard, screen};
@@ -871,7 +879,7 @@ mod tests {
     use crate::port::column_request::Reply;
     use crate::port::notifier::Notification;
     use crate::port::pages::{ClickablesRequest, Scroll};
-    use crate::port::terminals::{Command, History, Lost, PasteTooLong};
+    use crate::port::terminals::{Command, History, Lost, Modes, PagerKey, PasteTooLong};
 
     /// What the fake terminals were asked to do, shared with the test that drives the app.
     #[derive(Default)]
@@ -914,6 +922,16 @@ mod tests {
         fn scroll(&self, scroll: Scroll) {
             self.log.borrow_mut().scrolled.push(scroll);
         }
+
+        fn modes(&self) -> Modes {
+            Modes::default()
+        }
+
+        fn press_pager_key(&self, _: PagerKey, _: u32) {}
+
+        fn report_mouse(&self, _: MouseReport) {}
+
+        fn scroll_lines(&self, _lines: i32) {}
 
         fn jump_to_prompt(&self, _jump: PromptJump) {}
 

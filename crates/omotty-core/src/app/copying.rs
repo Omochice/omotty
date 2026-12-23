@@ -63,18 +63,30 @@ impl Copying {
             Some(CopyCommand::Search(direction)) => self.ask(direction),
             Some(CopyCommand::NextMatch) => self.mode.next_match(),
             Some(CopyCommand::PreviousMatch) => self.mode.previous_match(),
-            Some(CopyCommand::Copy) => {
-                // Blanks alone come out as no text, and copying that would only throw away what the clipboard holds.
-                let text = self.mode.selected_text().filter(|text| !text.is_empty());
-                if let Some(text) = text {
-                    clipboard.copy(&text)?;
-                    return Ok(After::Leave);
-                }
-            }
+            Some(CopyCommand::Copy) => return self.copy(clipboard),
             Some(CopyCommand::Leave) => return Ok(After::Leave),
             None => {}
         }
         Ok(After::Stay)
+    }
+
+    /// Copies the text selected, after which the user is done with copy mode, or does nothing where none is.
+    ///
+    /// While text is typed to look for, copying is about that text and so left to the UI.
+    ///
+    /// # Errors
+    /// Fails when the text cannot be put on `clipboard`.
+    pub fn copy<C: Clipboard>(&self, clipboard: &mut C) -> Result<After, C::Error> {
+        if self.prompt.is_some() {
+            return Ok(After::Stay);
+        }
+        // Blanks alone come out as no text, and copying that would only throw away what the clipboard holds.
+        let text = self.mode.selected_text().filter(|text| !text.is_empty());
+        let Some(text) = text else {
+            return Ok(After::Stay);
+        };
+        clipboard.copy(&text)?;
+        Ok(After::Leave)
     }
 
     /// Asks for text to look for in `direction`.
@@ -186,6 +198,20 @@ mod tests {
         copying.dismiss_prompt();
         assert_eq!(copying.prompt_mut(), None);
         assert_eq!(press(&mut copying, Key::Escape), After::Leave);
+    }
+
+    #[test]
+    fn nothing_is_copied_while_text_is_typed() {
+        let log = Rc::default();
+        let mut clipboard = FakeClipboard(Rc::clone(&log));
+        let mut copying = copying();
+        type_key(&mut copying, "v");
+        type_key(&mut copying, "/");
+        assert_eq!(copying.copy(&mut clipboard), Ok(After::Stay));
+        assert!(log.borrow().copied.is_empty());
+        copying.dismiss_prompt();
+        assert_eq!(copying.copy(&mut clipboard), Ok(After::Leave));
+        assert_eq!(log.borrow().copied, vec!["x".to_owned()]);
     }
 
     #[test]

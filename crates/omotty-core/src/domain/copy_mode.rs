@@ -1,5 +1,7 @@
 //! A cursor moved over the text of a terminal's screen by Vim's motions, selecting text to copy.
 
+mod pointing;
+
 use std::iter::Peekable;
 use std::ops::Range;
 
@@ -228,11 +230,16 @@ impl CopyMode {
         }
     }
 
-    /// Moves the cursor, staying put where the text gives it nowhere to go.
-    pub fn go(&mut self, motion: Motion) {
+    /// Has a search with nothing to show for it given up, as the user goes on by themselves.
+    fn settle_search(&mut self) {
         if let Some(search) = &mut self.search {
             search.outcome = Outcome::Settled;
         }
+    }
+
+    /// Moves the cursor, staying put where the text gives it nowhere to go.
+    pub fn go(&mut self, motion: Motion) {
+        self.settle_search();
         let Position { row, col } = self.cursor;
         match motion {
             Motion::Left if col > 0 => self.land(Some(self.lead(row, col - 1))),
