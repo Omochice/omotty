@@ -50,7 +50,7 @@ use crate::request::sockets::{self, SocketFile};
 use crate::strip_files::StripFiles;
 use crate::system_clipboard::SystemClipboard;
 use crate::system_notifier::SystemNotifier;
-use crate::ui::egui_fonts;
+use crate::ui::egui_context;
 use crate::ui::gpu::Gpu;
 use crate::ui::notice;
 use crate::ui::picture::Resolution;
@@ -152,10 +152,7 @@ impl App {
         let gpu = Gpu::new(window.clone(), look.translucent())?;
         let opacity = look.opacity();
         let lines_per_notch = look.lines_per_notch();
-        let egui = egui::Context::default();
-        egui.set_fonts(egui_fonts::definitions(look.family()));
-        // A blinking cursor would need a redraw on a timer, which the event loop only does when something asks.
-        egui.all_styles_mut(|style| style.visuals.text_cursor.blink = false);
+        let egui = egui_context::new(look.family());
         let egui_input = egui_winit::State::new(
             egui.clone(),
             egui::ViewportId::ROOT,
