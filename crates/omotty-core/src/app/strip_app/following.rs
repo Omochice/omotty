@@ -1,0 +1,374 @@
+//! Keeping up with what the daemon reports of the sessions the terminals show.
+
+use super::{Flow, PaneOf, StripApp};
+use crate::app::call;
+use crate::app::drop_down::Slot;
+use crate::app::pane::{Origin, Pane};
+use crate::domain::attention::Gaze;
+use crate::domain::pane_id::PaneId;
+use crate::domain::program_status::Record;
+use crate::port::clipboard::Clipboard;
+use crate::port::pages::Pages;
+use crate::port::terminals::{Lost, SessionEnd, Terminal, Terminals};
+
+impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
+    /// Keeps `records` as what `session` reports now, and calls the user when that is worth it.
+    pub(super) fn status_changed(&mut self, session: u128, records: Vec<Record>) {
+        let news = self.workspace.record_status(session, records);
+        // The daemon tells of every session it has, and one without a column here is some other window's to call for.
+        let Some(gaze) = self.gaze(session) else {
+            return;
+        };
+        if let Some(status) = self.attention.calls(session, news, gaze) {
+            let directory = self.workspace.label(session).map(String::as_str);
+            self.desktop
+                .notifier
+                .notify(&call::notification(&status, directory));
+        }
+    }
+
+    /// Where the user looks, as seen from the terminal showing `session`, or `None` when no terminal here shows it.
+    fn gaze(&self, session: u128) -> Option<Gaze> {
+        let shows = |pane: &PaneOf<T, P>| pane.session() == Some(session);
+        if !self.workspace.panes().any(shows) {
+            return None;
+        }
+        Some(if !self.window_focused {
+            Gaze::Away
+        } else if self.workspace.focused().is_some_and(shows) {
+            Gaze::Terminal
+        } else {
+            Gaze::Window
+        })
+    }
+
+    /// Closes the terminal named `pane` when its shell exited, and keeps it with its last screen when the session was lost or ran a command.
+    ///
+    /// A pane that is gone, such as one already closed by the user, is ignored.
+    pub(super) fn session_ended(&mut self, pane: PaneId, end: SessionEnd) -> Flow {
+        let failed = match end {
+            SessionEnd::Exited { failed } => failed,
+            SessionEnd::Lost(lost) => {
+                for item in self.workspace.panes_mut() {
+                    if let Pane::Terminal { id, control, .. } = item
+                        && *id == pane
+                    {
+                        control.lose(lost);
+                        break;
+                    }
+                }
+                return Flow::Continue;
+            }
+        };
+        let ended = |item: &PaneOf<T, P>| item.terminal_id() == Some(pane);
+        if let Some(slot) = self.workspace.drop_down().slot_where(ended) {
+            self.close_drop_down(slot);
+            if slot == Slot::Editor {
+                self.edited(failed);
+            }
+            return Flow::Continue;
+        }
+        let Some(index) = self
+            .workspace
+            .strip()
+            .items()
+            .position(|item| item.terminal_id() == Some(pane))
+        else {
+            return Flow::Continue;
+        };
+        // Kept, because what a command printed is what it was run for, and nobody typed `exit` to have it gone.
+        if let Some(Pane::Terminal {
+            view,
+            control,
+            origin:
+                Origin {
+                    command: Some(_),
+                    ended,
+                    ..
+                },
+            ..
+        }) = self.workspace.strip_mut().items_mut().nth(index)
+        {
+            if let Some(session) = view.session() {
+                self.terminals.destroy(session);
+            }
+            *ended = true;
+            control.lose(Lost {
+                reason: "its command ended".to_owned(),
+                may_go_on: false,
+            });
+            return Flow::Continue;
+        }
+        // Closed as the user would close it, because the daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
+        self.close_column(index)
+    }
+
+    /// Notes that the user has looked at the terminal showing `session`.
+    pub(super) fn see(&mut self, session: u128) {
+        self.workspace.see_status(session);
+        self.attention.see(session);
+    }
+
+    /// Keeps the directory `session` reported with the terminal that shows it, for when the session is gone.
+    pub(super) fn remember_directory(&mut self, session: u128) {
+        let Some(directory) = self.workspace.local_directory(session) else {
+            return;
+        };
+        let directory = directory.to_path_buf();
+        let showing = |pane: &&mut PaneOf<T, P>| pane.session() == Some(session);
+        if let Some(Pane::Terminal { origin, .. }) =
+            self.workspace.panes_mut().find(showing)
+            // A command runs again where it was started, wherever it went from there.
+            && origin.command.is_none()
+        {
+            origin.directory = Some(directory);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::pane::Pane;
+    use crate::app::strip_app::Flow;
+    use crate::app::strip_app::rig::{
+        ALT, App, CMD, app_running_a_command, app_that_calls, app_with, app_with_two_terminals,
+        ask, end_session, enter_copy_mode, last_start, lost, press, press_enter, report,
+        report_status, root_record, run_make, shown_state, stroke,
+    };
+    use crate::domain::key_input::{Key, KeyInput};
+    use crate::domain::program_status::{State, StatusEvent};
+    use crate::domain::strip_keys::Modifiers;
+    use crate::domain::working_dir::CwdChange;
+    use crate::port::column_request::Wanted;
+    use crate::port::event::AppEvent;
+    use crate::port::notifier::Notification;
+    use crate::port::pages::Scroll;
+    use crate::port::terminals::{SessionEnd, Start};
+
+    fn unavailable(app: &mut App) -> Option<String> {
+        app.panes_mut().1.unavailable().map(str::to_owned)
+    }
+
+    #[test]
+    fn a_shell_that_exits_destroys_its_terminal_and_closes_its_column() {
+        let (mut app, log) = app_with(&[7, 9]);
+        log.borrow().sessions[0].set(Some(7));
+        let (pane, _) = log.borrow().opened[0];
+        let flow = end_session(&mut app, pane, SessionEnd::Exited { failed: false });
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(log.borrow().destroyed, vec![7]);
+        assert_eq!(app.strip().len(), 2);
+    }
+
+    #[test]
+    fn the_last_shell_exiting_leaves_the_dashboard_and_the_app_running() {
+        let (mut app, log) = app_with(&[]);
+        let (pane, _) = log.borrow().opened[0];
+        let flow = end_session(&mut app, pane, SessionEnd::Exited { failed: false });
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(app.strip().len(), 1);
+        assert!(matches!(app.strip().focused(), Some(Pane::Dashboard)));
+    }
+
+    #[test]
+    fn the_end_of_a_session_whose_column_is_already_gone_changes_nothing() {
+        for end in [SessionEnd::Exited { failed: false }, lost(true)] {
+            let (mut app, log) = app_with(&[]);
+            log.borrow().sessions[0].set(Some(3));
+            let (pane, _) = log.borrow().opened[0];
+            press(&mut app, CMD, "w");
+            assert_eq!(end_session(&mut app, pane, end), Flow::Continue);
+            assert_eq!(log.borrow().destroyed.len(), 1);
+            assert_eq!(app.strip().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_lost_session_keeps_its_column_and_closing_that_leaves_the_session_alone() {
+        let (mut app, log) = app_with(&[7]);
+        log.borrow().sessions[0].set(Some(7));
+        let (pane, _) = log.borrow().opened[0];
+        end_session(&mut app, pane, lost(true));
+        assert_eq!(app.strip().len(), 2);
+        press(&mut app, CMD, "w");
+        assert_eq!(app.strip().len(), 1);
+        assert!(log.borrow().destroyed.is_empty());
+    }
+
+    #[test]
+    fn a_command_attached_to_again_keeps_its_column_when_it_ends() {
+        let (mut app, log, pane) = app_running_a_command();
+        end_session(&mut app, pane, lost(true));
+        press_enter(&mut app);
+        assert_eq!(last_start(&log), Some(Start::Attach(5)));
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
+        assert_eq!(app.strip().len(), 3);
+    }
+
+    #[test]
+    fn a_key_typed_into_a_terminal_takes_what_it_finished_off_the_dashboard() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        assert_eq!(shown_state(&mut app), Some(State::Done));
+        press(&mut app, Modifiers::default(), "a");
+        assert_eq!(shown_state(&mut app), None);
+    }
+
+    #[test]
+    fn a_modifier_pressed_alone_leaves_what_a_terminal_finished_on_the_dashboard() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        let alt = KeyInput {
+            key: Key::Alt,
+            text: None,
+            modifiers: ALT,
+        };
+        app.key(None, &stroke(alt))
+            .unwrap_or_else(|_| panic!("a modifier opens nothing"));
+        assert_eq!(shown_state(&mut app), Some(State::Done));
+    }
+
+    #[test]
+    fn passing_over_a_terminal_leaves_what_it_finished_on_the_dashboard() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        press(&mut app, ALT, "h");
+        press(&mut app, ALT, "l");
+        assert_eq!(shown_state(&mut app), Some(State::Done));
+    }
+
+    #[test]
+    fn a_terminal_that_waits_off_focus_calls_with_where_it_is() {
+        let (mut app, raised) = app_that_calls();
+        app.set_window_focused(true);
+        app.handle(AppEvent::Cwd(CwdChange {
+            session: 4,
+            cwd: Some("file:///home/me/src".to_owned()),
+        }));
+        report(&mut app, 4, "blocked");
+        report(&mut app, 5, "blocked");
+        assert_eq!(
+            *raised.borrow(),
+            vec![Notification {
+                title: "A terminal waits for you".to_owned(),
+                body: "~/src".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn the_focused_terminal_calls_too_while_the_window_is_not_focused() {
+        let (mut app, raised) = app_that_calls();
+        app.set_window_focused(true);
+        app.set_window_focused(false);
+        report(&mut app, 5, "blocked");
+        assert_eq!(raised.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_calls_again_once_the_user_typed_into_it() {
+        let (mut app, raised) = app_that_calls();
+        report(&mut app, 5, "blocked");
+        report(&mut app, 5, "working");
+        report(&mut app, 5, "blocked");
+        assert_eq!(raised.borrow().len(), 1);
+        press(&mut app, Modifiers::default(), "y");
+        report(&mut app, 5, "blocked");
+        assert_eq!(raised.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_session_without_a_column_calls_nobody() {
+        let (mut app, raised) = app_that_calls();
+        report(&mut app, 6, "blocked");
+        assert!(raised.borrow().is_empty());
+    }
+
+    #[test]
+    fn what_sessions_held_before_the_status_feed_started_calls_nobody() {
+        let (mut app, raised) = app_that_calls();
+        app.handle(AppEvent::Status(StatusEvent::Available {
+            held: vec![(4, vec![root_record("blocked")])],
+        }));
+        assert!(raised.borrow().is_empty());
+    }
+
+    #[test]
+    fn unavailable_status_reaches_the_dashboard() {
+        let (mut app, _log) = app_with(&[]);
+        assert_eq!(unavailable(&mut app), None);
+        let flow = app.handle(AppEvent::Status(StatusEvent::Unavailable(
+            "the daemon went away".to_owned(),
+        )));
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(
+            unavailable(&mut app).as_deref(),
+            Some("the daemon went away")
+        );
+        app.handle(AppEvent::Status(StatusEvent::Available { held: vec![] }));
+        assert_eq!(unavailable(&mut app), None);
+    }
+
+    #[test]
+    fn a_result_already_seen_stays_off_the_dashboard_when_the_status_feed_starts_over() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        press(&mut app, Modifiers::default(), "a");
+        app.handle(AppEvent::Status(StatusEvent::Available {
+            held: vec![(4, vec![root_record("done")])],
+        }));
+        assert_eq!(shown_state(&mut app), None);
+        report_status(&mut app, &log, "done");
+        assert_eq!(shown_state(&mut app), Some(State::Done));
+    }
+
+    #[test]
+    fn what_a_session_reported_before_the_status_feed_started_is_shown() {
+        let (mut app, log) = app_with(&[4]);
+        log.borrow().sessions[0].set(Some(4));
+        app.handle(AppEvent::Status(StatusEvent::Available {
+            held: vec![(4, vec![root_record("working")])],
+        }));
+        assert_eq!(shown_state(&mut app), Some(State::Working));
+    }
+
+    #[test]
+    fn a_status_the_daemon_no_longer_holds_is_dropped_when_the_feed_starts_over() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "working");
+        app.handle(AppEvent::Status(StatusEvent::Available { held: vec![] }));
+        assert_eq!(shown_state(&mut app), None);
+    }
+
+    #[test]
+    fn a_command_that_ends_keeps_its_column_and_leaves_no_session_behind() {
+        let (mut app, log, _pages) = app_with_two_terminals();
+        ask(&mut app, 5, Wanted::Terminal(run_make()));
+        log.borrow().sessions[2].set(Some(6));
+        let (pane, _) = log.borrow().opened[2].clone();
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
+        assert_eq!(app.strip().len(), 4);
+        assert_eq!(log.borrow().destroyed, vec![6]);
+        press(&mut app, ALT, "l");
+        press(&mut app, CMD, "w");
+        assert_eq!(app.strip().len(), 3);
+        assert_eq!(log.borrow().destroyed.len(), 1);
+    }
+
+    #[test]
+    fn entering_copy_mode_takes_what_a_terminal_finished_off_the_dashboard() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        enter_copy_mode(&mut app, &log);
+        assert_eq!(shown_state(&mut app), None);
+    }
+
+    #[test]
+    fn scrolling_a_terminal_takes_what_it_finished_off_the_dashboard() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        press(&mut app, ALT, "u");
+        assert_eq!(log.borrow().scrolled, vec![Scroll::HalfPageUp]);
+        assert_eq!(shown_state(&mut app), None);
+    }
+}
