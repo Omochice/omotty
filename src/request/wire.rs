@@ -106,9 +106,13 @@ pub fn decode(line: &[u8]) -> Result<(u128, Request), String> {
     let Message {
         session, request, ..
     } = serde_json::from_slice(line).map_err(malformed)?;
-    let session = u128::from_str_radix(&session, 16)
-        .map_err(|_| "the request names no terminal".to_owned())?;
+    let session = session_id(&session).ok_or("the request names no terminal")?;
     Ok((session, request))
+}
+
+/// The felis session `text` names in hexadecimal, or `None` when it names none.
+pub fn session_id(text: &str) -> Option<u128> {
+    u128::from_str_radix(text, 16).ok()
 }
 
 /// The address in `text`, or `None` when it is not one a page may be opened at.
