@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard};
 use crate::app::fake_default_browser::FakeDefaultBrowser;
@@ -343,6 +343,7 @@ pub(super) fn report_status(app: &mut App, log: &RefCell<Log>, state: &str) {
     app.handle(AppEvent::Status(StatusEvent::Changed {
         session: 4,
         records: vec![root_record(state)],
+        at: Instant::now(),
     }));
 }
 
@@ -400,6 +401,7 @@ pub(super) fn say(app: &mut App, session: u128, body: &str) {
         session,
         title: None,
         body: body.to_owned(),
+        at: Instant::now(),
     });
 }
 
@@ -407,6 +409,7 @@ pub(super) fn report(app: &mut App, session: u128, state: &str) {
     app.handle(AppEvent::Status(StatusEvent::Changed {
         session,
         records: vec![root_record(state)],
+        at: Instant::now(),
     }));
 }
 
