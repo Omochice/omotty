@@ -1,0 +1,412 @@
+//! Keeping the columns for the next start, and opening them again from what was kept.
+
+use std::fmt;
+
+use super::{PaneOf, StripApp};
+use crate::app::drop_down::Slot;
+use crate::app::page_control::PageControl;
+use crate::app::pane::Pane;
+use crate::app::restore::Opening;
+use crate::domain::strip::{Column, Strip};
+use crate::port::clipboard::Clipboard;
+use crate::port::pages::{Page, Pages, Url};
+use crate::port::strip_store::{SavedPane, SavedStrip, SavedTerminal};
+use crate::port::terminals::{Start, Terminals};
+
+impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
+    /// Opens the columns of `strip` in place of those there are, telling which could not be opened.
+    pub(super) fn restore(&mut self, strip: Strip<Opening>) -> Result<Vec<String>, T::Error>
+    where
+        P::Error: fmt::Display,
+    {
+        let mut problems = Vec::new();
+        let mut opened = Vec::new();
+        let mut focused = 0;
+        let was_focused = strip.focused_index();
+        for (index, Column { item, width }) in strip.into_columns().into_iter().enumerate() {
+            let item = match item {
+                Opening::Dashboard => Pane::Dashboard,
+                Opening::Session(terminal) => self.attach_again(terminal)?,
+                Opening::Shell(directory) => {
+                    let cwd = directory.or_else(|| self.here.home.clone());
+                    self.terminal(Start::Create { cwd })?
+                }
+                Opening::Page(url) => match self.load_again(url.clone()) {
+                    Ok(page) => page,
+                    // The window is of use without the page.
+                    Err(err) => {
+                        problems.push(format!("{url} could not be opened again: {err:#}"));
+                        continue;
+                    }
+                },
+            };
+            if index <= was_focused {
+                focused = opened.len();
+            }
+            opened.push(Column { item, width });
+        }
+        *self.workspace.strip_mut() = Strip::of(opened, focused);
+        Ok(problems)
+    }
+
+    /// Has the columns kept for the next start as they are now, unless they are kept like that already.
+    ///
+    /// # Errors
+    /// Fails with a reason for the user to read when they cannot be kept, and says so once until it works again.
+    pub fn keep_columns(&mut self) -> Result<(), String> {
+        let now = self.saved_strip();
+        if self.kept.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        let kept = self.store.keep(&now);
+        // Also after a refusal, so that the same columns are not tried again on every event.
+        self.kept = Some(now);
+        let failed_before = std::mem::replace(&mut self.keeping_fails, kept.is_err());
+        if failed_before { Ok(()) } else { kept }
+    }
+
+    /// The columns as they are now, without those of which nothing is known yet to come back to.
+    fn saved_strip(&self) -> SavedStrip {
+        let strip = self.workspace.strip();
+        let mut columns = Vec::new();
+        let mut focused = 0;
+        for (index, column) in strip.columns().iter().enumerate() {
+            let Some(item) = self.saved(&column.item) else {
+                continue;
+            };
+            if index <= strip.focused_index() {
+                focused = columns.len();
+            }
+            columns.push(Column {
+                item,
+                width: column.width,
+            });
+        }
+        let over = self.workspace.drop_down().held(Slot::Shell);
+        SavedStrip {
+            columns,
+            focused,
+            drop_down: over.and_then(|pane| self.saved_terminal(pane)),
+            closing: self.closed.sessions().collect(),
+        }
+    }
+
+    /// Shows the session of `saved` again.
+    // Under a new name rather than its old one, as events of the terminal that showed it before may still be on their way.
+    pub(super) fn attach_again(&mut self, saved: SavedTerminal) -> Result<PaneOf<T, P>, T::Error> {
+        let mut terminal = self.terminal(Start::Attach(saved.session))?;
+        if let Pane::Terminal { origin, .. } = &mut terminal {
+            origin.command = saved.command;
+            origin.directory = saved.directory;
+        }
+        Ok(terminal)
+    }
+
+    /// Loads the page at `url` anew.
+    pub(super) fn load_again(&mut self, url: Url) -> Result<PaneOf<T, P>, P::Error> {
+        let id = self.ids.allocate();
+        Ok(Pane::Page {
+            id,
+            view: Box::new(self.pages.open(id, url)?),
+            control: PageControl::default(),
+            asked_by: None,
+        })
+    }
+
+    /// What it takes to show `pane` again, or `None` while that is not known yet and once there is nothing to show.
+    pub(super) fn saved(&self, pane: &PaneOf<T, P>) -> Option<SavedPane> {
+        match pane {
+            Pane::Terminal { .. } => self.saved_terminal(pane).map(SavedPane::Terminal),
+            Pane::Page { view, .. } => view.url().map(SavedPane::Page),
+            Pane::Dashboard => Some(SavedPane::Dashboard),
+        }
+    }
+
+    /// What it takes to show the terminal in `pane` again, or `None` as for [`Self::saved`] and for any other pane.
+    fn saved_terminal(&self, pane: &PaneOf<T, P>) -> Option<SavedTerminal> {
+        let Pane::Terminal { origin, .. } = pane else {
+            return None;
+        };
+        if origin.ended {
+            return None;
+        }
+        Some(SavedTerminal {
+            session: pane.session()?,
+            command: origin.command.clone(),
+            directory: match origin.command {
+                // It runs again where it was started, wherever it went from there.
+                Some(_) => origin.directory.clone(),
+                None => self.directory(pane),
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use std::time::Instant;
+
+    use crate::app::fake_clipboard::FakeClipboard;
+    use crate::app::fake_page::{FakePages, PageLog};
+    use crate::app::fake_strip_store::{FakeStripStore, StoreLog, left_behind};
+    use crate::app::pane::Pane;
+    use crate::app::strip_app::rig::{
+        ALT, ALT_SHIFT, App, CMD, FakeTerminals, Log, MINUTE, Refused, Shared, app_with, ask,
+        create_in, desktop, end_session, here, home, lost, open_page, page_states, press,
+        press_enter, report_cwd, run_make, settings, shown_sessions, starts,
+    };
+    use crate::app::strip_app::{Past, StripApp};
+    use crate::domain::parked_sessions::tests::listed;
+    use crate::domain::strip::{Column, Width};
+    use crate::domain::strip_keys::Modifiers;
+    use crate::port::column_request::Wanted;
+    use crate::port::strip_store::{Recalled, SavedPane, SavedStrip, SavedTerminal};
+    use crate::port::terminals::{SessionEnd, Start};
+
+    #[test]
+    fn with_no_parked_session_one_new_terminal_opens_beside_the_dashboard() {
+        let (app, log) = app_with(&[]);
+        assert_eq!(app.strip().len(), 2);
+        assert_eq!(starts(&log), vec![create_in("/home/me")]);
+    }
+
+    #[test]
+    fn parked_sessions_are_attached_in_order() {
+        let (app, log) = app_with(&[7, 9]);
+        assert_eq!(app.strip().len(), 3);
+        assert_eq!(starts(&log), vec![Start::Attach(7), Start::Attach(9)]);
+    }
+
+    #[test]
+    fn a_terminal_that_fails_to_open_at_start_fails_the_start() {
+        let log = Rc::new(RefCell::new(Log {
+            refuse_next_open: true,
+            ..Log::default()
+        }));
+        let pages = Rc::new(RefCell::new(PageLog::default()));
+        let started = StripApp::start(
+            FakeTerminals(log),
+            FakePages(pages),
+            FakeClipboard(Rc::default()),
+            desktop(),
+            settings(),
+            here(),
+            left_behind(&[]),
+        );
+        assert!(matches!(started, Err(Refused)));
+    }
+
+    /// An app started from what `store` recalls and the `parked` sessions, with what the user is told of it.
+    fn app_that_recalls(
+        store: &Shared<StoreLog>,
+        parked: &[u128],
+        pages: &Shared<PageLog>,
+    ) -> (App, Shared<Log>, Vec<String>) {
+        let log: Shared<Log> = Rc::default();
+        let (app, problems) = StripApp::start(
+            FakeTerminals(Rc::clone(&log)),
+            FakePages(Rc::clone(pages)),
+            FakeClipboard(Rc::default()),
+            desktop(),
+            settings(),
+            here(),
+            Past {
+                store: Box::new(FakeStripStore(Rc::clone(store))),
+                sessions: Some(listed(parked)),
+            },
+        )
+        .unwrap_or_else(|_| panic!("the fake opens every terminal"));
+        (app, log, problems)
+    }
+
+    /// Everything `store` was asked to keep, which it then recalls.
+    fn close_window(store: &Shared<StoreLog>) -> SavedStrip {
+        let mut store = store.borrow_mut();
+        let last = store.kept.pop().expect("nothing was kept");
+        store.recalled = Recalled {
+            strips: vec![last.clone()],
+            ..Recalled::default()
+        };
+        store.kept.clear();
+        last
+    }
+
+    #[test]
+    fn a_window_comes_back_as_it_was_left() {
+        let store: Shared<StoreLog> = Rc::default();
+        let pages = Rc::default();
+        let (mut app, _, _) = app_that_recalls(&store, &[1, 2], &pages);
+        open_page(&mut app);
+        *page_states(&pages)[0].url.borrow_mut() = Some(home());
+        press(&mut app, ALT_SHIFT, "h");
+        press(&mut app, ALT, "f");
+        press(&mut app, ALT, "1");
+        app.keep_columns().unwrap();
+        let left = close_window(&store);
+        let (mut again, log, problems) = app_that_recalls(&store, &[1, 2], &pages);
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(starts(&log), [Start::Attach(1), Start::Attach(2)]);
+        assert_eq!(pages.borrow().opened[1].1, home());
+        assert_eq!(again.strip().focused_index(), 1);
+        assert_eq!(again.strip().columns()[2].width, Width::TwoThirds);
+        *page_states(&pages)[1].url.borrow_mut() = Some(home());
+        again.keep_columns().unwrap();
+        assert_eq!(store.borrow().kept, [left]);
+    }
+
+    #[test]
+    fn columns_are_kept_when_they_change_and_not_otherwise() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, _, _) = app_that_recalls(&store, &[1, 2], &Rc::default());
+        app.keep_columns().unwrap();
+        press(&mut app, Modifiers::default(), "a");
+        app.keep_columns().unwrap();
+        assert_eq!(store.borrow().kept.len(), 1);
+        press(&mut app, ALT, "h");
+        app.keep_columns().unwrap();
+        assert_eq!(store.borrow().kept.len(), 2);
+        assert_eq!(store.borrow().kept[1].focused, 1);
+    }
+
+    #[test]
+    fn a_column_the_daemon_has_not_answered_for_is_kept_once_it_has() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, log, _) = app_that_recalls(&store, &[], &Rc::default());
+        app.keep_columns().unwrap();
+        assert_eq!(store.borrow().kept[0].columns.len(), 1);
+        assert_eq!(store.borrow().kept[0].focused, 0);
+        log.borrow().sessions[0].set(Some(9));
+        app.keep_columns().unwrap();
+        let shell = SavedPane::Terminal(SavedTerminal {
+            directory: Some(PathBuf::from("/home/me")),
+            ..SavedTerminal::of(9)
+        });
+        assert_eq!(store.borrow().kept[1].columns[1].item, shell);
+        assert_eq!(store.borrow().kept[1].focused, 1);
+    }
+
+    #[test]
+    fn the_terminal_over_the_columns_comes_back_out_of_sight() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, log, _) = app_that_recalls(&store, &[4], &Rc::default());
+        press(&mut app, ALT, "t");
+        log.borrow().sessions[1].set(Some(7));
+        app.keep_columns().unwrap();
+        let left = close_window(&store);
+        let (mut again, log, _) = app_that_recalls(&store, &[4, 7], &Rc::default());
+        assert_eq!(starts(&log), [Start::Attach(4), Start::Attach(7)]);
+        assert_eq!(again.strip().len(), 2);
+        assert!(again.drop_down().is_none());
+        again.keep_columns().unwrap();
+        assert_eq!(store.borrow().kept, [left]);
+        press(&mut again, ALT, "t");
+        assert_eq!(again.drop_down().and_then(Pane::session), Some(7));
+    }
+
+    #[test]
+    fn a_closed_terminal_is_kept_as_about_to_end_until_it_has() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, _, _) = app_that_recalls(&store, &[1, 2], &Rc::default());
+        app.settings.bring_back_within = MINUTE;
+        press(&mut app, CMD, "w");
+        app.keep_columns().unwrap();
+        assert_eq!(store.borrow().kept[0].closing, [2]);
+        let start = Instant::now();
+        app.end_closed(start);
+        app.end_closed(start + MINUTE);
+        app.keep_columns().unwrap();
+        assert_eq!(store.borrow().kept[1].closing, []);
+    }
+
+    #[test]
+    fn a_command_that_ended_is_not_kept_and_one_still_running_is() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, log, _) = app_that_recalls(&store, &[4], &Rc::default());
+        ask(&mut app, 4, Wanted::Terminal(run_make()));
+        log.borrow().sessions[1].set(Some(5));
+        app.keep_columns().unwrap();
+        let Start::Run { command, .. } = run_make() else {
+            panic!("it runs a command");
+        };
+        let running = SavedPane::Terminal(SavedTerminal {
+            session: 5,
+            command: Some(command),
+            directory: Some(PathBuf::from("/srv")),
+        });
+        assert_eq!(store.borrow().kept[0].columns[2].item, running);
+        let (pane, _) = log.borrow().opened[1];
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
+        app.keep_columns().unwrap();
+        assert_eq!(store.borrow().kept[1].columns.len(), 2);
+    }
+
+    #[test]
+    fn after_the_daemon_restarted_shells_start_where_they_were_and_a_command_is_offered() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, log, _) = app_that_recalls(&store, &[4], &Rc::default());
+        report_cwd(&mut app, &log, "file:///srv/work");
+        ask(&mut app, 4, Wanted::Terminal(run_make()));
+        log.borrow().sessions[1].set(Some(5));
+        app.keep_columns().unwrap();
+        close_window(&store);
+        let (mut app, log, _) = app_that_recalls(&store, &[], &Rc::default());
+        assert_eq!(starts(&log), [create_in("/srv/work"), Start::Attach(5)]);
+        assert_eq!(app.strip().focused_index(), 1);
+        let (command, _) = log.borrow().opened[1];
+        end_session(&mut app, command, lost(false));
+        app.keep_columns().unwrap();
+        let kept = store.borrow().kept[0].columns.last().unwrap().item.clone();
+        assert!(matches!(kept, SavedPane::Terminal(terminal) if terminal.command.is_some()));
+        press(&mut app, ALT, "l");
+        press_enter(&mut app);
+        assert_eq!(log.borrow().opened[2], (command, run_make()));
+    }
+
+    #[test]
+    fn a_store_that_fails_is_told_of_once_until_it_works_again() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, _, _) = app_that_recalls(&store, &[1, 2], &Rc::default());
+        let mut keep_after = |key: &str, refusal: Option<&str>| {
+            store.borrow_mut().refusal = refusal.map(str::to_owned);
+            press(&mut app, ALT, key);
+            app.keep_columns()
+        };
+        assert_eq!(keep_after("1", Some("full")), Err("full".to_owned()));
+        assert_eq!(keep_after("2", Some("full")), Ok(()));
+        assert_eq!(keep_after("1", None), Ok(()));
+        assert_eq!(keep_after("2", Some("full")), Err("full".to_owned()));
+    }
+
+    #[test]
+    fn a_page_that_cannot_come_back_is_told_of_and_does_not_keep_the_window_from_starting() {
+        let store: Shared<StoreLog> = Rc::default();
+        let half = |item| Column {
+            item,
+            width: Width::Half,
+        };
+        store.borrow_mut().recalled = Recalled {
+            strips: vec![SavedStrip {
+                columns: vec![
+                    half(SavedPane::Dashboard),
+                    half(SavedPane::Page(home())),
+                    half(SavedPane::attached_to(1)),
+                ],
+                focused: 2,
+                ..SavedStrip::default()
+            }],
+            problems: vec!["torn".to_owned()],
+            ..Recalled::default()
+        };
+        let pages: Shared<PageLog> = Rc::default();
+        pages.borrow_mut().refuse_next_open = true;
+        let (app, _, problems) = app_that_recalls(&store, &[1], &pages);
+        assert_eq!(shown_sessions(&app), [Some(1)]);
+        assert_eq!(app.strip().focused_index(), 1);
+        assert_eq!(problems.len(), 2);
+        assert_eq!(problems[0], "torn");
+        assert!(problems[1].starts_with("https://example.test/ could not be opened again"));
+    }
+}
