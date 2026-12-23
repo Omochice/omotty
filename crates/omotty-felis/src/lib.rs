@@ -4,6 +4,7 @@
 
 pub mod cwd_feed;
 pub mod daemon;
+mod dial;
 mod feed;
 pub mod history;
 pub mod key_event;

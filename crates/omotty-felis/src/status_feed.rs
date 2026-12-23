@@ -12,7 +12,8 @@ use omotty_core::domain::program_status::{Record, StatusEvent};
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 
-use crate::feed::{Dial, keep_following};
+use crate::dial::Dial;
+use crate::feed::keep_following;
 
 /// Follows the program status of every session on the local daemon, on `runtime`.
 ///

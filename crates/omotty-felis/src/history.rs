@@ -13,7 +13,7 @@ use felis_transport::{Delivery, Incoming};
 use felis_vt::Parser;
 use omotty_core::domain::screen_text::{Position, ScreenText, TextRow};
 
-use crate::feed::Dial;
+use crate::dial::Dial;
 use crate::screen_text::screen_text;
 
 /// The rows a session showed, from the oldest the daemon kept to the bottom of the screen, with their colors.

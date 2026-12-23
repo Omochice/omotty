@@ -27,12 +27,32 @@ pub const CLICKABLE: &str = r#"(() => {
   return out;
 })()"#;
 
+/// A function that answers the element holding the focus, or nothing when none does.
+// A macro rather than a constant, because `concat!` takes only literals.
+macro_rules! focused_element {
+    () => {
+        r#"(() => {
+  // The document names only the shadow host or the frame that the focus is somewhere inside of.
+  const inside = (element) => {
+    if (element.shadowRoot) return element.shadowRoot.activeElement;
+    try {
+      return element.contentDocument && element.contentDocument.activeElement;
+    } catch {
+      return null;
+    }
+  };
+  let focused = document.activeElement;
+  for (let inner = focused; inner; inner = inside(inner)) focused = inner;
+  return focused;
+})"#
+    };
+}
+
 /// Leaves whatever input holds the focus, so that keys reach omotty's commands again.
-pub const BLUR: &str = "document.activeElement && document.activeElement.blur()";
+pub const BLUR: &str = concat!(focused_element!(), "()?.blur()");
 
 /// Whether the focus is in an element the page made editable, which Servo does not report as it does inputs.
-pub const EDITABLE_FOCUSED: &str =
-    "!!(document.activeElement && document.activeElement.isContentEditable)";
+pub const EDITABLE_FOCUSED: &str = concat!("!!", focused_element!(), "()?.isContentEditable");
 
 /// Finds every occurrence of `text` the page renders, ignoring case, and selects the first.
 ///
@@ -95,16 +115,12 @@ pub fn step(direction: i32) -> String {
 /// Answers the text of the field that holds the focus and keeps the field for [`write_field`], or answers `null` when nothing that can be edited as text holds it.
 ///
 /// Without a field to answer for, the one kept before stays kept, since the text for it may still be on its way.
-pub const READ_FIELD: &str = r#"(() => {
-  // The document names only the shadow host or the frame that the focus is somewhere inside of.
-  const inside = (element) => {
-    if (element.shadowRoot) return element.shadowRoot.activeElement;
-    try {
-      return element.contentDocument && element.contentDocument.activeElement;
-    } catch {
-      return null;
-    }
-  };
+pub const READ_FIELD: &str = concat!(
+    r#"(() => {
+  let field = "#,
+    focused_element!(),
+    r#"();
+  if (!field) return null;
   // Asking for innerText would be simpler, but Servo runs the items of a list together there and makes two lines of an empty one.
   const lines = (host) => {
     let text = "";
@@ -143,9 +159,6 @@ pub const READ_FIELD: &str = r#"(() => {
     // The last break only ends the line before it, as the one that editors keep in an empty field does.
     return text.replace(/\n$/, "");
   };
-  let field = document.activeElement;
-  for (let inner = field; inner; inner = inside(inner)) field = inner;
-  if (!field) return null;
   let text = null;
   if (field.localName === "input" || field.localName === "textarea") {
     // The types to accept are listed rather than those to refuse, because an input such as a number drops text that is no value for it.
@@ -161,7 +174,8 @@ pub const READ_FIELD: &str = r#"(() => {
   }
   if (text !== null) window.__omottyField = field;
   return text;
-})()"#;
+})()"#
+);
 
 /// Puts the text it is called with in the field [`READ_FIELD`] kept, and answers whether that field was still on the page and has changed.
 const WRITE_FIELD: &str = r#"(text) => {

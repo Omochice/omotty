@@ -179,6 +179,10 @@ impl Terminals for TerminalSpawner {
     fn destroy(&mut self, session: u128) {
         self.daemon.destroy(session);
     }
+
+    fn destroy_once_known(&mut self, terminal: TerminalPane) {
+        self.daemon.destroy_once_known(terminal.session);
+    }
 }
 
 impl Terminal for TerminalPane {

@@ -283,12 +283,21 @@ impl StripView {
         modifiers: ModifiersState,
     ) -> bool {
         let (turn, of_page) = match delta {
-            MouseScrollDelta::LineDelta(x, y) => (Turn::Notches(f64::from(y)), Wheel::Lines(x, y)),
+            MouseScrollDelta::LineDelta(x, y) => {
+                let notches = turned(x, y, modifiers.shift_key());
+                (Turn::Notches(f64::from(notches)), Wheel::Lines(x, y))
+            }
             MouseScrollDelta::PixelDelta(p) => (Turn::Pixels(p.y), Wheel::Pixels(p.x, p.y)),
         };
         let outcome = self.pointer.wheel(app, turn, held(modifiers));
         settle(app, outcome, |page, at| page.wheel(of_page, at))
     }
+}
+
+/// How far a wheel with notches was turned that is reported as `x` and `y`, in lines.
+// macOS reports a wheel turned while Shift is held as one that scrolls sideways, which nothing but a page does.
+fn turned(x: f32, y: f32, shift: bool) -> f32 {
+    if shift && y == 0.0 { x } else { y }
 }
 
 /// Has `tell` tell the page of the pointer when that is what came of it, with where on the page it is, and says whether the strip is to be painted anew.
@@ -373,5 +382,17 @@ pub fn set_scale_factor(app: &mut WindowApp, scale_factor: f64) {
         if let Pane::Page { view, .. } = pane {
             view.set_scale_factor(scale_factor);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wheel_that_shift_makes_scroll_sideways_is_still_turned() {
+        assert_eq!(turned(-2.0, 0.0, true), -2.0);
+        assert_eq!(turned(0.0, 3.0, true), 3.0);
+        assert_eq!(turned(-2.0, 0.0, false), 0.0);
     }
 }
