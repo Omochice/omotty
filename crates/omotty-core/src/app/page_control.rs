@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use crate::domain::address;
+use crate::domain::address::{self, is_web};
 use crate::domain::geometry::Rect;
 use crate::domain::hints::{HintPicker, Pick};
 use crate::domain::key_input::Key;
@@ -226,7 +226,8 @@ impl PageControl {
             }
             PageCommand::EditField => return PageAsks::EditField,
             PageCommand::OpenOutside => {
-                if let Some(url) = page.url() {
+                // A page can be at an address of its own choosing, and one off the web would open a local file or start whichever application claims it.
+                if let Some(url) = page.url().filter(is_web) {
                     browser.open(&url);
                 }
             }
@@ -410,6 +411,14 @@ mod tests {
         rig.type_text("gx");
         assert_eq!(*rig.browser.0.borrow(), vec![address]);
         assert_eq!(rig.calls(), vec![]);
+    }
+
+    #[test]
+    fn gx_on_a_page_off_the_web_shows_nothing() {
+        let mut rig = rig();
+        *rig.state.url.borrow_mut() = Url::parse("file:///Applications/Calculator.app").ok();
+        rig.type_text("gx");
+        assert_eq!(*rig.browser.0.borrow(), vec![]);
     }
 
     #[test]

@@ -1,9 +1,8 @@
 //! What goes over the socket: one message from the program, and one answer to it, each a line of JSON.
 
+use omotty_core::domain::address::is_web;
 use omotty_core::port::pages::Url;
 use serde::{Deserialize, Serialize};
-
-use crate::default_browser::is_web;
 
 /// The version of [`Message`] this build speaks.
 ///
