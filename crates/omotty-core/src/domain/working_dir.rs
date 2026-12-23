@@ -35,9 +35,7 @@ fn locate(cwd: &str, here: &Locality) -> Option<Place> {
         .into_owned();
     Some(match url.host_str() {
         Some(host)
-            if !host.is_empty()
-                && host != "localhost"
-                && !host.eq_ignore_ascii_case(&here.host) =>
+            if !host.is_empty() && host != "localhost" && !same_machine(host, &here.host) =>
         {
             Place::Elsewhere {
                 host: host.to_owned(),
@@ -46,6 +44,13 @@ fn locate(cwd: &str, here: &Locality) -> Option<Place> {
         }
         _ => Place::Here(PathBuf::from(path)),
     })
+}
+
+/// Whether two hostnames name one machine, whatever domain follows the name in each.
+// The domain is left out of it, because macOS gives itself another with every network it joins and a shell goes on reporting the one it started with.
+fn same_machine(one: &str, other: &str) -> bool {
+    let name = |host: &str| host.split('.').next().unwrap_or_default().to_owned();
+    name(one).eq_ignore_ascii_case(&name(other))
 }
 
 /// Turns the cwd a shell reported with OSC 7 into the text shown for it.
@@ -167,6 +172,24 @@ mod tests {
             local_path("file://chii-mac/Users/chii/my%20notes", &here()),
             Some(PathBuf::from("/Users/chii/my notes"))
         );
+    }
+
+    #[test]
+    fn a_host_named_with_or_without_its_domain_is_the_same_machine() {
+        let directory = Some(PathBuf::from("/opt"));
+        for (reported, own) in [
+            ("chii-mac.local", "chii-mac"),
+            ("chii-mac", "chii-mac.local"),
+            ("CHII-MAC.lan", "chii-mac.local"),
+        ] {
+            let here = Locality {
+                home: None,
+                host: own.to_owned(),
+            };
+            let cwd = format!("file://{reported}/opt");
+            assert_eq!(local_path(&cwd, &here), directory, "{reported} on {own}");
+        }
+        assert_eq!(local_path("file://chii/opt", &here()), None);
     }
 
     #[test]
