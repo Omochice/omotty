@@ -6,6 +6,7 @@ use crate::app::drop_down::Slot;
 use crate::app::pane::{Origin, Pane};
 use crate::domain::attention::Gaze;
 use crate::domain::pane_id::PaneId;
+use crate::domain::program_notification::ProgramNotification;
 use crate::domain::program_status::Record;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Pages;
@@ -24,6 +25,22 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.desktop
                 .notifier
                 .notify(&call::notification(&status, directory));
+        }
+    }
+
+    /// Passes on what a program in `session` sent as a notification, when that is worth it.
+    pub(super) fn program_notified(&mut self, session: u128, title: Option<&str>, body: &str) {
+        let Some(said) = ProgramNotification::read(title, body) else {
+            return;
+        };
+        let Some(gaze) = self.gaze(session) else {
+            return;
+        };
+        if self.attention.passes_on(session, &said, gaze) {
+            let directory = self.workspace.label(session).map(String::as_str);
+            self.desktop
+                .notifier
+                .notify(&call::passed_on(&said, directory));
         }
     }
 
@@ -131,9 +148,9 @@ mod tests {
     use crate::app::pane::Pane;
     use crate::app::strip_app::Flow;
     use crate::app::strip_app::rig::{
-        ALT, App, CMD, app_running_a_command, app_that_calls, app_with, app_with_two_terminals,
-        ask, end_session, enter_copy_mode, last_start, lost, press, press_enter, report,
-        report_status, root_record, run_make, shown_state, stroke,
+        ALT, App, CMD, app_running_a_command, app_that_calls, app_that_calls_with_its_log,
+        app_with, app_with_two_terminals, ask, end_session, enter_copy_mode, last_start, lost,
+        press, press_enter, report, report_status, root_record, run_make, say, shown_state, stroke,
     };
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::program_status::{State, StatusEvent};
@@ -281,6 +298,64 @@ mod tests {
     fn a_session_without_a_column_calls_nobody() {
         let (mut app, raised) = app_that_calls();
         report(&mut app, 6, "blocked");
+        assert!(raised.borrow().is_empty());
+    }
+
+    #[test]
+    fn what_a_program_says_off_focus_is_passed_on_with_where_it_is() {
+        let (mut app, raised) = app_that_calls();
+        app.set_window_focused(true);
+        app.handle(AppEvent::Cwd(CwdChange {
+            session: 4,
+            cwd: Some("file:///home/me/src".to_owned()),
+        }));
+        say(&mut app, 4, "build\ndone");
+        say(&mut app, 5, "seen anyway");
+        assert_eq!(
+            *raised.borrow(),
+            vec![Notification {
+                title: "A terminal has news".to_owned(),
+                body: "~/src\nbuild done".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn what_the_focused_program_says_is_passed_on_while_the_window_is_not_focused() {
+        let (mut app, raised) = app_that_calls();
+        say(&mut app, 5, "done");
+        assert_eq!(raised.borrow().len(), 1);
+    }
+
+    #[test]
+    fn what_the_terminal_over_the_columns_says_is_passed_on_once_it_is_put_away() {
+        let (mut app, log, raised) = app_that_calls_with_its_log();
+        app.set_window_focused(true);
+        press(&mut app, ALT, "t");
+        log.borrow().sessions[2].set(Some(7));
+        say(&mut app, 7, "in sight");
+        assert!(raised.borrow().is_empty());
+        press(&mut app, ALT, "t");
+        say(&mut app, 7, "out of sight");
+        assert_eq!(raised.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_program_says_the_same_again_only_once_the_user_typed_into_its_terminal() {
+        let (mut app, raised) = app_that_calls();
+        say(&mut app, 5, "done");
+        say(&mut app, 5, "done");
+        assert_eq!(raised.borrow().len(), 1);
+        press(&mut app, Modifiers::default(), "y");
+        say(&mut app, 5, "done");
+        assert_eq!(raised.borrow().len(), 2);
+    }
+
+    #[test]
+    fn what_a_program_says_without_a_column_or_a_word_is_not_passed_on() {
+        let (mut app, raised) = app_that_calls();
+        say(&mut app, 6, "done");
+        say(&mut app, 5, "\u{7}\n");
         assert!(raised.borrow().is_empty());
     }
 

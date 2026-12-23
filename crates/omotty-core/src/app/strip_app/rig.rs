@@ -367,6 +367,12 @@ pub(super) fn shown_state(app: &mut App) -> Option<State> {
 
 /// An app holding the terminals of sessions 4 and 5, the latter focused, with the notifications it raises.
 pub(super) fn app_that_calls() -> (App, Shared<Vec<Notification>>) {
+    let (app, _, raised) = app_that_calls_with_its_log();
+    (app, raised)
+}
+
+/// The same as [`app_that_calls`], with the log of its terminals.
+pub(super) fn app_that_calls_with_its_log() -> (App, Shared<Log>, Shared<Vec<Notification>>) {
     let raised = Rc::default();
     let log: Shared<Log> = Rc::default();
     let (app, _) = StripApp::start(
@@ -385,7 +391,16 @@ pub(super) fn app_that_calls() -> (App, Shared<Vec<Notification>>) {
     for (opened, session) in log.borrow().sessions.iter().zip([4, 5]) {
         opened.set(Some(session));
     }
-    (app, raised)
+    (app, log, raised)
+}
+
+/// Has a program in `session` send `body` as a notification without a title.
+pub(super) fn say(app: &mut App, session: u128, body: &str) {
+    app.handle(AppEvent::ProgramNotified {
+        session,
+        title: None,
+        body: body.to_owned(),
+    });
 }
 
 pub(super) fn report(app: &mut App, session: u128, state: &str) {
