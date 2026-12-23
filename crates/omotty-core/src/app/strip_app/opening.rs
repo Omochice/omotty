@@ -131,6 +131,7 @@ mod tests {
     };
     use crate::app::strip_app::{Flow, KeyFailed, StripApp};
     use crate::domain::key_input::{Key, KeyInput};
+    use crate::domain::key_stroke::KeyStroke;
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::{CwdChange, Locality};
     use crate::port::column_request::Wanted;
@@ -175,12 +176,19 @@ mod tests {
     }
 
     fn press_escape(app: &mut App) {
-        let escape = KeyInput {
-            key: Key::Escape,
-            text: None,
-            modifiers: Modifiers::default(),
+        escape(app, false);
+    }
+
+    fn escape(app: &mut App, repeat: bool) {
+        let escape = KeyStroke {
+            repeat,
+            ..stroke(KeyInput {
+                key: Key::Escape,
+                text: None,
+                modifiers: Modifiers::default(),
+            })
         };
-        app.key(Some(chord(Modifiers::default(), "escape")), &stroke(escape))
+        app.key(Some(chord(Modifiers::default(), "escape")), &escape)
             .unwrap();
     }
 
@@ -223,6 +231,18 @@ mod tests {
         assert_eq!(log.borrow().opened[2], (pane, create_in("/srv")));
         end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         assert_eq!(app.strip().len(), 2);
+    }
+
+    #[test]
+    fn escape_held_on_after_copy_mode_leaves_the_last_screen_of_a_command_there() {
+        let (mut app, log, pane) = app_running_a_command();
+        end_session(&mut app, pane, lost(false));
+        press(&mut app, ALT, "q");
+        press_escape(&mut app);
+        escape(&mut app, true);
+        assert_eq!(log.borrow().opened.len(), 2);
+        press_escape(&mut app);
+        assert_eq!(log.borrow().opened.len(), 3);
     }
 
     #[test]
