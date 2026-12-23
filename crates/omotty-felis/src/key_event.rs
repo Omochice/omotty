@@ -12,6 +12,7 @@ pub enum AltKey {
     /// It is reported to the program, which reads Alt+B as `ESC b`.
     Modifies,
     /// It has already picked the character, as Option does on macOS, and is not reported with it.
+    /// Beside Control it picks none, and is reported.
     Composes,
 }
 
@@ -23,7 +24,8 @@ pub(crate) fn key_event(stroke: &KeyStroke, alt: AltKey) -> Option<KeyEvent> {
     }
     let key = wire_key(&input.key);
     let mut mods = key_mods(input.modifiers);
-    if alt == AltKey::Composes && matches!(key, WireKey::Character(_)) {
+    let picked = alt == AltKey::Composes && !input.modifiers.control;
+    if picked && matches!(key, WireKey::Character(_)) {
         mods.remove(KeyMods::ALT);
     }
     Some(KeyEvent {
@@ -181,6 +183,17 @@ mod tests {
     fn alt_is_reported_with_a_named_key_even_where_it_picks_characters() {
         let event = key_event(&stroke(Key::ArrowLeft, None, ALT), AltKey::Composes);
         assert_eq!(event.map(|event| event.mods), Some(KeyMods::ALT));
+    }
+
+    #[test]
+    fn alt_is_reported_beside_control_which_keeps_it_from_picking_characters() {
+        let control_alt = Modifiers {
+            control: true,
+            ..ALT
+        };
+        let event = key_event(&character("b", control_alt), AltKey::Composes);
+        let mods = event.map(|event| event.mods);
+        assert_eq!(mods, Some(KeyMods::CTRL | KeyMods::ALT));
     }
 
     #[test]
