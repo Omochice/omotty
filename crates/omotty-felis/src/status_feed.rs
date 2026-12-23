@@ -93,8 +93,40 @@ fn record(record: ProgramStatusRecord) -> Record {
     Record {
         id: record.id,
         state: record.state,
+        kind: record.kind,
+        progress: record.progress,
         app: record.app,
         title: record.title,
         msg: record.msg,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wire_record_keeps_what_its_program_said() {
+        let wire = ProgramStatusRecord {
+            id: "build".to_owned(),
+            state: "blocked".to_owned(),
+            kind: Some("permission".to_owned()),
+            progress: Some(40),
+            app: Some("cargo".to_owned()),
+            title: Some("test".to_owned()),
+            msg: Some("run it?".to_owned()),
+        };
+        assert_eq!(
+            record(wire),
+            Record {
+                id: "build".to_owned(),
+                state: "blocked".to_owned(),
+                kind: Some("permission".to_owned()),
+                progress: Some(40),
+                app: Some("cargo".to_owned()),
+                title: Some("test".to_owned()),
+                msg: Some("run it?".to_owned()),
+            }
+        );
     }
 }
