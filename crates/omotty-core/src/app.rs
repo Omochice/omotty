@@ -9,6 +9,7 @@ mod fake_clipboard;
 mod fake_default_browser;
 #[cfg(test)]
 mod fake_page;
+pub mod link_hints;
 pub mod page_control;
 pub mod strip_app;
 pub mod terminal_control;

@@ -5,8 +5,11 @@
 pub mod cwd_feed;
 pub mod daemon;
 mod feed;
+pub mod history;
 pub mod key_event;
 mod link;
+pub mod marked_links;
 pub mod screen_text;
 pub mod session;
 pub mod status_feed;
+mod viewport;

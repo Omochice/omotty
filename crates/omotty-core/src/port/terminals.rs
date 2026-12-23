@@ -3,8 +3,10 @@
 use std::path::PathBuf;
 
 use crate::domain::key_stroke::KeyStroke;
+use crate::domain::links::Link;
 use crate::domain::pane_id::PaneId;
 use crate::domain::screen_text::ScreenText;
+use crate::domain::scroll::{PromptJump, Scroll};
 
 /// Where a terminal gets its daemon session from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +42,15 @@ pub struct Lost {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasteTooLong;
 
+/// Everything a terminal showed, its screen included.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    /// The rows from the oldest to the bottom of the screen.
+    pub text: ScreenText,
+    /// How many of the rows lie under those shown, as a terminal scrolled back has them.
+    pub below: usize,
+}
+
 /// A terminal shown in one column.
 pub trait Terminal {
     /// The daemon's id for the session shown, once the daemon has created it or attached to it.
@@ -54,10 +65,30 @@ pub trait Terminal {
     /// Fails when `text` is too long, which leaves all of it out rather than cutting it short.
     fn paste(&self, text: String) -> Result<(), PasteTooLong>;
 
-    /// The text on the screen as it is now, for a copy mode to move over.
+    /// Scrolls through what the terminal showed before, whose bottom is the screen as the program has it now.
     ///
-    /// The terminal keeps the picture of that very screen to show under the copy mode, so that what is picked out of the text is what the user sees.
+    /// A scrolled terminal stays where it is while the program goes on writing, and only scrolling to the bottom has it follow the program again.
+    fn scroll(&self, scroll: Scroll);
+
+    /// Scrolls to another prompt of the shell, or stays when there is none that way or the shell does not tell where its prompts are.
+    fn jump_to_prompt(&self, jump: PromptJump);
+
+    /// The text on the screen as it is now, for a copy mode to move over or links to be picked from.
+    ///
+    /// The terminal keeps the picture of that very screen to show meanwhile, so that what is picked out of the text is what the user sees.
     fn snapshot(&mut self) -> ScreenText;
+
+    /// The links the program marked as such in the snapshot taken last, from the top.
+    fn marked_links(&self) -> Vec<Link>;
+
+    /// Starts reading everything the terminal showed, which arrives as [`AppEvent::HistoryRead`](crate::port::event::AppEvent::HistoryRead), or never when it cannot be read.
+    // Told of rather than waited for, because thousands of rows take longer to come than a frame may take.
+    fn read_history(&self);
+
+    /// The history read last, or `None` when none was read since the last call or the screen has another size by now.
+    ///
+    /// From here on the picture under a copy mode is that of the rows the copy mode has on screen, counted from the top of this history.
+    fn take_history(&mut self) -> Option<History>;
 }
 
 /// Opens and ends the terminals of a window.

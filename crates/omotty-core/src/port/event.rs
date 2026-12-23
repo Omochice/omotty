@@ -19,6 +19,11 @@ pub enum AppEvent {
         /// How that came about.
         end: SessionEnd,
     },
+    /// The terminal in column `pane` read its history, which [`Terminal::take_history`](crate::port::terminals::Terminal::take_history) now hands over.
+    HistoryRead {
+        /// The column of the terminal.
+        pane: PaneId,
+    },
     /// The program status of some session changed.
     Status(StatusEvent),
     /// The working directory of some session changed.

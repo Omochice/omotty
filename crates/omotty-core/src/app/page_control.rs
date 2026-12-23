@@ -230,8 +230,8 @@ mod tests {
     use crate::domain::geometry::Point;
     use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::Code;
-    use crate::domain::page_keys::Scroll;
     use crate::domain::pane_id::PaneIds;
+    use crate::domain::scroll::Scroll;
     use crate::domain::strip_keys::Modifiers;
     use crate::port::pages::Url;
 
