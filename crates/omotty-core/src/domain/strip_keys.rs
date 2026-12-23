@@ -59,6 +59,8 @@ pub enum StripAction {
     FindColumn,
     /// Asks for the column the user closed last.
     BringBack,
+    /// Asks for the terminal over the columns, or for it to go out of sight.
+    DropDown,
 }
 
 /// The place of a column counted from the left, with the dashboard left out.
@@ -108,6 +110,7 @@ name_actions!(StripAction {
     FocusPrevious => "focus-previous",
     FindColumn => "find-column",
     BringBack => "bring-back",
+    DropDown => "drop-down",
 });
 
 /// The chords bound to strip actions unless the user says otherwise.
@@ -143,6 +146,7 @@ pub fn strip_bindings() -> Bindings<StripAction> {
         bound(ALT, "0", StripAction::FocusDashboard),
         bound(ALT, "a", StripAction::FocusPrevious),
         bound(ALT, "g", StripAction::FindColumn),
+        bound(ALT, "t", StripAction::DropDown),
     ])
 }
 
@@ -266,6 +270,11 @@ mod tests {
     #[test]
     fn alt_a_goes_back_to_the_column_before() {
         assert_eq!(asked(keystroke("a", ALT)), Some(StripAction::FocusPrevious));
+    }
+
+    #[test]
+    fn alt_t_brings_up_the_terminal_over_the_columns() {
+        assert_eq!(asked(keystroke("t", ALT)), Some(StripAction::DropDown));
     }
 
     #[test]

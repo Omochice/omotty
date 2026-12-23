@@ -36,7 +36,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Types the path of a file dropped on the window into the focused terminal, telling whether that is one that takes it.
     pub fn drop_file(&mut self, path: &str) -> bool {
-        let focused = self.workspace.strip_mut().focused_mut();
+        let focused = self.workspace.focused_mut();
         let Some(pane) = focused.and_then(|pane| pane.terminal_id()) else {
             return false;
         };
@@ -87,7 +87,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     fn terminal_mut(&mut self, pane: PaneId) -> Option<(&mut T::Terminal, &mut TerminalControl)> {
-        let mut items = self.workspace.strip_mut().items_mut();
+        let mut items = self.workspace.panes_mut();
         items.find_map(|item| match item {
             Pane::Terminal {
                 id, view, control, ..
