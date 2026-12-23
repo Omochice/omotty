@@ -3,7 +3,7 @@
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use omotty_core::port::column_request::{self, ColumnRequest, Reply, Wanted};
 use omotty_core::port::event::AppEvent;
@@ -22,6 +22,10 @@ const MOST_AT_ONCE: usize = 8;
 
 /// How long one program may take from connecting to having read its answer.
 const PATIENCE: Duration = Duration::from_secs(5);
+
+/// How long after connecting a program is answered at the latest.
+// Shorter than a program may take, so that it still gets to read the answer.
+const ANSWERED_WITHIN: Duration = Duration::from_secs(4);
 
 /// How long to wait after failing to take a connection, such as when the process has too many files open.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -71,6 +75,7 @@ async fn converse(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     events: &dyn EventSink,
 ) -> std::io::Result<()> {
+    let until = Instant::now() + ANSWERED_WITHIN;
     let mut stream = BufReader::new(stream);
     let mut line = Vec::new();
     // One byte more than allowed, which is enough to tell that a request is too long.
@@ -82,15 +87,17 @@ async fn converse(
     if line.is_empty() {
         return Ok(());
     }
-    let answer = answer(&line, events).await.unwrap_or_else(Answer::refused);
+    let answer = answer(&line, until, events)
+        .await
+        .unwrap_or_else(Answer::refused);
     let mut line = serde_json::to_vec(&answer)?;
     line.push(b'\n');
     stream.write_all(&line).await?;
     stream.flush().await
 }
 
-/// What the app says to the request in `line`, or why it was not put to the app.
-async fn answer(line: &[u8], events: &dyn EventSink) -> Result<Answer, String> {
+/// What the app says by `until` to the request in `line`, or why it was not done.
+async fn answer(line: &[u8], until: Instant, events: &dyn EventSink) -> Result<Answer, String> {
     let closing = || "omotty is closing".to_owned();
     let (asker, request) = decode(line)?;
     let wanted = wanted(request).await?;
@@ -99,6 +106,7 @@ async fn answer(line: &[u8], events: &dyn EventSink) -> Result<Answer, String> {
         .send(AppEvent::ColumnRequested(ColumnRequest {
             asker,
             wanted,
+            until,
             reply: Reply::new(move |said| {
                 let _ = answer.send(said);
             }),
@@ -112,6 +120,12 @@ async fn answer(line: &[u8], events: &dyn EventSink) -> Result<Answer, String> {
         }
         column_request::Answer::Failed(reason) => {
             Err(format!("omotty could not open it: {reason}"))
+        }
+        column_request::Answer::Closed => {
+            Err("the terminal was closed before its session was known".to_owned())
+        }
+        column_request::Answer::Starting => {
+            Err("the terminal is open, but its session has not started yet".to_owned())
         }
     }
 }
@@ -165,7 +179,7 @@ mod tests {
     use super::*;
     use crate::request::wire::encode;
 
-    /// An app that keeps what it was asked for and cannot answer, as a [`Reply`] is the core's to use.
+    /// An app that keeps what it was asked for and ends before it answers.
     #[derive(Default)]
     struct Asked(Mutex<Vec<(u128, Wanted)>>);
 
@@ -182,13 +196,19 @@ mod tests {
     /// What is written back for `line`, and what reached the app.
     async fn exchange(line: &[u8]) -> (String, Vec<(u128, Wanted)>) {
         let app = Asked::default();
+        let answer = exchange_with(&app, line).await;
+        (answer, app.0.into_inner().unwrap())
+    }
+
+    /// What is written back for `line` with `app` behind the window.
+    async fn exchange_with(app: &dyn EventSink, line: &[u8]) -> String {
         let (mut program, window) = tokio::io::duplex(2 * LONGEST);
         program.write_all(line).await.unwrap();
         program.shutdown().await.unwrap();
-        converse(window, &app).await.unwrap();
+        converse(window, app).await.unwrap();
         let mut answer = String::new();
         program.read_to_string(&mut answer).await.unwrap();
-        (answer, app.0.into_inner().unwrap())
+        answer
     }
 
     async fn asked(request: Request) -> (String, Vec<(u128, Wanted)>) {
@@ -229,6 +249,58 @@ mod tests {
             answer,
             "{\"answer\":\"refused\",\"reason\":\"omotty is closing\"}\n"
         );
+    }
+
+    /// An app that answers every request with what it holds, and keeps until when the last program waits.
+    struct Answering(column_request::Answer, Mutex<Option<Instant>>);
+
+    impl EventSink for Answering {
+        fn send(&self, event: AppEvent) -> Result<(), Disconnected> {
+            let AppEvent::ColumnRequested(ColumnRequest { until, reply, .. }) = event else {
+                panic!("only requests are sent");
+            };
+            *self.1.lock().unwrap() = Some(until);
+            reply.send(self.0.clone());
+            Ok(())
+        }
+    }
+
+    /// What is written back to a program that asks for a terminal when the app says `said`, and until when the app may say it.
+    async fn told(said: column_request::Answer) -> (String, Instant) {
+        let app = Answering(said, Mutex::default());
+        let request = Request::OpenTerminal {
+            directory: "/".to_owned(),
+        };
+        let answer = exchange_with(&app, &encode("ff", request).unwrap()).await;
+        (answer, app.1.into_inner().unwrap().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_program_is_told_why_there_is_no_terminal_for_it() {
+        use column_request::Answer::{Closed, Failed, NotHere, Starting, TooMany};
+        for (said, kind, why) in [
+            (NotHere, "not_here", ""),
+            (TooMany, "refused", "as many columns open as they may"),
+            (
+                Failed("no such command".to_owned()),
+                "refused",
+                "no such command",
+            ),
+            (Closed, "refused", "closed"),
+            (Starting, "refused", "the terminal is open, but"),
+        ] {
+            let (answer, _) = told(said.clone()).await;
+            let kind = format!("{{\"answer\":\"{kind}\"");
+            assert!(answer.starts_with(&kind), "{said:?}: {answer}");
+            assert!(answer.contains(why), "{said:?}: {answer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_app_is_to_answer_before_the_program_is_hung_up_on() {
+        let connected = Instant::now();
+        let (_, until) = told(column_request::Answer::Starting).await;
+        assert!(until < connected + PATIENCE);
     }
 
     #[tokio::test]
