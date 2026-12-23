@@ -175,7 +175,10 @@ mod tests {
     #[test]
     fn a_program_in_the_terminal_over_the_columns_opens_columns_beside_the_one_under_it() {
         let (mut app, _log) = app_with_drop_down();
-        assert_eq!(ask(&mut app, 7, Wanted::Page(home())), Some(Answer::Opened));
+        assert_eq!(
+            ask(&mut app, 7, Wanted::Page(home())),
+            Some(Answer::Opened { session: None })
+        );
         assert!(matches!(
             app.strip().items().nth(2),
             Some(Pane::Page { .. })

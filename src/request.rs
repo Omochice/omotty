@@ -5,4 +5,4 @@ pub mod serve;
 pub mod sockets;
 mod wire;
 
-pub use wire::web_address;
+pub use wire::{session_text, web_address};

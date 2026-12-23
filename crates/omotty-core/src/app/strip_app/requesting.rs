@@ -17,7 +17,7 @@ use crate::port::terminals::{Terminal, Terminals};
 // Counted over all of them rather than per terminal, because a program can ask for terminals and have each of those ask in turn.
 const MOST_REQUESTED: usize = 16;
 
-/// A program that waits to hear whether the terminal it asked for started.
+/// A program that waits to hear which session the terminal it asked for has.
 pub(super) struct Waiting {
     /// The column of the terminal.
     pane: PaneId,
@@ -86,7 +86,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let waits = matches!(wanted, Wanted::Terminal(_));
         match self.open_for_program(asker, wanted) {
             Ok(pane) if waits => self.waiting.push(Waiting { pane, until, reply }),
-            Ok(_) => reply.send(Answer::Opened),
+            Ok(_) => reply.send(Answer::Opened { session: None }),
             Err(answer) => reply.send(answer),
         }
     }
@@ -134,8 +134,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             return Some(Answer::Closed);
         };
         // Before what the terminal lost, as a command that has ended already was started too.
-        if view.session().is_some() {
-            return Some(Answer::Opened);
+        if let Some(session) = view.session() {
+            return Some(Answer::Opened {
+                session: Some(session),
+            });
         }
         control
             .lost()
@@ -345,7 +347,7 @@ mod tests {
             let (mut app, _log, pages) = app_with_two_terminals();
             assert_eq!(
                 ask(&mut app, asker, Wanted::Page(home())),
-                Some(Answer::Opened)
+                Some(Answer::Opened { session: None })
             );
             assert_eq!(pages.borrow().opened[0].1, home());
             assert!(asked_by(&app, page).is_some(), "{asker}");
@@ -384,7 +386,7 @@ mod tests {
         assert_eq!(app.programs_wait_until(), Some(until));
         log.borrow().sessions[2].set(Some(6));
         app.answer_programs(before);
-        assert_eq!(answered.try_recv(), Ok(Answer::Opened));
+        assert_eq!(answered.try_recv(), Ok(Answer::Opened { session: Some(6) }));
         assert_eq!(app.programs_wait_until(), None);
     }
 
@@ -395,7 +397,7 @@ mod tests {
         let (pane, _) = log.borrow().opened[2];
         end_session(&mut app, pane, SessionEnd::Exited { failed: true });
         app.answer_programs(until);
-        assert_eq!(answered.try_recv(), Ok(Answer::Opened));
+        assert_eq!(answered.try_recv(), Ok(Answer::Opened { session: Some(6) }));
     }
 
     #[test]
@@ -408,7 +410,7 @@ mod tests {
         let (pane, _) = log.borrow().opened[2];
         end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         app.answer_programs(until);
-        assert!(matches!(answered.try_recv(), Ok(Answer::Opened { .. })));
+        assert_eq!(answered.try_recv(), Ok(Answer::Opened { session: Some(6) }));
     }
 
     #[test]
@@ -418,7 +420,7 @@ mod tests {
         press(&mut app, ALT, "l");
         press(&mut app, CMD, "w");
         app.answer_programs(until);
-        assert!(matches!(answered.try_recv(), Ok(Answer::Opened { .. })));
+        assert_eq!(answered.try_recv(), Ok(Answer::Opened { session: Some(6) }));
     }
 
     #[test]
@@ -506,7 +508,7 @@ mod tests {
         let (mut app, _log, pages) = app_with_two_terminals();
         for _ in 0..MOST_REQUESTED {
             let answer = ask(&mut app, 4, Wanted::Page(home()));
-            assert_eq!(answer, Some(Answer::Opened));
+            assert_eq!(answer, Some(Answer::Opened { session: None }));
         }
         for asker in [4, 5] {
             let answer = ask(&mut app, asker, Wanted::Page(home()));
@@ -515,6 +517,6 @@ mod tests {
         let (pane, _) = pages.borrow().opened[0].clone();
         app.handle(AppEvent::PageClosed { pane });
         let answer = ask(&mut app, 5, Wanted::Page(home()));
-        assert_eq!(answer, Some(Answer::Opened));
+        assert_eq!(answer, Some(Answer::Opened { session: None }));
     }
 }

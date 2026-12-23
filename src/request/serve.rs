@@ -113,7 +113,7 @@ async fn answer(line: &[u8], until: Instant, events: &dyn EventSink) -> Result<A
         }))
         .map_err(|_| closing())?;
     match answered.await.map_err(|_| closing())? {
-        column_request::Answer::Opened => Ok(Answer::Done),
+        column_request::Answer::Opened { session } => Ok(Answer::done(session)),
         column_request::Answer::NotHere => Ok(Answer::NotHere),
         column_request::Answer::TooMany => {
             Err("programs have as many columns open as they may; close some of them".to_owned())
@@ -125,7 +125,7 @@ async fn answer(line: &[u8], until: Instant, events: &dyn EventSink) -> Result<A
             Err("the terminal was closed before its session was known".to_owned())
         }
         column_request::Answer::Starting => {
-            Err("the terminal is open, but its session has not started yet".to_owned())
+            Err("the terminal is open, but its session is not known yet".to_owned())
         }
     }
 }
@@ -273,6 +273,20 @@ mod tests {
         };
         let answer = exchange_with(&app, &encode("ff", request).unwrap()).await;
         (answer, app.1.into_inner().unwrap().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_program_is_told_the_session_of_the_terminal_that_opened() {
+        for (session, line) in [
+            (
+                Some(255),
+                "{\"answer\":\"done\",\"session\":\"000000000000000000000000000000ff\"}\n",
+            ),
+            (None, "{\"answer\":\"done\"}\n"),
+        ] {
+            let (answer, _) = told(column_request::Answer::Opened { session }).await;
+            assert_eq!(answer, line);
+        }
     }
 
     #[tokio::test]
