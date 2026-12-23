@@ -9,26 +9,29 @@ mod look;
 mod page_directory;
 mod request;
 mod session_environment;
+mod settings_file;
 mod system_clipboard;
 mod system_notifier;
 mod ui;
+mod xdg;
 
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::Context as _;
 use omotty_core::app::strip_app::{Flow, KeyFailed, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
+use omotty_core::domain::settings::Settings;
 use omotty_core::port::desktop::Desktop;
 use omotty_core::port::event::AppEvent;
-use omotty_core::port::pages::Url;
 use omotty_felis::daemon::Daemon;
 use omotty_felis::{cwd_feed, status_feed};
 use omotty_servo::Browser;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{KeyEvent, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::ModifiersState;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use winit::window::{Window, WindowAttributes, WindowId};
@@ -44,15 +47,9 @@ use crate::system_clipboard::SystemClipboard;
 use crate::system_notifier::SystemNotifier;
 use crate::ui::egui_fonts;
 use crate::ui::gpu::Gpu;
+use crate::ui::notice;
 use crate::ui::strip_view::{self, StripView, WindowApp};
 use crate::ui::terminal::TerminalSpawner;
-
-/// The page Alt+B opens.
-const DEFAULT_HOME: &str = "https://duckduckgo.com/";
-
-fn default_home() -> Url {
-    Url::parse(DEFAULT_HOME).expect("the default home is a valid URL")
-}
 
 /// What wakes the winit event loop from another thread.
 ///
@@ -119,6 +116,8 @@ struct Running {
     egui_input: egui_winit::State,
     app: WindowApp,
     strip: StripView,
+    /// How opaque the backgrounds of the window are, from 0 to 1.
+    opacity: f32,
     modifiers: ModifiersState,
     title: String,
     /// Kept for as long as the window is open, and nothing when programs cannot reach it.
@@ -127,13 +126,23 @@ struct Running {
 
 impl App {
     fn start(&self, event_loop: &ActiveEventLoop) -> anyhow::Result<Running> {
-        let look = look::Look::load();
+        let settings_file::Loaded {
+            settings,
+            window: window_settings,
+            mut problems,
+        } = settings_file::load();
+        let look = look::Look::load(window_settings);
+        let settings = Settings {
+            font_size: look.font_size().unwrap_or(settings.font_size),
+            ..settings
+        };
         let window = Arc::new(
             event_loop
                 .create_window(window_attributes(&look))
                 .context("create the window")?,
         );
-        let gpu = Gpu::new(window.clone())?;
+        let gpu = Gpu::new(window.clone(), look.translucent())?;
+        let opacity = look.opacity();
         let egui = egui::Context::default();
         egui.set_fonts(egui_fonts::definitions(look.family()));
         // A blinking cursor would need a redraw on a timer, which the event loop only does when something asks.
@@ -157,11 +166,15 @@ impl App {
             max_texture_side: gpu.max_texture_side(),
             look,
         };
-        let parked = spawner.daemon.parked_sessions();
+        // A daemon that cannot be listed costs only the old sessions, so the app still starts with a new terminal.
+        let parked = spawner.daemon.parked_sessions().unwrap_or_else(|err| {
+            problems.push(format!("the old sessions could not be listed: {err:#}"));
+            Vec::new()
+        });
         let sink = Arc::clone(&self.events);
         // Pages without a directory still work, so its absence is no reason to refuse to start.
         let page_directory = page_directory::prepare()
-            .inspect_err(|err| eprintln!("omotty: pages will forget their logins: {err:#}"))
+            .inspect_err(|err| problems.push(format!("pages will forget their logins: {err:#}")))
             .ok();
         let mut browser = Browser::new(
             self.events.clone(),
@@ -169,6 +182,10 @@ impl App {
             page_directory,
         );
         browser.set_viewport(window.inner_size(), window.scale_factor());
+        // Written before anything that can keep the window, and so the notice over it, from opening.
+        for problem in &problems {
+            eprintln!("omotty: {problem}");
+        }
         let mut app = StripApp::start(
             spawner,
             browser,
@@ -177,18 +194,25 @@ impl App {
                 browser: Box::new(SystemBrowser),
                 notifier: Box::new(SystemNotifier),
             },
-            default_home(),
+            settings,
             locality::current(),
             &parked,
         )?;
         // Asked for as well as followed, because `WindowEvent::Focused` tells of changes only.
         app.set_window_focused(window.has_focus());
+        for problem in &problems {
+            app.notice_mut().tell(problem, Instant::now());
+        }
         status_feed::watch(self.runtime.handle(), self.events.clone());
         cwd_feed::watch(self.runtime.handle(), self.events.clone());
         // The window is of use without it, so its absence is no reason to refuse to start.
         let socket = self
             .listen()
-            .inspect_err(|err| eprintln!("omotty: programs cannot open columns: {err:#}"))
+            .inspect_err(|err| {
+                let problem = format!("programs cannot open columns: {err:#}");
+                eprintln!("omotty: {problem}");
+                app.notice_mut().tell(&problem, Instant::now());
+            })
             .ok();
         window.request_redraw();
         Ok(Running {
@@ -197,7 +221,8 @@ impl App {
             egui,
             egui_input,
             app,
-            strip: StripView::default(),
+            strip: StripView::new(opacity),
+            opacity,
             modifiers: ModifiersState::default(),
             title: APP_TITLE.to_owned(),
             _socket: socket,
@@ -220,10 +245,11 @@ impl App {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
 fn window_attributes(look: &look::Look) -> WindowAttributes {
     let attributes = Window::default_attributes()
         .with_title(APP_TITLE)
+        .with_transparent(look.translucent())
+        .with_blur(look.blurred())
         .with_inner_size(LogicalSize::new(1400.0, 900.0));
     // The title bar stays as a transparent strip rather than going away with `with_decorations(false)`, because the strip is what lets the window be dragged without `with_movable_by_window_background`, which would also move the window on a drag inside a terminal.
     #[cfg(target_os = "macos")]
@@ -278,6 +304,22 @@ impl ApplicationHandler<UserEvent> for App {
     // Quitting from the macOS app menu closes the window without `CloseRequested`, so the pending destroy requests are waited on and the cookies of the pages written here as well.
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
         self.shut_down(event_loop);
+    }
+
+    // The loop sleeps until something happens, so it has to be told when a notice is to go away.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let notice = running.app.notice_mut();
+        if notice.expire(Instant::now()) {
+            running.window.request_redraw();
+        }
+        event_loop.set_control_flow(
+            notice
+                .until()
+                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+        );
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
@@ -341,21 +383,7 @@ impl ApplicationHandler<UserEvent> for App {
                 match key(&mut running.app, &event, running.modifiers) {
                     Ok(Flow::Continue) => running.window.request_redraw(),
                     Ok(Flow::Quit) => self.shut_down(event_loop),
-                    Err(failed) => {
-                        match failed {
-                            KeyFailed::Terminal(err) => {
-                                eprintln!("omotty: open a terminal: {err:#}")
-                            }
-                            KeyFailed::Page(err) => eprintln!("omotty: open a page: {err:#}"),
-                            KeyFailed::Clipboard(err) => {
-                                eprintln!("omotty: use the clipboard: {err}");
-                            }
-                            KeyFailed::PasteTooLong => {
-                                eprintln!("omotty: paste: the text on the clipboard is too long");
-                            }
-                        }
-                        running.window.request_redraw();
-                    }
+                    Err(failed) => running.tell(&failed.to_string()),
                 }
             }
             _ => {}
@@ -364,6 +392,13 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 impl Running {
+    /// Shows `what` went wrong over the window, and writes it to stderr, where it stays.
+    fn tell(&mut self, what: &str) {
+        eprintln!("omotty: {what}");
+        self.app.notice_mut().tell(what, Instant::now());
+        self.window.request_redraw();
+    }
+
     fn redraw(&mut self) {
         self.strip
             .prepare_pages(&mut self.app, &self.gpu.device, &mut self.gpu.renderer);
@@ -373,7 +408,12 @@ impl Running {
         let mut output = self.egui.run_ui(input, |ui| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show(ui, |ui| strip.paint(app, ui));
+                .show(ui, |ui| {
+                    strip.paint(app, ui);
+                    if let Some(text) = app.notice().text() {
+                        notice::paint_over_window(text, ui);
+                    }
+                });
         });
         self.egui_input
             .handle_platform_output(&self.window, output.platform_output);
@@ -387,11 +427,13 @@ impl Running {
         }
         self.follow_focused_title();
         let primitives = self.egui.tessellate(output.shapes, output.pixels_per_point);
+        // The space between the columns, with the color multiplied by the opacity as egui has all colors.
+        let opacity = f64::from(self.opacity);
         let clear = wgpu::Color {
-            r: 0.01,
-            g: 0.01,
-            b: 0.01,
-            a: 1.0,
+            r: 0.01 * opacity,
+            g: 0.01 * opacity,
+            b: 0.01 * opacity,
+            a: opacity,
         };
         // A hidden window gets no frame; `Occluded(false)` asks for the next one.
         self.gpu.render(
@@ -408,15 +450,5 @@ impl Running {
             self.window.set_title(&title);
             self.title = title;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_default_home_is_an_address() {
-        assert_eq!(default_home().as_str(), DEFAULT_HOME);
     }
 }

@@ -90,7 +90,8 @@ fn key_position(key: PhysicalKey) -> Code {
     )
 }
 
-fn pty_key(key: &WinitKey) -> Key {
+/// The key `key` is to the app's rules.
+pub(super) fn pty_key(key: &WinitKey) -> Key {
     match key {
         WinitKey::Named(NamedKey::Enter) => Key::Enter,
         WinitKey::Named(NamedKey::Backspace) => Key::Backspace,

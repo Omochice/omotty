@@ -18,10 +18,12 @@ pub struct Gpu {
 impl Gpu {
     /// Opens a Metal device for `window` and configures its surface at the window's size.
     ///
+    /// When `translucent`, what lies behind the window shows through as far as the frames let it.
+    ///
     /// # Errors
     ///
     /// Fails when there is no Metal adapter that can present to the window.
-    pub fn new(window: Arc<Window>) -> anyhow::Result<Self> {
+    pub fn new(window: Arc<Window>, translucent: bool) -> anyhow::Result<Self> {
         // Metal only, because the page arrives as an IOSurface, which only Metal can read in place.
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
@@ -61,7 +63,12 @@ impl Gpu {
             height: size.height.max(1),
             present_mode: wgpu::PresentMode::AutoVsync,
             desired_maximum_frame_latency: 2,
-            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            alpha_mode: if translucent {
+                // The only mode Metal has that keeps the alpha, and in spite of its name Core Animation takes the colors as multiplied by it, which is how egui writes them.
+                wgpu::CompositeAlphaMode::PostMultiplied
+            } else {
+                wgpu::CompositeAlphaMode::Opaque
+            },
             view_formats: vec![],
         };
         surface.configure(&device, &config);

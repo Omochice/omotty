@@ -1,5 +1,6 @@
 //! What the window shows: the strip of columns, the terminals, pages and the dashboard in them, drawn with egui on wgpu.
 
+pub mod backdrop;
 pub mod dashboard;
 pub mod egui_fonts;
 pub mod gpu;

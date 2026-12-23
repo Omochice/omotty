@@ -1,5 +1,6 @@
 //! The chords omotty answers to on a terminal, ahead of the program in it.
 
+use crate::domain::action_name::name_actions;
 use crate::domain::bindings::Bindings;
 use crate::domain::scroll::{PromptJump, Scroll};
 use crate::domain::strip_keys::{ALT, CMD, Chord, SHIFT};
@@ -19,6 +20,20 @@ pub enum TerminalAction {
     Links,
 }
 
+name_actions!(TerminalAction {
+    CopyMode => "copy-mode",
+    Paste => "paste",
+    Scroll(Scroll::StepDown) => "scroll-down",
+    Scroll(Scroll::StepUp) => "scroll-up",
+    Scroll(Scroll::HalfPageDown) => "half-page-down",
+    Scroll(Scroll::HalfPageUp) => "half-page-up",
+    Scroll(Scroll::Top) => "top",
+    Scroll(Scroll::Bottom) => "bottom",
+    JumpToPrompt(PromptJump::Previous) => "previous-prompt",
+    JumpToPrompt(PromptJump::Next) => "next-prompt",
+    Links => "links",
+});
+
 /// The chords bound to terminal actions unless the user says otherwise.
 pub fn terminal_bindings() -> Bindings<TerminalAction> {
     let bound = |modifiers, key, action| (Chord { modifiers, key }, action);
@@ -32,10 +47,10 @@ pub fn terminal_bindings() -> Bindings<TerminalAction> {
         bound(ALT, "u", TerminalAction::Scroll(Scroll::HalfPageUp)),
         bound(ALT, "d", TerminalAction::Scroll(Scroll::HalfPageDown)),
         // Shifted, because the program in the terminal has the paging keys to itself.
-        bound(SHIFT, "pageup", TerminalAction::Scroll(Scroll::HalfPageUp)),
+        bound(SHIFT, "page_up", TerminalAction::Scroll(Scroll::HalfPageUp)),
         bound(
             SHIFT,
-            "pagedown",
+            "page_down",
             TerminalAction::Scroll(Scroll::HalfPageDown),
         ),
         bound(CMD, "home", TerminalAction::Scroll(Scroll::Top)),
@@ -103,7 +118,7 @@ mod tests {
     fn the_paging_keys_alone_are_left_to_the_program() {
         let chord = Chord {
             modifiers: Modifiers::default(),
-            key: "pageup",
+            key: "page_up",
         };
         assert_eq!(terminal_bindings().action(chord), None);
     }

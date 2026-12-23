@@ -1,22 +1,24 @@
 //! The strip of one window as the app runs it: key presses, daemon events, and opening and closing columns.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::app::call;
 use crate::app::dashboard::{Dashboard, Row};
+use crate::app::notice::Notice;
 use crate::app::page_control::PageControl;
 use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::attention::{Attention, Gaze};
-use crate::domain::bindings::Bindings;
 use crate::domain::display_text;
+use crate::domain::font_size::{FontSize, FontSizeChange};
 use crate::domain::key_input::reaches_program;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::program_status::{Record, StatusEvent};
+use crate::domain::settings::Settings;
 use crate::domain::strip::Strip;
-use crate::domain::strip_keys::{Chord, StripAction, strip_bindings};
-use crate::domain::terminal_keys::{TerminalAction, terminal_bindings};
+use crate::domain::strip_keys::{Chord, StripAction};
 use crate::domain::working_dir::Locality;
 use crate::port::clipboard::Clipboard;
 use crate::port::column_request::{Answer, ColumnRequest, Wanted};
@@ -49,6 +51,18 @@ pub enum KeyFailed<TE, PE, CE> {
     Clipboard(CE),
     /// The text on the clipboard is more than a terminal takes in one paste.
     PasteTooLong,
+}
+
+impl<TE: fmt::Display, PE: fmt::Display, CE: fmt::Display> fmt::Display for KeyFailed<TE, PE, CE> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The alternate form, in which an error that has causes names them too.
+        match self {
+            Self::Terminal(err) => write!(f, "the terminal could not be opened: {err:#}"),
+            Self::Page(err) => write!(f, "the page could not be opened: {err:#}"),
+            Self::Clipboard(err) => write!(f, "the clipboard could not be used: {err:#}"),
+            Self::PasteTooLong => f.write_str("the text on the clipboard is too long to paste"),
+        }
+    }
 }
 
 impl<TE, PE, CE> From<TerminalKeyFailed<CE>> for KeyFailed<TE, PE, CE> {
@@ -127,8 +141,10 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     workspace: Workspace<Pane<T::Terminal, P::Page>>,
     // Declared right after the workspace because fields drop in declaration order, and the pages in the columns must go before the engine that drew them.
     pages: P,
-    home: Url,
+    settings: Settings,
+    font_size: FontSize,
     dashboard: Dashboard,
+    notice: Notice,
     terminals: T,
     ids: PaneIds,
     /// The columns opened because a program asked, some of which may be closed by now.
@@ -138,14 +154,12 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     attention: Attention,
     window_focused: bool,
     here: Locality,
-    strip_keys: Bindings<StripAction>,
-    terminal_keys: Bindings<TerminalAction>,
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Opens a strip holding the dashboard and, right of it, a column for each of the `parked` sessions, or one new terminal when there are none.
     ///
-    /// `home` is the page Alt+B opens; reported directories are shortened against `here`, whose home directory is where a new shell starts unless a terminal has focus.
+    /// Reported directories are shortened against `here`, whose home directory is where a new shell starts unless a terminal has focus.
     /// What is copied out of a terminal goes on `clipboard`, and `desktop` is what the app reaches outside its window.
     ///
     /// # Errors
@@ -155,15 +169,17 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         pages: P,
         clipboard: C,
         desktop: Desktop,
-        home: Url,
+        settings: Settings,
         here: Locality,
         parked: &[u128],
     ) -> Result<Self, T::Error> {
         let mut app = Self {
             workspace: Workspace::new(Pane::Dashboard),
             pages,
-            home,
+            font_size: settings.font_size,
+            settings,
             dashboard: Dashboard::default(),
+            notice: Notice::default(),
             terminals,
             ids: PaneIds::default(),
             requested: Vec::new(),
@@ -172,8 +188,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             attention: Attention::default(),
             window_focused: false,
             here,
-            strip_keys: strip_bindings(),
-            terminal_keys: terminal_bindings(),
         };
         if parked.is_empty() {
             app.open_new_terminal()?;
@@ -187,10 +201,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Hands a key press to the strip when `chord` is a strip chord, and to the focused pane otherwise.
     ///
     /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives `stroke` unless copy mode claims it, a page unless its keys claim it.
+    /// The notice over the window goes away with the press.
     ///
     /// # Errors
     /// Fails when the press asks for a column that cannot be opened, leaving the strip as it was, or for a copy or paste the clipboard or the terminal refuses.
     pub fn key(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> KeyResult<T, P, C> {
+        // A modifier pressed alone is no more than the start of a chord, so the user has not gone on yet.
+        if !stroke.input.key.is_modifier() {
+            self.notice.clear();
+        }
         let flow = self.press(chord, stroke);
         self.dismiss_overlays_off_focus();
         flow
@@ -203,7 +222,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         // Each control is asked rather than a map from key to page kept here, so that a press is forgotten with the page that closes on it.
         for pane in self.workspace.strip_mut().items_mut() {
             if let Pane::Page { view, control, .. } = pane {
-                control.key(view.as_ref(), self.desktop.browser.as_ref(), stroke);
+                control.key(
+                    view.as_ref(),
+                    self.desktop.browser.as_ref(),
+                    &self.settings.keys.page,
+                    stroke,
+                );
             }
         }
     }
@@ -324,6 +348,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             }
             AppEvent::PageClosed { pane } => self.page_closed(pane),
         }
+    }
+
+    /// What the user is told over the window.
+    pub fn notice(&self) -> &Notice {
+        &self.notice
+    }
+
+    /// What the user is told over the window, for telling them more and for taking it away in time.
+    pub fn notice_mut(&mut self) -> &mut Notice {
+        &mut self.notice
     }
 
     /// The window title for the focused pane.
@@ -455,7 +489,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             Wanted::Terminal(start) => {
                 let command = matches!(start, Start::Run { .. });
                 self.terminals
-                    .open(id, start)
+                    .open(id, start, self.font_size)
                     .ok()
                     .map(|view| Pane::Terminal {
                         id,
@@ -572,7 +606,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     fn press(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> KeyResult<T, P, C> {
-        if let Some(action) = chord.and_then(|chord| self.strip_keys.action(chord)) {
+        if let Some(action) = chord.and_then(|chord| self.settings.keys.strip.action(chord)) {
             return self.apply(action);
         }
         let mut typed_into = None;
@@ -580,8 +614,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let mut follow = None;
         let picked = match self.workspace.strip_mut().focused_mut() {
             Some(Pane::Terminal { view, control, .. }) => {
-                let action = chord.and_then(|chord| self.terminal_keys.action(chord));
-                let pressed = control.key(view.as_mut(), action, stroke, &mut self.clipboard)?;
+                let action = chord.and_then(|chord| self.settings.keys.terminal.action(chord));
+                let pressed = control.key(
+                    view.as_mut(),
+                    action,
+                    &self.settings.keys.copy_mode,
+                    stroke,
+                    &mut self.clipboard,
+                )?;
                 typed_into = match pressed {
                     // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.
                     Pressed::Terminal => view.session().filter(|_| reaches_program(&stroke.input)),
@@ -612,7 +652,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 if reaches_program(&stroke.input) {
                     *asked_by = None;
                 }
-                control.key(view.as_ref(), self.desktop.browser.as_ref(), stroke);
+                control.key(
+                    view.as_ref(),
+                    self.desktop.browser.as_ref(),
+                    &self.settings.keys.page,
+                    stroke,
+                );
                 None
             }
             Some(Pane::Dashboard) => chord.and_then(|chord| self.dashboard.key(chord)),
@@ -675,10 +720,28 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             StripAction::MoveRight => self.workspace.strip_mut().move_right(),
             StripAction::CycleWidth => self.workspace.strip_mut().cycle_width(),
             StripAction::Open => self.open_new_terminal().map_err(KeyFailed::Terminal)?,
-            StripAction::OpenPage => self.open_page(self.home.clone()).map_err(KeyFailed::Page)?,
+            StripAction::OpenPage => self
+                .open_page(self.settings.home.clone())
+                .map_err(KeyFailed::Page)?,
             StripAction::Close => return Ok(self.close_focused()),
+            StripAction::FontSize(change) => self.change_font_size(change),
         }
         Ok(Flow::Continue)
+    }
+
+    fn change_font_size(&mut self, change: FontSizeChange) {
+        let font_size = self.font_size.changed(change);
+        if font_size == self.font_size {
+            return;
+        }
+        self.font_size = font_size;
+        for pane in self.workspace.strip_mut().items_mut() {
+            if let Pane::Terminal { view, control, .. } = pane {
+                view.set_font_size(font_size);
+                // Left, as the picture copy mode points into went with the old size.
+                control.leave();
+            }
+        }
     }
 
     /// Opens a terminal on a new session whose shell starts where the shell of the focused terminal is.
@@ -712,7 +775,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             (Some(lost), Some(session)) if lost.may_go_on => Start::Attach(session),
             _ => Start::Create { cwd },
         };
-        **view = self.terminals.open(*id, start)?;
+        **view = self.terminals.open(*id, start, self.font_size)?;
         *control = TerminalControl::default();
         *command = false;
         Ok(())
@@ -720,7 +783,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     fn open_terminal(&mut self, start: Start) -> Result<(), T::Error> {
         let id = self.ids.allocate();
-        let view = Box::new(self.terminals.open(id, start)?);
+        let view = Box::new(self.terminals.open(id, start, self.font_size)?);
         self.workspace.strip_mut().open(Pane::Terminal {
             id,
             view,
@@ -760,6 +823,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::rc::Rc;
+    use std::time::Instant;
 
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
@@ -777,6 +841,7 @@ mod tests {
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{hard, screen};
     use crate::domain::scroll::PromptJump;
+    use crate::domain::settings::KeyPlace;
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
     use crate::port::column_request::Reply;
@@ -790,6 +855,8 @@ mod tests {
         opened: Vec<(PaneId, Start)>,
         /// One per opened terminal, set by the test once the daemon has answered for it.
         sessions: Vec<Rc<Cell<Option<u128>>>>,
+        /// One per opened terminal, in logical pixels.
+        font_sizes: Vec<Rc<Cell<f32>>>,
         destroyed: Vec<Option<u128>>,
         keys: Vec<KeyInput>,
         pasted: Vec<String>,
@@ -802,6 +869,7 @@ mod tests {
 
     struct FakeTerminal {
         session: Rc<Cell<Option<u128>>>,
+        font_size: Rc<Cell<f32>>,
         log: Rc<RefCell<Log>>,
     }
 
@@ -838,6 +906,10 @@ mod tests {
         fn take_history(&mut self) -> Option<History> {
             self.log.borrow_mut().history.take()
         }
+
+        fn set_font_size(&mut self, font_size: FontSize) {
+            self.font_size.set(font_size.logical_px());
+        }
     }
 
     struct FakeTerminals(Rc<RefCell<Log>>);
@@ -849,7 +921,12 @@ mod tests {
         type Terminal = FakeTerminal;
         type Error = Refused;
 
-        fn open(&mut self, pane: PaneId, start: Start) -> Result<FakeTerminal, Refused> {
+        fn open(
+            &mut self,
+            pane: PaneId,
+            start: Start,
+            font_size: FontSize,
+        ) -> Result<FakeTerminal, Refused> {
             let mut log = self.0.borrow_mut();
             if std::mem::take(&mut log.refuse_next_open) {
                 return Err(Refused);
@@ -857,8 +934,11 @@ mod tests {
             let session = Rc::new(Cell::new(None));
             log.opened.push((pane, start));
             log.sessions.push(Rc::clone(&session));
+            let font_size = Rc::new(Cell::new(font_size.logical_px()));
+            log.font_sizes.push(Rc::clone(&font_size));
             Ok(FakeTerminal {
                 session,
+                font_size,
                 log: Rc::clone(&self.0),
             })
         }
@@ -888,6 +968,14 @@ mod tests {
         Url::parse("https://example.test/").unwrap()
     }
 
+    fn settings() -> Settings {
+        Settings {
+            home: home(),
+            font_size: FontSize::new(14.0),
+            ..Settings::default()
+        }
+    }
+
     fn app_with(parked: &[u128]) -> (App, Rc<RefCell<Log>>) {
         let (app, log, _) = app_with_pages(parked);
         (app, log)
@@ -911,7 +999,7 @@ mod tests {
             FakePages(Rc::clone(&pages)),
             FakeClipboard(Rc::clone(&clipboard)),
             desktop(),
-            home(),
+            settings(),
             here(),
             parked,
         )
@@ -1183,6 +1271,44 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_key_press_says_what_failed_and_why() {
+        type Failed = KeyFailed<&'static str, &'static str, &'static str>;
+        for (failed, said) in [
+            (
+                Failed::Terminal("no font"),
+                "the terminal could not be opened: no font",
+            ),
+            (Failed::Page("no GL"), "the page could not be opened: no GL"),
+            (
+                Failed::Clipboard("in use"),
+                "the clipboard could not be used: in use",
+            ),
+            (
+                Failed::PasteTooLong,
+                "the text on the clipboard is too long to paste",
+            ),
+        ] {
+            assert_eq!(failed.to_string(), said);
+        }
+    }
+
+    #[test]
+    fn the_next_key_takes_the_notice_away_and_still_does_what_it_does() {
+        let (mut app, log) = app_with(&[]);
+        app.notice_mut().tell("it broke", Instant::now());
+        let alt = KeyInput {
+            key: Key::Alt,
+            text: None,
+            modifiers: ALT,
+        };
+        assert_eq!(app.key(None, &stroke(alt.clone())), Ok(Flow::Continue));
+        assert_eq!(app.notice().text(), Some("it broke"));
+        press(&mut app, Modifiers::default(), "a");
+        assert_eq!(app.notice().text(), None);
+        assert_eq!(log.borrow().keys, vec![alt, typed("a")]);
+    }
+
+    #[test]
     fn a_terminal_that_fails_to_open_at_start_fails_the_start() {
         let log = Rc::new(RefCell::new(Log {
             refuse_next_open: true,
@@ -1194,7 +1320,7 @@ mod tests {
             FakePages(pages),
             FakeClipboard(Rc::default()),
             desktop(),
-            home(),
+            settings(),
             here(),
             &[],
         );
@@ -1208,6 +1334,20 @@ mod tests {
         press(&mut app, ALT, "h");
         press(&mut app, Modifiers::default(), "b");
         assert_eq!(log.borrow().keys, vec![typed("a")]);
+    }
+
+    #[test]
+    fn a_strip_chord_the_user_gave_back_goes_to_the_focused_terminal() {
+        let (mut app, log) = app_with(&[]);
+        let keys = &mut app.settings.keys;
+        keys.set(KeyPlace::Strip, "alt+b", "unbind").unwrap();
+        press(&mut app, ALT, "b");
+        assert_eq!(app.strip().len(), 2);
+        let alt_b = KeyInput {
+            modifiers: ALT,
+            ..typed("b")
+        };
+        assert_eq!(log.borrow().keys, vec![alt_b]);
     }
 
     /// Reports `state` for the session of the terminal opened first.
@@ -1282,7 +1422,7 @@ mod tests {
                 notifier: Box::new(FakeNotifier(Rc::clone(&raised))),
                 ..desktop()
             },
-            home(),
+            settings(),
             here(),
             &[4, 5],
         )
@@ -1472,7 +1612,7 @@ mod tests {
             FakePages(pages),
             FakeClipboard(Rc::default()),
             desktop(),
-            home(),
+            settings(),
             here,
             &[],
         );
@@ -1855,7 +1995,7 @@ mod tests {
                 browser: Box::new(FakeDefaultBrowser(Rc::clone(&shown))),
                 ..desktop()
             },
-            home(),
+            settings(),
             here(),
             &[],
         )
@@ -2197,6 +2337,35 @@ mod tests {
         press(&mut app, CMD, "v");
         assert!(log.borrow().pasted.is_empty());
         assert!(clipboard.borrow().refuse_next);
+    }
+
+    fn font_sizes(log: &RefCell<Log>) -> Vec<f32> {
+        let log = log.borrow();
+        log.font_sizes.iter().map(|size| size.get()).collect()
+    }
+
+    #[test]
+    fn the_font_size_changes_for_every_terminal_and_for_those_opened_later() {
+        let (mut app, log) = app_with(&[1, 2]);
+        assert_eq!(font_sizes(&log), vec![14.0, 14.0]);
+        press(&mut app, CMD, "=");
+        assert_eq!(font_sizes(&log), vec![15.0, 15.0]);
+        press(&mut app, ALT, "c");
+        log.borrow().sessions[0].set(Some(1));
+        let _ = ask(&mut app, 1, Wanted::Terminal(run_make()));
+        assert_eq!(font_sizes(&log), vec![15.0; 4]);
+        press(&mut app, CMD, "0");
+        assert_eq!(font_sizes(&log), vec![14.0; 4]);
+    }
+
+    #[test]
+    fn changing_the_font_size_ends_copy_mode_and_resetting_an_unchanged_one_does_not() {
+        let (mut app, log) = app_with(&[]);
+        enter_copy_mode(&mut app, &log);
+        press(&mut app, CMD, "0");
+        assert_eq!(in_copy_mode(&app), 1);
+        press(&mut app, CMD, "-");
+        assert_eq!(in_copy_mode(&app), 0);
     }
 
     #[test]
