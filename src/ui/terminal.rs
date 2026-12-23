@@ -140,6 +140,8 @@ impl Terminal for TerminalPane {
 
     // The picture is rebuilt here, from the same lock as the text, rather than kept from the last frame, so that output arriving since that frame cannot make the two differ.
     fn snapshot(&mut self) -> ScreenText {
+        // Not left to the next frame that shows the terminal live, as copy mode may be left and started again before one is painted.
+        self.thaw();
         let shadow = self.session.shadow();
         let text = screen_text(shadow.screen());
         self.marked = marked_links(&shadow);
