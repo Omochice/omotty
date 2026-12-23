@@ -3,6 +3,8 @@
 mod dropping_down;
 mod editing;
 mod pointing;
+#[cfg(test)]
+mod rig;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -1320,312 +1322,46 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;
 
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
     use crate::app::fake_default_browser::FakeDefaultBrowser;
     use crate::app::fake_editor::{EditorLog, FakeEditor, draft};
-    use crate::app::fake_notifier::FakeNotifier;
-    use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState, rect, release};
+    use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, rect, release};
     use crate::app::fake_strip_store::{FakeStripStore, StoreLog, left_behind};
-    use crate::app::page_control::Overlay;
-    use crate::app::workspace::{APP_TITLE, RowContent};
+    use crate::app::strip_app::rig::{
+        ALT, ALT_SHIFT, App, CMD, FakeTerminals, Log, MINUTE, Refused, Shared,
+        app_running_a_command, app_that_calls, app_with, app_with_clipboard, app_with_drop_down,
+        app_with_pages, app_with_two_terminals, ask, chord, create_in, desktop, end_session,
+        enter_copy_mode, focus_dashboard, focused_hints_open, font_sizes, here, home, in_copy_mode,
+        last_start, latest_request, lost, open_hints, open_page, page_states, pane_ids, press,
+        press_enter, report, report_cwd, report_status, root_record, run_make, settings,
+        shown_sessions, shown_state, starts, stroke, typed,
+    };
+    use crate::app::workspace::APP_TITLE;
     use crate::domain::geometry::Point;
     use crate::domain::key_input::KeyInput;
-    use crate::domain::key_stroke::{Code, KeyCode};
-    use crate::domain::links::Link;
-    use crate::domain::mouse_report::MouseReport;
+    use crate::domain::key_stroke::KeyCode;
     use crate::domain::parked_sessions::tests::listed;
     use crate::domain::program_status::State;
-    use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{hard, screen};
-    use crate::domain::scroll::PromptJump;
     use crate::domain::settings::KeyPlace;
     use crate::domain::strip::Width;
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
-    use crate::port::column_request::Reply;
     use crate::port::notifier::Notification;
-    use crate::port::pages::{ClickablesRequest, Scroll};
+    use crate::port::pages::Scroll;
     use crate::port::strip_store::Recalled;
-    use crate::port::terminals::{Command, History, Modes, PagerKey, PasteTooLong};
+    use crate::port::terminals::History;
 
     use super::*;
 
-    /// What the fake terminals were asked to do, shared with the test that drives the app.
-    #[derive(Default)]
-    struct Log {
-        opened: Vec<(PaneId, Start)>,
-        /// One per opened terminal, set by the test once the daemon has answered for it.
-        sessions: Vec<Rc<Cell<Option<u128>>>>,
-        /// One per opened terminal, in logical pixels.
-        font_sizes: Vec<Rc<Cell<f32>>>,
-        destroyed: Vec<u128>,
-        /// The names the terminals had whose sessions are to end though nobody knows them yet.
-        destroyed_once_known: Vec<Rc<Cell<Option<u128>>>>,
-        keys: Vec<KeyInput>,
-        pasted: Vec<String>,
-        scrolled: Vec<Scroll>,
-        history: Option<History>,
-        refuse_next_open: bool,
-        /// What every terminal has on screen when its snapshot is taken.
-        screen: ScreenText,
-    }
-
-    struct FakeTerminal {
-        session: Rc<Cell<Option<u128>>>,
-        font_size: Rc<Cell<f32>>,
-        log: Rc<RefCell<Log>>,
-    }
-
-    impl Terminal for FakeTerminal {
-        fn session(&self) -> Option<u128> {
-            self.session.get()
-        }
-
-        fn key(&self, stroke: &KeyStroke) {
-            self.log.borrow_mut().keys.push(stroke.input.clone());
-        }
-
-        fn paste(&self, text: String) -> Result<(), PasteTooLong> {
-            self.log.borrow_mut().pasted.push(text);
-            Ok(())
-        }
-
-        fn scroll(&self, scroll: Scroll) {
-            self.log.borrow_mut().scrolled.push(scroll);
-        }
-
-        fn modes(&self) -> Modes {
-            Modes::default()
-        }
-
-        fn press_pager_key(&self, _: PagerKey, _: u32) {}
-
-        fn report_mouse(&self, _: MouseReport) {}
-
-        fn scroll_lines(&self, _lines: i32) {}
-
-        fn jump_to_prompt(&self, _jump: PromptJump) {}
-
-        fn snapshot(&mut self) -> ScreenText {
-            self.log.borrow().screen.clone()
-        }
-
-        fn marked_links(&self) -> Vec<Link> {
-            Vec::new()
-        }
-
-        fn read_history(&self) {}
-
-        fn take_history(&mut self) -> Option<History> {
-            self.log.borrow_mut().history.take()
-        }
-
-        fn set_font_size(&mut self, font_size: FontSize) {
-            self.font_size.set(font_size.logical_px());
-        }
-    }
-
-    struct FakeTerminals(Rc<RefCell<Log>>);
-
-    #[derive(Debug, PartialEq, Eq)]
-    struct Refused;
-
-    impl fmt::Display for Refused {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("refused")
-        }
-    }
-
-    impl Terminals for FakeTerminals {
-        type Terminal = FakeTerminal;
-        type Error = Refused;
-
-        fn open(
-            &mut self,
-            pane: PaneId,
-            start: Start,
-            font_size: FontSize,
-        ) -> Result<FakeTerminal, Refused> {
-            let mut log = self.0.borrow_mut();
-            if std::mem::take(&mut log.refuse_next_open) {
-                return Err(Refused);
-            }
-            let session = Rc::new(Cell::new(None));
-            log.opened.push((pane, start));
-            log.sessions.push(Rc::clone(&session));
-            let font_size = Rc::new(Cell::new(font_size.logical_px()));
-            log.font_sizes.push(Rc::clone(&font_size));
-            Ok(FakeTerminal {
-                session,
-                font_size,
-                log: Rc::clone(&self.0),
-            })
-        }
-
-        fn destroy(&mut self, session: u128) {
-            self.0.borrow_mut().destroyed.push(session);
-        }
-
-        fn destroy_once_known(&mut self, terminal: FakeTerminal) {
-            let mut log = self.0.borrow_mut();
-            log.destroyed_once_known.push(terminal.session);
-        }
-    }
-
-    fn here() -> Locality {
-        Locality {
-            home: Some(PathBuf::from("/home/me")),
-            host: "box".to_owned(),
-        }
-    }
-
-    type App = StripApp<FakeTerminals, FakePages, FakeClipboard>;
-
-    fn desktop() -> Desktop {
-        Desktop {
-            browser: Box::new(FakeDefaultBrowser::default()),
-            notifier: Box::new(FakeNotifier::default()),
-            editor: Box::new(FakeEditor::default()),
-        }
-    }
-
-    fn home() -> Url {
-        Url::parse("https://example.test/").unwrap()
-    }
-
-    fn settings() -> Settings {
-        Settings {
-            home: home(),
-            font_size: FontSize::new(14.0),
-            // So that closing a column ends what it showed at once, unless a test is about bringing it back.
-            bring_back_within: Duration::ZERO,
-            ..Settings::default()
-        }
-    }
-
-    fn app_with(parked: &[u128]) -> (App, Rc<RefCell<Log>>) {
-        let (app, log, _) = app_with_pages(parked);
-        (app, log)
-    }
-
-    fn app_with_pages(parked: &[u128]) -> (App, Rc<RefCell<Log>>, Rc<RefCell<PageLog>>) {
-        let (app, log, pages, _) = app_with_clipboard(parked);
-        (app, log, pages)
-    }
-
-    type Shared<T> = Rc<RefCell<T>>;
-
-    fn app_with_clipboard(
-        parked: &[u128],
-    ) -> (App, Shared<Log>, Shared<PageLog>, Shared<ClipboardLog>) {
-        let log = Rc::new(RefCell::new(Log::default()));
-        let pages = Rc::new(RefCell::new(PageLog::default()));
-        let clipboard = Rc::new(RefCell::new(ClipboardLog::default()));
-        let (app, _) = StripApp::start(
-            FakeTerminals(Rc::clone(&log)),
-            FakePages(Rc::clone(&pages)),
-            FakeClipboard(Rc::clone(&clipboard)),
-            desktop(),
-            settings(),
-            here(),
-            left_behind(parked),
-        )
-        .unwrap_or_else(|_| panic!("the fake opens every terminal"));
-        (app, log, pages, clipboard)
-    }
-
-    fn chord(modifiers: Modifiers, key: &str) -> Chord<'_> {
-        Chord { modifiers, key }
-    }
-
-    const ALT: Modifiers = Modifiers {
-        control: false,
-        alt: true,
-        shift: false,
-        platform: false,
-        function: false,
-    };
-
-    const ALT_SHIFT: Modifiers = Modifiers { shift: true, ..ALT };
-
-    const CMD: Modifiers = Modifiers {
-        control: false,
-        alt: false,
-        shift: false,
-        platform: true,
-        function: false,
-    };
-
     const CMD_SHIFT: Modifiers = Modifiers { shift: true, ..CMD };
-
-    fn typed(text: &str) -> KeyInput {
-        KeyInput {
-            key: Key::Character(text.to_owned()),
-            text: Some(text.to_owned()),
-            modifiers: Modifiers::default(),
-        }
-    }
-
-    /// The press of `input` on some physical key.
-    fn stroke(input: KeyInput) -> KeyStroke {
-        KeyStroke {
-            input,
-            code: KeyCode(1),
-            position: Code::Unidentified,
-            pressed: true,
-            repeat: false,
-        }
-    }
-
-    /// Presses `key` with `modifiers`, as a key that both names a chord and types its text.
-    fn press(app: &mut App, modifiers: Modifiers, key: &str) -> Flow {
-        let input = KeyInput {
-            modifiers,
-            ..typed(key)
-        };
-        app.key(Some(chord(modifiers, key)), &stroke(input))
-            .unwrap_or_else(|_| panic!("no terminal is opened by {key}"))
-    }
-
-    fn focus_dashboard(app: &mut App) {
-        while app.strip().focused_index() > 0 {
-            press(app, ALT, "h");
-        }
-    }
 
     fn unavailable(app: &mut App) -> Option<String> {
         app.panes_mut().1.unavailable().map(str::to_owned)
-    }
-
-    fn create_in(directory: &str) -> Start {
-        Start::Create {
-            cwd: Some(PathBuf::from(directory)),
-        }
-    }
-
-    /// The start of the terminal opened last.
-    fn last_start(log: &RefCell<Log>) -> Option<Start> {
-        starts(log).pop()
-    }
-
-    fn report_cwd(app: &mut App, log: &RefCell<Log>, cwd: &str) {
-        log.borrow().sessions[0].set(Some(4));
-        app.handle(AppEvent::Cwd(CwdChange {
-            session: 4,
-            cwd: Some(cwd.to_owned()),
-        }));
-    }
-
-    fn starts(log: &RefCell<Log>) -> Vec<Start> {
-        log.borrow()
-            .opened
-            .iter()
-            .map(|(_, start)| start.clone())
-            .collect()
     }
 
     #[test]
@@ -1676,17 +1412,6 @@ mod tests {
         assert!(Rc::ptr_eq(over_the_columns, &log.sessions[1]));
     }
 
-    fn end_session(app: &mut App, pane: PaneId, end: SessionEnd) -> Flow {
-        app.handle(AppEvent::SessionEnded { pane, end })
-    }
-
-    fn lost(may_go_on: bool) -> SessionEnd {
-        SessionEnd::Lost(Lost {
-            reason: "why".to_owned(),
-            may_go_on,
-        })
-    }
-
     #[test]
     fn a_shell_that_exits_destroys_its_terminal_and_closes_its_column() {
         let (mut app, log) = app_with(&[7, 9]);
@@ -1731,16 +1456,6 @@ mod tests {
         press(&mut app, CMD, "w");
         assert_eq!(app.strip().len(), 1);
         assert!(log.borrow().destroyed.is_empty());
-    }
-
-    fn press_enter(app: &mut App) {
-        let enter = KeyInput {
-            key: Key::Enter,
-            text: Some("\r".to_owned()),
-            modifiers: Modifiers::default(),
-        };
-        let pressed = app.key(Some(chord(Modifiers::default(), "enter")), &stroke(enter));
-        assert!(pressed.is_ok());
     }
 
     #[test]
@@ -1797,16 +1512,6 @@ mod tests {
             }) => origin.notice(control),
             _ => None,
         }
-    }
-
-    /// An app whose focused terminal runs a command as session 5, with the name of its pane.
-    fn app_running_a_command() -> (App, Shared<Log>, PaneId) {
-        let (mut app, log) = app_with(&[4]);
-        ask(&mut app, 4, Wanted::Terminal(run_make()));
-        log.borrow().sessions[1].set(Some(5));
-        press(&mut app, ALT, "l");
-        let (pane, _) = log.borrow().opened[1];
-        (app, log, pane)
     }
 
     #[test]
@@ -1997,34 +1702,6 @@ mod tests {
         assert_eq!(log.borrow().keys, vec![alt_b]);
     }
 
-    /// Reports `state` for the session of the terminal opened first.
-    fn report_status(app: &mut App, log: &RefCell<Log>, state: &str) {
-        log.borrow().sessions[0].set(Some(4));
-        app.handle(AppEvent::Status(StatusEvent::Changed {
-            session: 4,
-            records: vec![root_record(state)],
-        }));
-    }
-
-    fn root_record(state: &str) -> Record {
-        Record {
-            id: String::new(),
-            state: state.to_owned(),
-            kind: None,
-            progress: None,
-            app: None,
-            title: None,
-            msg: None,
-        }
-    }
-
-    /// The state the dashboard shows for the terminal opened first.
-    fn shown_state(app: &mut App) -> Option<State> {
-        app.list_columns_on_the_dashboard();
-        let RowContent::Terminal { status, .. } = &app.panes_mut().1.rows()[0].content;
-        status.as_ref().map(|status| status.state)
-    }
-
     #[test]
     fn a_key_typed_into_a_terminal_takes_what_it_finished_off_the_dashboard() {
         let (mut app, log) = app_with(&[]);
@@ -2055,36 +1732,6 @@ mod tests {
         press(&mut app, ALT, "h");
         press(&mut app, ALT, "l");
         assert_eq!(shown_state(&mut app), Some(State::Done));
-    }
-
-    /// An app holding the terminals of sessions 4 and 5, the latter focused, with the notifications it raises.
-    fn app_that_calls() -> (App, Shared<Vec<Notification>>) {
-        let raised = Rc::default();
-        let log: Shared<Log> = Rc::default();
-        let (app, _) = StripApp::start(
-            FakeTerminals(Rc::clone(&log)),
-            FakePages(Rc::default()),
-            FakeClipboard(Rc::default()),
-            Desktop {
-                notifier: Box::new(FakeNotifier(Rc::clone(&raised))),
-                ..desktop()
-            },
-            settings(),
-            here(),
-            left_behind(&[4, 5]),
-        )
-        .unwrap_or_else(|_| panic!("the fake opens every terminal"));
-        for (opened, session) in log.borrow().sessions.iter().zip([4, 5]) {
-            opened.set(Some(session));
-        }
-        (app, raised)
-    }
-
-    fn report(app: &mut App, session: u128, state: &str) {
-        app.handle(AppEvent::Status(StatusEvent::Changed {
-            session,
-            records: vec![root_record(state)],
-        }));
     }
 
     #[test]
@@ -2201,10 +1848,6 @@ mod tests {
         assert_eq!(app.title(), "/tmp");
     }
 
-    fn open_page(app: &mut App) {
-        assert_eq!(press(app, ALT, "b"), Flow::Continue);
-    }
-
     #[test]
     fn a_new_terminal_starts_in_the_directory_the_focused_one_reported() {
         let (mut app, log) = app_with(&[]);
@@ -2276,10 +1919,6 @@ mod tests {
         );
         assert!(started.is_ok());
         assert_eq!(last_start(&log), Some(Start::Create { cwd: None }));
-    }
-
-    fn page_states(pages: &RefCell<PageLog>) -> Vec<Rc<PageState>> {
-        pages.borrow().states.clone()
     }
 
     #[test]
@@ -2453,8 +2092,6 @@ mod tests {
         assert_eq!(app.prompt_mut(), None);
     }
 
-    const MINUTE: Duration = Duration::from_secs(60);
-
     /// An app holding the terminals of `sessions`, the last of them focused, whose closed columns can be brought back for a minute.
     fn app_that_brings_back(sessions: &[u128]) -> (App, Shared<Log>, Shared<PageLog>) {
         let (mut app, log, pages) = app_with_pages(sessions);
@@ -2463,15 +2100,6 @@ mod tests {
             opened.set(Some(*session));
         }
         (app, log, pages)
-    }
-
-    /// The sessions of the terminals in their columns, from left to right.
-    fn shown_sessions(app: &App) -> Vec<Option<u128>> {
-        let terminals = app
-            .strip()
-            .items()
-            .filter(|pane| pane.terminal_id().is_some());
-        terminals.map(Pane::session).collect()
     }
 
     #[test]
@@ -2828,11 +2456,6 @@ mod tests {
         assert!(problems[1].starts_with("https://example.test/ could not be opened again"));
     }
 
-    /// The panes in their columns, from left to right, without the dashboard.
-    fn pane_ids(app: &App) -> Vec<PaneId> {
-        app.strip().items().filter_map(Pane::id).collect()
-    }
-
     #[test]
     fn a_page_the_focused_page_asks_for_opens_right_of_it_and_takes_the_focus() {
         let (mut app, _log, pages) = app_with_pages(&[]);
@@ -3092,34 +2715,6 @@ mod tests {
         assert_eq!(pages.borrow().dropped, vec!["page", "page", "pages"]);
     }
 
-    fn focused_hints_open(app: &App) -> bool {
-        matches!(
-            app.strip().focused(),
-            Some(Pane::Page { control, .. }) if matches!(control.overlay(), Overlay::Hints { .. })
-        )
-    }
-
-    /// The request for clickables the pages were sent last.
-    fn latest_request(pages: &RefCell<PageLog>) -> ClickablesRequest {
-        *pages
-            .borrow()
-            .clickables_requests
-            .last()
-            .expect("no request for clickables")
-    }
-
-    /// Presses `f` on the focused page and answers it with one clickable, so that hints are open.
-    fn open_hints(app: &mut App, pages: &RefCell<PageLog>) {
-        let (pane, _) = pages.borrow().opened[0].clone();
-        press(app, Modifiers::default(), "f");
-        app.handle(AppEvent::Clickables {
-            pane,
-            request: latest_request(pages),
-            targets: vec![rect(0.0, 0.0)],
-        });
-        assert!(focused_hints_open(app));
-    }
-
     #[test]
     fn the_page_keys_claim_a_bound_key_and_its_release_before_the_page_sees_them() {
         let (mut app, _log, pages) = app_with_pages(&[]);
@@ -3266,26 +2861,6 @@ mod tests {
         assert_eq!(pages.borrow().calls, vec![]);
     }
 
-    /// An app holding the terminals of sessions 4 and 5, the latter focused.
-    fn app_with_two_terminals() -> (App, Shared<Log>, Shared<PageLog>) {
-        let (app, log, pages) = app_with_pages(&[4, 5]);
-        for (opened, session) in log.borrow().sessions.iter().zip([4, 5]) {
-            opened.set(Some(session));
-        }
-        (app, log, pages)
-    }
-
-    /// Has a program in the terminal of session `asker` ask for `wanted`.
-    fn ask(app: &mut App, asker: u128, wanted: Wanted) -> Option<Answer> {
-        let (answer, answered) = std::sync::mpsc::channel();
-        app.handle(AppEvent::ColumnRequested(ColumnRequest {
-            asker,
-            wanted,
-            reply: Reply::new(move |said| answer.send(said).unwrap()),
-        }));
-        answered.try_recv().ok()
-    }
-
     /// What is told over the page at `index`, or `None` when no page is there or nothing is told.
     fn asked_by(app: &App, index: usize) -> Option<String> {
         match app.strip().items().nth(index) {
@@ -3323,16 +2898,6 @@ mod tests {
                 app.strip().focused(),
                 Some(Pane::Terminal { view, .. }) if view.session() == Some(5)
             ));
-        }
-    }
-
-    fn run_make() -> Start {
-        Start::Run {
-            cwd: PathBuf::from("/srv"),
-            command: Command {
-                program: "make".to_owned(),
-                args: vec![],
-            },
         }
     }
 
@@ -3438,19 +3003,6 @@ mod tests {
         assert_eq!(answer, Some(Answer::Opened));
     }
 
-    /// Starts copy mode on the focused terminal, which shows `hello world` with its cursor at the start.
-    fn enter_copy_mode(app: &mut App, log: &RefCell<Log>) {
-        log.borrow_mut().screen = screen(12, &[hard("hello world")]);
-        press(app, ALT, "q");
-        assert_eq!(in_copy_mode(app), 1);
-    }
-
-    /// How many terminals are in copy mode.
-    fn in_copy_mode(app: &App) -> usize {
-        let on = |pane: &&Pane<_, _>| matches!(pane, Pane::Terminal { control, .. } if control.copy_mode().is_some());
-        app.strip().items().filter(on).count()
-    }
-
     #[test]
     fn keys_in_copy_mode_stay_out_of_the_terminal_and_y_copies_what_they_selected() {
         let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
@@ -3538,11 +3090,6 @@ mod tests {
         assert!(clipboard.borrow().refuse_next);
     }
 
-    fn font_sizes(log: &RefCell<Log>) -> Vec<f32> {
-        let log = log.borrow();
-        log.font_sizes.iter().map(|size| size.get()).collect()
-    }
-
     #[test]
     fn the_font_size_changes_for_every_terminal_and_for_those_opened_later() {
         let (mut app, log) = app_with(&[1, 2]);
@@ -3612,15 +3159,6 @@ mod tests {
             Some(KeyFailed::Clipboard(Unreachable))
         );
         assert_eq!(in_copy_mode(&app), 1);
-    }
-
-    /// An app with the terminal over the columns in sight, and the log of its terminals, that one last.
-    fn app_with_drop_down() -> (App, Shared<Log>) {
-        let (mut app, log) = app_with(&[4]);
-        log.borrow().sessions[0].set(Some(4));
-        press(&mut app, ALT, "t");
-        log.borrow().sessions[1].set(Some(7));
-        (app, log)
     }
 
     #[test]
