@@ -11,16 +11,16 @@ pub fn notification(status: &Summary, directory: Option<&str>) -> Notification {
         .as_deref()
         .and_then(line)
         .unwrap_or_else(|| "A terminal".to_owned());
-    let parts = [directory, status.title.as_deref(), status.msg.as_deref()];
     Notification {
         title: format!("{program} {}", what_happened(status)),
-        body: parts
-            .into_iter()
-            .flatten()
-            .filter_map(line)
-            .collect::<Vec<_>>()
-            .join("\n"),
+        body: body([directory, status.title.as_deref(), status.msg.as_deref()]),
     }
+}
+
+/// Those of `parts` that can be read, each on a line of its own.
+fn body<const N: usize>(parts: [Option<&str>; N]) -> String {
+    let lines: Vec<_> = parts.into_iter().flatten().filter_map(line).collect();
+    lines.join("\n")
 }
 
 fn what_happened(status: &Summary) -> &'static str {
