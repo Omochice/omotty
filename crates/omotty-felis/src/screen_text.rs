@@ -24,11 +24,7 @@ pub fn screen_text(screen: &ScreenBuffer) -> ScreenText {
 
 fn written_cells(screen: &ScreenBuffer, row: u16) -> Vec<TextCell> {
     let mut cells: Vec<TextCell> = (0..screen.cols())
-        .map(|col| {
-            screen
-                .cell(row, col)
-                .map_or(TextCell::Blank, |cell| text_cell(screen, cell.grapheme))
-        })
+        .map(|col| text_cell(screen, row, col))
         .collect();
     let written = cells.iter().rposition(|cell| *cell != TextCell::Blank);
     cells.truncate(written.map_or(0, |last| last + 1));
@@ -37,8 +33,11 @@ fn written_cells(screen: &ScreenBuffer, row: u16) -> Vec<TextCell> {
     cells
 }
 
-fn text_cell(screen: &ScreenBuffer, grapheme: Grapheme) -> TextCell {
-    match grapheme {
+fn text_cell(screen: &ScreenBuffer, row: u16, col: u16) -> TextCell {
+    let Some(cell) = screen.cell(row, col) else {
+        return TextCell::Blank;
+    };
+    match cell.grapheme {
         Grapheme::Empty => TextCell::Blank,
         Grapheme::Ascii(byte) => TextCell::Char(char::from(byte).to_string()),
         Grapheme::Char(character) => TextCell::Char(character.to_string()),
