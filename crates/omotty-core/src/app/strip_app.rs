@@ -13,6 +13,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use editing::{Edit, Written};
+use keeping::Keeper;
 
 use crate::app::call;
 use crate::app::closed_columns::ClosedColumns;
@@ -43,7 +44,7 @@ use crate::port::column_request::{Answer, ColumnRequest, Wanted};
 use crate::port::desktop::Desktop;
 use crate::port::event::AppEvent;
 use crate::port::pages::{Pages, Url};
-use crate::port::strip_store::{SavedStrip, StripStore};
+use crate::port::strip_store::StripStore;
 use crate::port::terminals::{Lost, SessionEnd, Start, Terminal, Terminals};
 
 /// How many of the columns programs asked for may be open at a time.
@@ -165,11 +166,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     edit: Option<Edit>,
     /// The texts that pages were given and have not answered for.
     written: Vec<Written>,
-    store: Box<dyn StripStore>,
-    /// What the store was asked to keep last.
-    kept: Option<SavedStrip>,
-    /// Whether the store refused what it was asked to keep last.
-    keeping_fails: bool,
+    keeper: Keeper,
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
@@ -220,9 +217,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             closed: ClosedColumns::default(),
             edit: None,
             written: Vec::new(),
-            store,
-            kept: None,
-            keeping_fails: false,
+            keeper: Keeper::over(store),
         };
         let Beginning { columns, drop_down } = restore::beginning(recalled, sessions);
         problems.extend(app.restore(columns)?);

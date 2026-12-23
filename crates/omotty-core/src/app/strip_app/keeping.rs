@@ -10,8 +10,43 @@ use crate::app::restore::Opening;
 use crate::domain::strip::{Column, Strip};
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::{Page, Pages, Url};
-use crate::port::strip_store::{SavedPane, SavedStrip, SavedTerminal};
+use crate::port::strip_store::{SavedPane, SavedStrip, SavedTerminal, StripStore};
 use crate::port::terminals::{Start, Terminals};
+
+/// Has a store keep the columns, asking it no more often than they change.
+pub(super) struct Keeper {
+    store: Box<dyn StripStore>,
+    /// What the store was asked to keep last.
+    asked: Option<SavedStrip>,
+    /// Whether the store refused that.
+    refused: bool,
+}
+
+impl Keeper {
+    /// A keeper that has asked `store` for nothing yet.
+    pub(super) fn over(store: Box<dyn StripStore>) -> Self {
+        Self {
+            store,
+            asked: None,
+            refused: false,
+        }
+    }
+
+    /// Has the store keep `strip`, unless that is what it was asked to keep last.
+    ///
+    /// # Errors
+    /// Fails with a reason for the user to read when the store refuses, and says so once until it works again.
+    fn keep(&mut self, strip: SavedStrip) -> Result<(), String> {
+        if self.asked.as_ref() == Some(&strip) {
+            return Ok(());
+        }
+        let kept = self.store.keep(&strip);
+        // Also after a refusal, so that the same columns are not tried again on every event.
+        self.asked = Some(strip);
+        let refused_before = std::mem::replace(&mut self.refused, kept.is_err());
+        if refused_before { Ok(()) } else { kept }
+    }
+}
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Opens the columns of `strip` in place of those there are, telling which could not be opened.
@@ -54,15 +89,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// # Errors
     /// Fails with a reason for the user to read when they cannot be kept, and says so once until it works again.
     pub fn keep_columns(&mut self) -> Result<(), String> {
-        let now = self.saved_strip();
-        if self.kept.as_ref() == Some(&now) {
-            return Ok(());
-        }
-        let kept = self.store.keep(&now);
-        // Also after a refusal, so that the same columns are not tried again on every event.
-        self.kept = Some(now);
-        let failed_before = std::mem::replace(&mut self.keeping_fails, kept.is_err());
-        if failed_before { Ok(()) } else { kept }
+        self.keeper.keep(self.saved_strip())
     }
 
     /// The columns as they are now, without those of which nothing is known yet to come back to.
