@@ -24,8 +24,9 @@
 //! "ge" = "bottom"
 //!
 //! [keys.copy-mode]
-//! "Y" = "copy"
-//! "ctrl+f" = "half-screen-down"
+//! "y" = "unbind"
+//! "yy" = "copy"
+//! "ctrl+j" = "half-screen-down"
 //! ```
 
 use std::collections::HashSet;

@@ -27,6 +27,7 @@ pub struct Look {
     option_as_alt: bool,
     opacity: f32,
     blur: bool,
+    programs_copy: bool,
 }
 
 impl Look {
@@ -52,6 +53,7 @@ impl Look {
             blur: window
                 .blur
                 .unwrap_or(config.window.backdrop == Backdrop::Blur),
+            programs_copy: config.clipboard.osc_52.writes_to_system(),
         }
     }
 
@@ -115,6 +117,11 @@ impl Look {
     /// Whether what shows through the window is blurred.
     pub fn blurred(&self) -> bool {
         self.blur && self.translucent()
+    }
+
+    /// Whether what a program copies goes on the system clipboard.
+    pub fn programs_copy(&self) -> bool {
+        self.programs_copy
     }
 
     /// The colors before any program changes them.
@@ -199,6 +206,7 @@ mod tests {
             option_as_alt: false,
             opacity: 1.0,
             blur: false,
+            programs_copy: false,
             theme: Theme::default(),
         }
     }

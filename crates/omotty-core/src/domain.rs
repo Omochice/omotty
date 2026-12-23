@@ -30,4 +30,5 @@ pub mod settings;
 pub mod strip;
 pub mod strip_keys;
 pub mod terminal_keys;
+pub mod text_search;
 pub mod working_dir;

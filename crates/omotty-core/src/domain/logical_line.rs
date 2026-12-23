@@ -19,13 +19,21 @@ impl LogicalLine {
         let mut next = line_start(text, rows.start);
         std::iter::from_fn(move || {
             (next < end).then(|| {
-                let first = next;
-                while text.runs_on(next) {
-                    next += 1;
-                }
-                next += 1;
-                Self::joined(text, first..next)
+                let rows = next..line_end(text, next);
+                next = rows.end;
+                Self::joined(text, rows)
             })
+        })
+    }
+
+    /// The line `row` of `text` is a part of and those above it, from the bottom, each in full.
+    pub fn back_from(text: &ScreenText, row: usize) -> impl Iterator<Item = Self> + '_ {
+        let mut next = (row < text.rows.len()).then_some(row);
+        std::iter::from_fn(move || {
+            let row = next?;
+            let first = line_start(text, row);
+            next = first.checked_sub(1);
+            Some(Self::joined(text, first..line_end(text, row)))
         })
     }
 
@@ -81,6 +89,14 @@ fn line_start(text: &ScreenText, mut row: usize) -> usize {
     row
 }
 
+/// The row after the last one of the line `row` is a part of.
+fn line_end(text: &ScreenText, mut row: usize) -> usize {
+    while text.runs_on(row) {
+        row += 1;
+    }
+    row + 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +127,22 @@ mod tests {
         assert_eq!(texts(&screen, 1..2), ["abcdef"]);
         assert_eq!(texts(&screen, 2..4), ["abcdef", "ghi"]);
         assert_eq!(texts(&screen, 9..12), [""; 0]);
+    }
+
+    #[test]
+    fn lines_are_read_from_the_bottom_too_each_in_full() {
+        let screen = screen(
+            2,
+            &[hard("ab"), soft("cd"), hard(""), hard("gh"), soft("i")],
+        );
+        let back = |row| -> Vec<String> {
+            LogicalLine::back_from(&screen, row)
+                .map(|line| line.text().to_owned())
+                .collect()
+        };
+        assert_eq!(back(3), ["ghi", "", "abcd"]);
+        assert_eq!(back(0), ["abcd"]);
+        assert_eq!(back(9), [""; 0]);
     }
 
     #[test]

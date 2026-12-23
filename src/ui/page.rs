@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, Pos2, Rect, TextureId, Vec2, pos2, vec2};
 use omotty_core::app::page_control::{Overlay, PageControl, Purpose};
 use omotty_core::domain::hints::HintPicker;
@@ -11,19 +10,9 @@ use omotty_servo::WebPage;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 
 use crate::ui::hint;
+use crate::ui::prompt::{self, Prompt, PromptAction};
 
 const EMPTY: Color32 = Color32::from_rgb(0x03, 0x03, 0x03);
-const PROMPT_FILL: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
-const PROMPT_CAPTION: Color32 = Color32::from_rgb(0x8a, 0xb4, 0xf8);
-
-/// What the prompt painted over a page asks the strip to do, once the panes are no longer borrowed for painting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptAction {
-    /// Enter was pressed in the prompt.
-    Submit,
-    /// The prompt lost the focus any other way.
-    Dismiss,
-}
 
 /// What the UI keeps of each page column between frames.
 #[derive(Default)]
@@ -33,8 +22,7 @@ pub struct PageViews(HashMap<PaneId, PageView>);
 struct PageView {
     /// egui's texture for the page's frame, and the surface generation it was made from.
     texture: Option<(u64, TextureId)>,
-    /// Whether the prompt was painted last frame, so that one that just opened is given the focus once.
-    prompt_shown: bool,
+    prompt: Prompt,
     /// Where the page was last painted, in device pixels of the window, or nothing while its column is out of view.
     rect_px: Option<Rect>,
     /// Where the prompt over the page was last painted, in device pixels of the window, or nothing while no prompt is painted.
@@ -101,31 +89,26 @@ impl PageViews {
         }
         match control.overlay() {
             Overlay::None => {
-                view.prompt_shown = false;
+                view.prompt.hide();
                 None
             }
             Overlay::Hints { picker, targets } => {
-                view.prompt_shown = false;
+                view.prompt.hide();
                 paint_hints(painter, rect, pixels_per_point, targets, picker);
                 None
             }
             Overlay::Prompt { purpose, .. } => {
                 let purpose = *purpose;
-                let wants_focus = !std::mem::replace(&mut view.prompt_shown, true);
                 let text = control.prompt_mut()?;
-                let shown = show_prompt(
+                let shown = view.prompt.show(
                     egui::Id::unique(("page prompt", pane)),
                     painter.ctx(),
-                    rect,
-                    purpose,
+                    prompt_rect(purpose, rect),
+                    caption(purpose),
                     text,
-                    wants_focus,
                 );
                 view.prompt_px = Some(device_rect(shown.response.rect, pixels_per_point));
-                let action = shown.inner;
-                // Reset here rather than left to the next paint without a prompt, because a key can reopen the prompt before that paint, and the new prompt would then never ask for the focus.
-                view.prompt_shown = action.is_none();
-                action
+                shown.inner
             }
         }
     }
@@ -256,80 +239,13 @@ fn caption(purpose: Purpose) -> &'static str {
 
 /// Where the prompt for `purpose` goes: the address bar floats two fifths of the way down the page like the Surfingkeys omnibar, the search bar lies along the bottom of the page like its find bar.
 fn prompt_rect(purpose: Purpose, page: Rect) -> Rect {
-    let height = 28.0;
     match purpose {
         Purpose::Address => Rect::from_center_size(
             pos2(page.center().x, page.top() + page.height() * 0.4),
-            vec2(page.width() * 0.8, height),
+            vec2(page.width() * 0.8, prompt::HEIGHT),
         ),
-        Purpose::Search => Rect::from_min_size(
-            pos2(page.left(), page.bottom() - height),
-            vec2(page.width(), height),
-        ),
+        Purpose::Search => prompt::along_bottom(page),
     }
-}
-
-/// Shows the prompt editing `text` over the page painted at `rect`, and reports where it was shown and how it was left once it loses the focus.
-fn show_prompt(
-    id: egui::Id,
-    ctx: &egui::Context,
-    rect: Rect,
-    purpose: Purpose,
-    text: &mut String,
-    wants_focus: bool,
-) -> egui::InnerResponse<Option<PromptAction>> {
-    let bar = prompt_rect(purpose, rect);
-    let mut outcome = None;
-    let shown = egui::Area::new(id)
-        // A fade would need frames the event loop does not draw unless something changes.
-        .fade_in(false)
-        .order(egui::Order::Foreground)
-        .fixed_pos(bar.min)
-        .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(PROMPT_FILL)
-                .inner_margin(6.0)
-                .show(ui, |ui| {
-                    ui.set_width(bar.width() - 12.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(caption(purpose))
-                                .monospace()
-                                .color(PROMPT_CAPTION),
-                        );
-                        let response = ui.add(
-                            egui::TextEdit::singleline(text)
-                                .font(egui::TextStyle::Monospace)
-                                .frame(egui::Frame::NONE)
-                                .desired_width(f32::INFINITY),
-                        );
-                        if wants_focus {
-                            response.request_focus();
-                            select_all(ui.ctx(), response.id, text);
-                        } else if response.lost_focus() {
-                            let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
-                            outcome = Some(if entered {
-                                PromptAction::Submit
-                            } else {
-                                PromptAction::Dismiss
-                            });
-                        }
-                    });
-                });
-        });
-    egui::InnerResponse::new(outcome, shown.response)
-}
-
-/// Selects the whole of `text` in the text field `id`, so that typing replaces it.
-///
-/// The field's state outlives the prompt, because both prompts of a page share the id across openings, so without this the caret would stay where the last prompt left it.
-fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
-    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
-    state.cursor.set_char_range(Some(CCursorRange::two(
-        CCursor::new(0),
-        CCursor::new(text.chars().count()),
-    )));
-    state.store(ctx, id);
 }
 
 #[cfg(test)]

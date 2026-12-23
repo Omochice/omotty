@@ -245,24 +245,42 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.dismiss_overlays_off_focus();
     }
 
-    /// Acts on the prompt open over the focused page and closes it; nothing happens when no prompt is open.
+    /// Acts on the prompt open over the focused column and closes it; nothing happens when no prompt is open.
     pub fn submit_prompt(&mut self) {
-        if let Some((view, control)) = self.focused_page() {
-            control.submit(view);
+        match self.workspace.strip_mut().focused_mut() {
+            Some(Pane::Page { view, control, .. }) => control.submit(view.as_ref()),
+            Some(Pane::Terminal { control, .. }) => {
+                if let Some(copying) = control.copying_mut() {
+                    copying.submit_prompt();
+                }
+            }
+            Some(Pane::Dashboard) | None => {}
         }
     }
 
-    /// Closes whatever is open over the focused page.
+    /// Closes the prompt open over the focused column, and whatever else is open over a page.
     pub fn dismiss_prompt(&mut self) {
-        if let Some((_, control)) = self.focused_page() {
-            control.dismiss();
+        match self.workspace.strip_mut().focused_mut() {
+            Some(Pane::Page { control, .. }) => control.dismiss(),
+            Some(Pane::Terminal { control, .. }) => {
+                if let Some(copying) = control.copying_mut() {
+                    copying.dismiss_prompt();
+                }
+            }
+            Some(Pane::Dashboard) | None => {}
         }
     }
 
-    /// The text of the prompt open over the focused page, for the UI to edit in place.
+    /// The text of the prompt open over the focused column, for the UI to edit in place.
     pub fn prompt_mut(&mut self) -> Option<&mut String> {
-        self.focused_page()
-            .and_then(|(_, control)| control.prompt_mut())
+        match self.workspace.strip_mut().focused_mut()? {
+            Pane::Page { control, .. } => control.prompt_mut(),
+            Pane::Terminal { control, .. } => {
+                let (_, text) = control.copying_mut()?.prompt_mut()?;
+                Some(text)
+            }
+            Pane::Dashboard => None,
+        }
     }
 
     /// Opens `url` in a new page column right of the focused one.
@@ -297,6 +315,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                         control.history_read(view.as_mut());
                     }
                 }
+                Flow::Continue
+            }
+            AppEvent::ProgramCopied { text } => {
+                self.copy_for_program(&text);
                 Flow::Continue
             }
             AppEvent::Status(StatusEvent::Changed { session, records }) => {
@@ -347,6 +369,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 Flow::Continue
             }
             AppEvent::PageClosed { pane } => self.page_closed(pane),
+        }
+    }
+
+    /// Puts `text` on the clipboard for the program that asked, where programs may do so.
+    fn copy_for_program(&mut self, text: &str) {
+        // Without text there is only what the clipboard holds to lose.
+        if self.settings.programs_copy && !text.is_empty() {
+            // A refusal is not told, as the user pressed no key for it and the program hears of nothing either way.
+            let _ = self.clipboard.copy(text);
         }
     }
 
@@ -679,13 +710,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 .focus_where(|pane| pane.terminal_id() == Some(picked));
         }
         Ok(Flow::Continue)
-    }
-
-    fn focused_page(&mut self) -> Option<(&P::Page, &mut PageControl)> {
-        match self.workspace.strip_mut().focused_mut() {
-            Some(Pane::Page { view, control, .. }) => Some((&**view, control)),
-            _ => None,
-        }
     }
 
     /// Closes what is open over every pane but the focused one, as a prompt, hints or copy mode belong to the pane being worked on.
@@ -2072,6 +2096,30 @@ mod tests {
     }
 
     #[test]
+    fn text_to_look_for_in_the_focused_terminal_is_edited_and_submitted_through_the_strip() {
+        let (mut app, _log) = app_with(&[]);
+        press(&mut app, ALT, "q");
+        press(&mut app, Modifiers::default(), "/");
+        app.prompt_mut().unwrap().push_str("foo");
+        app.submit_prompt();
+        assert_eq!(app.prompt_mut(), None);
+        let Some(Pane::Terminal { control, .. }) = app.strip().focused() else {
+            panic!("no terminal is focused");
+        };
+        assert!(control.copy_mode().unwrap().misses());
+    }
+
+    #[test]
+    fn moving_the_focus_off_a_terminal_closes_the_prompt_over_it() {
+        let (mut app, _log) = app_with(&[]);
+        press(&mut app, ALT, "q");
+        press(&mut app, Modifiers::default(), "/");
+        press(&mut app, ALT, "h");
+        press(&mut app, ALT, "l");
+        assert_eq!(app.prompt_mut(), None);
+    }
+
+    #[test]
     fn dismissing_the_prompt_through_the_strip_closes_it_without_acting() {
         let (mut app, _log, pages) = app_with_pages(&[]);
         open_page(&mut app);
@@ -2108,6 +2156,21 @@ mod tests {
             Some(Pane::Page { asked_by, .. }) => asked_by.clone(),
             _ => None,
         }
+    }
+
+    #[test]
+    fn a_program_puts_text_on_the_clipboard_only_where_the_user_lets_it() {
+        let (mut app, _log, _pages, clipboard) = app_with_clipboard(&[]);
+        let copy = |app: &mut App, text: &str| {
+            app.handle(AppEvent::ProgramCopied {
+                text: text.to_owned(),
+            })
+        };
+        copy(&mut app, "unasked");
+        app.settings.programs_copy = true;
+        copy(&mut app, "");
+        copy(&mut app, "asked");
+        assert_eq!(clipboard.borrow().copied, vec!["asked".to_owned()]);
     }
 
     #[test]
