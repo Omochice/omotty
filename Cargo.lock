@@ -4616,6 +4616,7 @@ name = "omotty"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "egui",
  "egui-wgpu",
  "egui-winit",
@@ -4649,8 +4650,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "felis-client-core",
+ "felis-grid",
  "felis-protocol",
  "felis-transport",
+ "felis-vt",
  "omotty-core",
  "tokio",
 ]
