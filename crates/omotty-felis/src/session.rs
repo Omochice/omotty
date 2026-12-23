@@ -4,9 +4,8 @@ use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::Context as _;
-use felis_client_core::local_socket::resolve_local_socket;
 use felis_client_core::viewport::ViewportIntent;
-use felis_client_core::{ImageShadow, Offer, ShadowScreen, connect_or_spawn_daemon};
+use felis_client_core::{ImageShadow, Offer, ShadowScreen};
 use felis_protocol::limits::MAX_PASTE_BYTES;
 use felis_protocol::messages::{InputMsg, RequestedDims};
 use omotty_core::domain::key_stroke::KeyStroke;
@@ -20,6 +19,7 @@ use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::{PagerKey, PasteTooLong, Start};
 use tokio::sync::mpsc;
 
+use crate::dial::Dial;
 use crate::history::History;
 use crate::key_event::{AltKey, key_event};
 use crate::link::{self, Mirror};
@@ -234,10 +234,7 @@ impl Session {
 pub(crate) fn destroy(runtime: &tokio::runtime::Handle, id: u128) -> tokio::task::JoinHandle<()> {
     runtime.spawn(async move {
         let result = async {
-            let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
-            let mut conn = connect_or_spawn_daemon(&socket, Offer::ops())
-                .await
-                .with_context(|| format!("connect to {}", socket.display()))?;
+            let mut conn = Dial::OrSpawn.connect(Offer::ops()).await?;
             conn.destroy_session(format!("{id:032x}"))
                 .await
                 .context("destroy the session")?;
@@ -255,10 +252,7 @@ pub(crate) fn destroy(runtime: &tokio::runtime::Handle, id: u128) -> tokio::task
 /// # Errors
 /// Fails when the daemon cannot be reached or does not answer.
 pub(crate) async fn sessions() -> anyhow::Result<Vec<ListedSession>> {
-    let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
-    let mut conn = connect_or_spawn_daemon(&socket, Offer::ops())
-        .await
-        .with_context(|| format!("connect to {}", socket.display()))?;
+    let mut conn = Dial::OrSpawn.connect(Offer::ops()).await?;
     Ok(conn
         .list_sessions()
         .await

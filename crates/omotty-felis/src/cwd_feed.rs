@@ -12,7 +12,8 @@ use omotty_core::domain::working_dir::CwdChange;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 
-use crate::feed::{Dial, keep_following};
+use crate::dial::Dial;
+use crate::feed::keep_following;
 
 /// Follows the OSC 7 cwd of every session on the local daemon, on `runtime`.
 ///
