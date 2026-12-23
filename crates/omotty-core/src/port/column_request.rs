@@ -26,7 +26,7 @@ pub enum Wanted {
 }
 
 /// What became of a [`ColumnRequest`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
     /// The column is there.
     Opened,
@@ -34,8 +34,8 @@ pub enum Answer {
     NotHere,
     /// Programs have as many columns open as they may.
     TooMany,
-    /// What the column was to show could not be opened.
-    Failed,
+    /// What the column was to show could not be opened, for the reason given.
+    Failed(String),
 }
 
 /// Takes the one answer to a [`ColumnRequest`] back to the program that made it.

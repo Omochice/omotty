@@ -1,5 +1,7 @@
 //! What pages and the programs in terminals ask of the window by themselves.
 
+use std::fmt;
+
 use super::StripApp;
 use crate::app::page_control::PageControl;
 use crate::app::pane::{Origin, Pane};
@@ -61,7 +63,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Opens what a program in the terminal showing `asker` wants in a column right of that terminal, leaving the focus where it is.
-    pub(super) fn open_for_program(&mut self, asker: u128, wanted: Wanted) -> Answer {
+    pub(super) fn open_for_program(&mut self, asker: u128, wanted: Wanted) -> Answer
+    where
+        T::Error: fmt::Display,
+        P::Error: fmt::Display,
+    {
         // Beside the column under it, as the terminal over the columns has no place among them.
         let under = || self.workspace.strip().focused_index();
         let index = self
@@ -78,27 +84,27 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
         let id = self.ids.allocate();
         let opened = match wanted {
-            Wanted::Page(url) => self.pages.open(id, url).ok().map(|view| Pane::Page {
-                id,
-                view: Box::new(view),
-                control: PageControl::default(),
-                asked_by: Some(self.asker_notice(asker)),
-            }),
+            Wanted::Page(url) => match self.pages.open(id, url) {
+                Ok(view) => Pane::Page {
+                    id,
+                    view: Box::new(view),
+                    control: PageControl::default(),
+                    asked_by: Some(self.asker_notice(asker)),
+                },
+                Err(err) => return Answer::Failed(format!("{err:#}")),
+            },
             Wanted::Terminal(start) => {
                 let origin = Origin::of(&start);
-                self.terminals
-                    .open(id, start, self.font_size)
-                    .ok()
-                    .map(|view| Pane::Terminal {
+                match self.terminals.open(id, start, self.font_size) {
+                    Ok(view) => Pane::Terminal {
                         id,
                         view: Box::new(view),
                         control: Box::default(),
                         origin,
-                    })
+                    },
+                    Err(err) => return Answer::Failed(format!("{err:#}")),
+                }
             }
-        };
-        let Some(opened) = opened else {
-            return Answer::Failed;
         };
         self.requested.push(id);
         self.workspace.strip_mut().open_right_of(index, opened);
@@ -308,15 +314,16 @@ mod tests {
     }
 
     #[test]
-    fn a_column_that_cannot_be_opened_for_a_program_is_answered_as_failed() {
+    fn a_program_is_told_why_its_column_cannot_be_opened() {
         let (mut app, log, pages) = app_with_two_terminals();
         pages.borrow_mut().refuse_next_open = true;
         log.borrow_mut().refuse_next_open = true;
-        for wanted in [
-            Wanted::Page(home()),
-            Wanted::Terminal(Start::Create { cwd: None }),
+        for (wanted, why) in [
+            (Wanted::Page(home()), "no page"),
+            (Wanted::Terminal(Start::Create { cwd: None }), "refused"),
         ] {
-            assert_eq!(ask(&mut app, 5, wanted), Some(Answer::Failed));
+            let answer = ask(&mut app, 5, wanted);
+            assert_eq!(answer, Some(Answer::Failed(why.to_owned())));
         }
         assert_eq!(app.strip().len(), 3);
     }
