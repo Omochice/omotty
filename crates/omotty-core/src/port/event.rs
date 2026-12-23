@@ -32,6 +32,15 @@ pub enum AppEvent {
     },
     /// The program status of some session changed.
     Status(StatusEvent),
+    /// A program sent a notification for the desktop, which is untrusted text.
+    ProgramNotified {
+        /// The session the program runs in.
+        session: u128,
+        /// What it titled the notification, if anything.
+        title: Option<String>,
+        /// What it said, which may be empty.
+        body: String,
+    },
     /// The working directory of some session changed.
     Cwd(CwdChange),
     /// The page in column `pane` answered where its clickable elements are.

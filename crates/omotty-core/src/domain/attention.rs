@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::domain::program_notification::ProgramNotification;
 use crate::domain::program_status::{State, Summary};
 
 /// Where the user looks, as seen from one terminal.
@@ -15,10 +16,22 @@ pub enum Gaze {
     Away,
 }
 
+/// How many notifications of one session are passed on until the user has seen to it.
+const MOST_SAID: usize = 3;
+
 /// What the user was called for in each session and has not answered yet.
 #[derive(Debug, Default)]
 pub struct Attention {
-    called: HashMap<u128, State>,
+    unseen: HashMap<u128, Unseen>,
+}
+
+/// What the user was called for in one session.
+#[derive(Debug, Default)]
+struct Unseen {
+    /// The strongest status called for.
+    status: Option<State>,
+    /// The notifications of its programs that were passed on.
+    said: Vec<ProgramNotification>,
 }
 
 impl Attention {
@@ -38,20 +51,37 @@ impl Attention {
             State::Error | State::Done => gaze == Gaze::Away,
             State::Working | State::Idle => false,
         };
-        let called_already = self
-            .called
-            .get(&session)
-            .is_some_and(|&last| last >= news.state);
-        if !worth_it || called_already {
+        if !worth_it {
             return None;
         }
-        self.called.insert(session, news.state);
+        let called_for = &mut self.unseen.entry(session).or_default().status;
+        if called_for.is_some_and(|last| last >= news.state) {
+            return None;
+        }
+        *called_for = Some(news.state);
         Some(news)
+    }
+
+    /// Returns whether to raise `said`, which a program in `session` sent while the user looked at `gaze`.
+    ///
+    /// The same words are not passed on again before the user has seen to the session, and different ones only up to a small number.
+    // Without a state to weigh, it also interrupts what the user does in the window, where nothing else would show it.
+    pub fn passes_on(&mut self, session: u128, said: &ProgramNotification, gaze: Gaze) -> bool {
+        if gaze == Gaze::Terminal {
+            self.see(session);
+            return false;
+        }
+        let said_before = &mut self.unseen.entry(session).or_default().said;
+        if said_before.len() >= MOST_SAID || said_before.contains(said) {
+            return false;
+        }
+        said_before.push(said.clone());
+        true
     }
 
     /// Notes that the user has seen to `session`, so that the next thing it reports may call them again.
     pub fn see(&mut self, session: u128) {
-        self.called.remove(&session);
+        self.unseen.remove(&session);
     }
 }
 
@@ -174,6 +204,64 @@ mod tests {
     #[test]
     fn a_report_that_is_no_news_does_not_call() {
         assert_eq!(Attention::default().calls(SESSION, None, Gaze::Away), None);
+    }
+
+    fn said(body: &str) -> ProgramNotification {
+        ProgramNotification::read(None, body).unwrap()
+    }
+
+    #[test]
+    fn what_a_program_says_is_passed_on_unless_the_user_looks_at_its_terminal() {
+        for (gaze, passed) in [
+            (Gaze::Terminal, false),
+            (Gaze::Window, true),
+            (Gaze::Away, true),
+        ] {
+            let mut attention = Attention::default();
+            let passes = attention.passes_on(SESSION, &said("done"), gaze);
+            assert_eq!(passes, passed, "{gaze:?}");
+        }
+    }
+
+    #[test]
+    fn the_same_words_are_passed_on_again_only_once_the_user_has_seen_to_the_terminal() {
+        let mut attention = Attention::default();
+        assert!(attention.passes_on(SESSION, &said("one"), Gaze::Away));
+        assert!(attention.passes_on(SESSION, &said("two"), Gaze::Away));
+        assert!(!attention.passes_on(SESSION, &said("one"), Gaze::Away));
+        attention.see(SESSION);
+        assert!(attention.passes_on(SESSION, &said("one"), Gaze::Away));
+    }
+
+    #[test]
+    fn a_program_that_never_says_the_same_twice_is_cut_off_until_the_user_has_seen_to_it() {
+        let mut attention = Attention::default();
+        let passed = |attention: &mut Attention| {
+            let words = (0..100).map(|count| said(&format!("{count} left")));
+            words
+                .filter(|said| attention.passes_on(SESSION, said, Gaze::Away))
+                .count()
+        };
+        assert_eq!(passed(&mut attention), MOST_SAID);
+        attention.see(SESSION);
+        assert_eq!(passed(&mut attention), MOST_SAID);
+    }
+
+    #[test]
+    fn what_a_program_says_while_the_user_watches_counts_as_seen_to() {
+        let mut attention = Attention::default();
+        attention.passes_on(SESSION, &said("done"), Gaze::Away);
+        attention.passes_on(SESSION, &said("more"), Gaze::Terminal);
+        assert!(attention.passes_on(SESSION, &said("done"), Gaze::Away));
+    }
+
+    #[test]
+    fn a_program_that_says_much_leaves_the_others_free_to_speak() {
+        let mut attention = Attention::default();
+        for count in 0..100 {
+            attention.passes_on(1, &said(&format!("{count} left")), Gaze::Away);
+        }
+        assert!(attention.passes_on(2, &said("0 left"), Gaze::Away));
     }
 
     #[test]

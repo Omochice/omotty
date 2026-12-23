@@ -343,6 +343,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.workspace.hold_statuses(held);
                 Flow::Continue
             }
+            AppEvent::ProgramNotified {
+                session,
+                title,
+                body,
+            } => {
+                self.program_notified(session, title.as_deref(), &body);
+                Flow::Continue
+            }
             AppEvent::Cwd(change) => {
                 let session = change.session;
                 self.workspace.record_cwd(change, &self.here);
