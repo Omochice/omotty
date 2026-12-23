@@ -17,9 +17,10 @@ use crate::app::dashboard::{Dashboard, Row, terminal_headline};
 use crate::app::drop_down::Slot;
 use crate::app::notice::Notice;
 use crate::app::page_control::{PageAsks, PageControl};
+use crate::app::pane::{Origin, Pane};
 use crate::app::restore::{self, Beginning, Opening};
 use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
-use crate::app::workspace::{CloseRequest, Facts, Workspace};
+use crate::app::workspace::{CloseRequest, Workspace};
 use crate::domain::attention::{Attention, Gaze};
 use crate::domain::display_text;
 use crate::domain::focus_trail::FocusTrail;
@@ -39,7 +40,7 @@ use crate::port::desktop::Desktop;
 use crate::port::event::AppEvent;
 use crate::port::pages::{Page, Pages, Url};
 use crate::port::strip_store::{SavedPane, SavedStrip, SavedTerminal, StripStore};
-use crate::port::terminals::{Command, Lost, SessionEnd, Start, Terminal, Terminals};
+use crate::port::terminals::{Lost, SessionEnd, Start, Terminal, Terminals};
 
 /// How many of the columns programs asked for may be open at a time.
 // Counted over all of them rather than per terminal, because a program can ask for terminals and have each of those ask in turn.
@@ -95,62 +96,6 @@ type KeyResult<T, P, C> =
 /// What the strip of a window shows in one column.
 type PaneOf<T, P> = Pane<<T as Terminals>::Terminal, <P as Pages>::Page>;
 
-/// What omotty knows of the session of a terminal by itself, as the terminal knows only what the daemon has answered.
-#[derive(Debug, Clone, Default)]
-pub struct Origin {
-    /// The session the terminal was to attach to.
-    session: Option<u128>,
-    /// The command the session runs in place of a shell, as a program asked for.
-    command: Option<Command>,
-    /// Whether the command has ended, which leaves nothing to come back to.
-    ended: bool,
-    /// The directory the command was started in, or the one the shell was last known to be in.
-    // Kept apart from what the sessions report, because the daemon forgets a session it lost.
-    directory: Option<PathBuf>,
-}
-
-impl Origin {
-    fn of(start: &Start) -> Self {
-        match start {
-            Start::Create { cwd } => Self {
-                directory: cwd.clone(),
-                ..Self::default()
-            },
-            Start::Run { cwd, command } => Self {
-                command: Some(command.clone()),
-                directory: Some(cwd.clone()),
-                ..Self::default()
-            },
-            Start::Attach(session) => Self {
-                session: Some(*session),
-                ..Self::default()
-            },
-        }
-    }
-
-    /// The command to offer to run again on a terminal under `control`, which lost it before it ended.
-    fn cut_off(&self, control: &TerminalControl) -> Option<&Command> {
-        let gone = control.lost().is_some_and(|lost| !lost.may_go_on);
-        self.command.as_ref().filter(|_| gone && !self.ended)
-    }
-
-    /// What to tell the user over a terminal under `control` that lost its session.
-    pub fn notice(&self, control: &TerminalControl) -> Option<String> {
-        let (Some(command), Some(lost)) = (self.cut_off(control), control.lost()) else {
-            return control.notice();
-        };
-        let words: Vec<&str> = std::iter::once(&command.program)
-            .chain(&command.args)
-            .map(String::as_str)
-            .collect();
-        let command = display_text::line(&words.join(" ")).unwrap_or_else(|| "it".to_owned());
-        Some(format!(
-            "the session is gone: {} · Enter runs {command} again · Escape starts a new shell",
-            lost.reason
-        ))
-    }
-}
-
 /// Whether what `action` does is seen in the columns.
 fn is_among_columns(action: StripAction) -> bool {
     match action {
@@ -188,73 +133,6 @@ pub struct Past {
     pub store: Box<dyn StripStore>,
     /// The sessions the daemon has, or `None` when it could not be asked.
     pub sessions: Option<Vec<ListedSession>>,
-}
-
-/// What one column shows.
-pub enum Pane<V, W> {
-    /// A terminal.
-    Terminal {
-        /// Names the column in the events of the terminal's session.
-        id: PaneId,
-        /// The terminal itself.
-        // Boxed because a terminal outweighs the dashboard marker many times over, and columns move on every insert and swap.
-        view: Box<V>,
-        /// The keys omotty answers to on the terminal, and the copy mode they start.
-        // Boxed for the same reason.
-        control: Box<TerminalControl>,
-        /// Where its session came from.
-        origin: Origin,
-    },
-    /// A web page.
-    Page {
-        /// Names the column in the events of the page.
-        id: PaneId,
-        /// The page itself.
-        // Boxed for the same reason.
-        view: Box<W>,
-        /// The keys of the page and what they have open over it.
-        control: PageControl,
-        /// Which terminal's program asked for the page, for the user to read until they press a key on it.
-        asked_by: Option<String>,
-    },
-    /// The dashboard, whose state is kept in `StripApp` so that the column only says where it sits.
-    Dashboard,
-}
-
-impl<V: Terminal, W: Page> Pane<V, W> {
-    fn facts(&self) -> Facts {
-        match self {
-            Self::Terminal { .. } => Facts::Terminal {
-                session: self.session(),
-            },
-            Self::Page { view, .. } => Facts::Page {
-                title: view.title(),
-            },
-            Self::Dashboard => Facts::Dashboard,
-        }
-    }
-
-    fn terminal_id(&self) -> Option<PaneId> {
-        match self {
-            Self::Terminal { id, .. } => Some(*id),
-            Self::Page { .. } | Self::Dashboard => None,
-        }
-    }
-
-    /// The session shown, from when it is asked for rather than from when the daemon has answered.
-    fn session(&self) -> Option<u128> {
-        match self {
-            Self::Terminal { view, origin, .. } => view.session().or(origin.session),
-            Self::Page { .. } | Self::Dashboard => None,
-        }
-    }
-
-    fn id(&self) -> Option<PaneId> {
-        match self {
-            Self::Terminal { id, .. } | Self::Page { id, .. } => Some(*id),
-            Self::Dashboard => None,
-        }
-    }
 }
 
 /// The workspace of one window, with the terminals and pages it opens and the dashboard listing the terminals.
@@ -1443,11 +1321,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
-    use std::path::PathBuf;
     use std::rc::Rc;
     use std::time::Duration;
 
-    use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
     use crate::app::fake_default_browser::FakeDefaultBrowser;
     use crate::app::fake_editor::{EditorLog, FakeEditor, draft};
@@ -1455,15 +1331,14 @@ mod tests {
     use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState, rect, release};
     use crate::app::fake_strip_store::{FakeStripStore, StoreLog, left_behind};
     use crate::app::page_control::Overlay;
-    use crate::app::workspace::APP_TITLE;
-    use crate::app::workspace::RowContent;
+    use crate::app::workspace::{APP_TITLE, RowContent};
     use crate::domain::geometry::Point;
     use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::links::Link;
     use crate::domain::mouse_report::MouseReport;
     use crate::domain::parked_sessions::tests::listed;
-    use crate::domain::program_status::{Record, State};
+    use crate::domain::program_status::State;
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{hard, screen};
     use crate::domain::scroll::PromptJump;
@@ -1475,7 +1350,9 @@ mod tests {
     use crate::port::notifier::Notification;
     use crate::port::pages::{ClickablesRequest, Scroll};
     use crate::port::strip_store::Recalled;
-    use crate::port::terminals::{Command, History, Lost, Modes, PagerKey, PasteTooLong};
+    use crate::port::terminals::{Command, History, Modes, PagerKey, PasteTooLong};
+
+    use super::*;
 
     /// What the fake terminals were asked to do, shared with the test that drives the app.
     #[derive(Default)]

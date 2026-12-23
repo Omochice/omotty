@@ -3,8 +3,9 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use super::{Pane, StripApp};
+use super::StripApp;
 use crate::app::drop_down::Slot;
+use crate::app::pane::Pane;
 use crate::domain::pane_id::PaneId;
 use crate::port::clipboard::Clipboard;
 use crate::port::editor::Draft;
