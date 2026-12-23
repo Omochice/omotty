@@ -1,15 +1,7 @@
-//! The keys that start copy mode on a terminal and run it, bound as Vim binds its own.
+//! The keys that run copy mode, bound as Vim binds its own.
 
 use crate::domain::copy_mode::{Motion, SelectionKind};
-use crate::domain::pty_keys::{Key, KeyInput};
-use crate::domain::strip_keys::{ALT, Chord};
-
-/// The chord that starts copy mode.
-// Far from Ctrl+C on purpose: a chord a slip away from it would interrupt the program whose output was about to be copied.
-pub const ENTER: Chord<'static> = Chord {
-    modifiers: ALT,
-    key: "q",
-};
+use crate::domain::key_input::{Key, KeyInput};
 
 /// What a key asks of copy mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

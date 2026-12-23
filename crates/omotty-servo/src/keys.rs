@@ -1,8 +1,8 @@
 //! Turns the app's view of a key going down or up into the DOM event a page receives.
 
 use keyboard_types::{Key as DomKey, KeyState, KeyboardEvent, Modifiers as DomModifiers, NamedKey};
+use omotty_core::domain::key_input::{Key, KeyInput};
 use omotty_core::domain::key_stroke::KeyStroke;
-use omotty_core::domain::pty_keys::{Key, KeyInput};
 use omotty_core::domain::strip_keys::Modifiers;
 
 /// The DOM event `stroke` stands for.
@@ -41,6 +41,8 @@ fn dom_key(input: &KeyInput) -> DomKey {
         Key::PageUp => NamedKey::PageUp,
         Key::PageDown => NamedKey::PageDown,
         Key::Delete => NamedKey::Delete,
+        Key::Insert => NamedKey::Insert,
+        Key::F(number) => function_key(*number),
         Key::Shift => NamedKey::Shift,
         Key::Control => NamedKey::Control,
         Key::Alt => NamedKey::Alt,
@@ -51,6 +53,19 @@ fn dom_key(input: &KeyInput) -> DomKey {
         },
     };
     DomKey::Named(named)
+}
+
+/// The DOM key of the function key `number`, or an unidentified one for a number no keyboard has.
+fn function_key(number: u8) -> NamedKey {
+    use NamedKey::*;
+    const KEYS: [NamedKey; 35] = [
+        F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20,
+        F21, F22, F23, F24, F25, F26, F27, F28, F29, F30, F31, F32, F33, F34, F35,
+    ];
+    usize::from(number)
+        .checked_sub(1)
+        .and_then(|index| KEYS.get(index).copied())
+        .unwrap_or(Unidentified)
 }
 
 fn dom_modifiers(modifiers: Modifiers) -> DomModifiers {
@@ -120,6 +135,21 @@ mod tests {
     fn the_space_bar_types_a_space() {
         let event = keyboard_event(&stroke(Key::Space, Some(" "), Modifiers::default(), true));
         assert_eq!(event.key, DomKey::Character(" ".to_owned()));
+    }
+
+    #[test]
+    fn a_function_key_is_named_by_its_number() {
+        let cases = [
+            (1, NamedKey::F1),
+            (12, NamedKey::F12),
+            (35, NamedKey::F35),
+            (0, NamedKey::Unidentified),
+            (36, NamedKey::Unidentified),
+        ];
+        for (number, expected) in cases {
+            let event = keyboard_event(&stroke(Key::F(number), None, Modifiers::default(), true));
+            assert_eq!(event.key, DomKey::Named(expected), "{number}");
+        }
     }
 
     #[test]
