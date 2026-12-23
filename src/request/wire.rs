@@ -49,7 +49,13 @@ pub enum Request {
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub enum Answer {
     /// It was done.
-    Done,
+    Done {
+        /// The felis session of the terminal that was opened, as `FELIS_SESSION_ID` has it, or nothing when a page was.
+        ///
+        /// Missing also from a version of omotty that did not tell it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
     /// No column of this window shows the terminal; another window may have it.
     NotHere,
     /// It was not done.
@@ -60,6 +66,13 @@ pub enum Answer {
 }
 
 impl Answer {
+    /// The answer that it was done, which opened a terminal showing `session` if any.
+    pub fn done(session: Option<u128>) -> Self {
+        Self::Done {
+            session: session.map(session_text),
+        }
+    }
+
     /// A refusal for `reason`.
     pub fn refused(reason: impl Into<String>) -> Self {
         Self::Refused {
@@ -115,6 +128,11 @@ pub fn session_id(text: &str) -> Option<u128> {
     u128::from_str_radix(text, 16).ok()
 }
 
+/// The name of `session` in hexadecimal, as `FELIS_SESSION_ID` has it.
+pub fn session_text(session: u128) -> String {
+    format!("{session:032x}")
+}
+
 /// The address in `text`, or `None` when it is not one a page may be opened at.
 pub fn web_address(text: &str) -> Option<Url> {
     Url::parse(text).ok().filter(is_web)
@@ -153,6 +171,34 @@ mod tests {
         assert_eq!(
             String::from_utf8(encode("ff", page()).unwrap()).unwrap(),
             "{\"version\":1,\"session\":\"ff\",\"request\":{\"kind\":\"open_page\",\"url\":\"https://example.test/\"}}\n"
+        );
+    }
+
+    #[test]
+    fn a_session_is_told_as_felis_writes_it() {
+        assert_eq!(
+            serde_json::to_string(&Answer::done(Some(255))).unwrap(),
+            r#"{"answer":"done","session":"000000000000000000000000000000ff"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Answer::done(None)).unwrap(),
+            r#"{"answer":"done"}"#
+        );
+    }
+
+    #[test]
+    fn an_omotty_that_knows_nothing_of_sessions_in_answers_and_this_one_understand_each_other() {
+        #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(tag = "answer", rename_all = "snake_case")]
+        enum Before {
+            Done,
+        }
+        let now = serde_json::to_string(&Answer::done(Some(255))).unwrap();
+        assert_eq!(serde_json::from_str::<Before>(&now).unwrap(), Before::Done);
+        let before = serde_json::to_string(&Before::Done).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Answer>(&before).unwrap(),
+            Answer::done(None)
         );
     }
 

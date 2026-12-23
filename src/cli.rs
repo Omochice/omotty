@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -10,7 +11,7 @@ use anyhow::Context as _;
 use crate::default_browser;
 use crate::request::ask::{Asked, Request, ask};
 use crate::request::sockets;
-use crate::request::web_address;
+use crate::request::{session_text, web_address};
 
 /// Which session a program runs in, set by the felis daemon.
 const SESSION: &str = "FELIS_SESSION_ID";
@@ -25,6 +26,8 @@ Usage:
   omotty <address>                        Open the address as $BROWSER is asked to:
                                           a web address beside this terminal when omotty shows it,
                                           and anything else with the default application.
+
+What opens a terminal prints the id of its felis session, for 'felis sessions send <id>' and the like.
 ";
 
 /// What the arguments ask for.
@@ -87,13 +90,35 @@ fn is_option(arg: &OsString) -> bool {
     arg.as_encoded_bytes().starts_with(b"-")
 }
 
-/// Has the window do `errand`.
+/// Has the window do `errand`, and prints the session of the terminal that opened if one did.
+///
+/// With a window of a version that does not tell the session, it only leaves a note on stderr and succeeds.
 ///
 /// # Errors
-/// Fails with what to tell the user when it was not done.
+/// Fails with what to tell the user when it was not done, or when the window did not learn the session of the terminal in time.
 pub fn run(errand: Errand) -> anyhow::Result<()> {
-    match put(request(errand)?)? {
-        Asked::Done => Ok(()),
+    let request = request(errand)?;
+    let terminal = !matches!(request, Request::OpenPage { .. });
+    tell(put(request)?, terminal, &mut io::stdout())
+}
+
+/// Writes to `out` what a script reads of `asked`, which was about a terminal or a page.
+fn tell(asked: Asked, terminal: bool, out: &mut impl Write) -> anyhow::Result<()> {
+    match asked {
+        Asked::Done {
+            session: Some(session),
+        } => {
+            writeln!(out, "{}", session_text(session)).context("print the session of the terminal")
+        }
+        Asked::Done { session: None } => {
+            // No failure, as such a window did all it was ever asked for, and scripts that need no session go on working until it is closed.
+            if terminal {
+                eprintln!(
+                    "omotty: the terminal is open, but the window is of a version of omotty that does not tell its session"
+                );
+            }
+            Ok(())
+        }
         Asked::Refused(reason) => anyhow::bail!(reason),
         Asked::NobodyThere => anyhow::bail!("no running omotty shows this terminal"),
     }
@@ -111,7 +136,7 @@ pub fn browse(address: &OsString) -> anyhow::Result<ExitCode> {
             url: url.to_owned(),
         };
         match put(request) {
-            Ok(Asked::Done) => return Ok(ExitCode::SUCCESS),
+            Ok(Asked::Done { .. }) => return Ok(ExitCode::SUCCESS),
             Ok(Asked::Refused(reason)) => anyhow::bail!(reason),
             Ok(Asked::NobodyThere) | Err(_) => {}
         }
@@ -247,6 +272,28 @@ mod tests {
         );
         for target in ["file:///etc", "/etc/passwd", "no such directory", ""] {
             assert!(open(target).is_err(), "{target}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_is_told_by_one_line_with_its_session_and_nothing_else_is() {
+        let said = |asked, terminal| {
+            let mut out = Vec::new();
+            let told = tell(asked, terminal, &mut out);
+            (told.is_ok(), String::from_utf8(out).unwrap())
+        };
+        let done = |session| Asked::Done { session };
+        assert_eq!(
+            said(done(Some(255)), true),
+            (true, "000000000000000000000000000000ff\n".to_owned())
+        );
+        for (asked, terminal, succeeds) in [
+            (done(None), false, true),
+            (done(None), true, true),
+            (Asked::Refused("no".to_owned()), true, false),
+            (Asked::NobodyThere, true, false),
+        ] {
+            assert_eq!(said(asked, terminal), (succeeds, String::new()));
         }
     }
 

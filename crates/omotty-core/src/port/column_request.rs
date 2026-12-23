@@ -31,8 +31,11 @@ pub enum Wanted {
 /// What became of a [`ColumnRequest`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
-    /// The column is there, and the session of its terminal too when it shows one.
-    Opened,
+    /// The column is there.
+    Opened {
+        /// The session of its terminal, or nothing when it shows a page.
+        session: Option<u128>,
+    },
     /// No column shows the terminal that asks.
     NotHere,
     /// Programs have as many columns open as they may.
