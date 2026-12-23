@@ -42,6 +42,8 @@ pub(crate) struct PageLog {
     /// Every request for clickables a page was sent, in order, for the test to answer.
     pub clickables_requests: Vec<ClickablesRequest>,
     pub opened: Vec<(PaneId, Url)>,
+    /// Every page opened because another asked for it, with the page that asked.
+    pub opened_for: Vec<(PaneId, PaneId)>,
     /// One per opened page, in order, for the test to answer through.
     pub states: Vec<Rc<PageState>>,
     pub closed: Vec<PaneId>,
@@ -168,6 +170,17 @@ impl Pages for FakePages {
         log.opened.push((pane, url));
         log.states.push(state);
         Ok(page)
+    }
+
+    fn open_requested(&mut self, pane: PaneId, opener: &FakePage) -> Option<FakePage> {
+        if std::mem::take(&mut self.0.borrow_mut().refuse_next_open) {
+            return None;
+        }
+        let (page, state) = FakePage::new(pane, Rc::clone(&self.0));
+        let mut log = self.0.borrow_mut();
+        log.opened_for.push((pane, opener.pane));
+        log.states.push(state);
+        Some(page)
     }
 
     fn close(&mut self, page: FakePage) {

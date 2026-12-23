@@ -130,7 +130,22 @@ impl<T> Strip<T> {
 
     /// Adds `item` in a half-width column right of the focused one and focuses it.
     pub fn open(&mut self, item: T) {
-        let index = (self.focused + 1).min(self.columns.len());
+        self.focused = self.insert_right_of(self.focused, item);
+    }
+
+    /// Adds `item` in a half-width column right of the one at `index`, keeping focus on the item that had it.
+    ///
+    /// An `index` past the last column adds `item` at the right end.
+    pub fn open_right_of(&mut self, index: usize, item: T) {
+        let opened = self.insert_right_of(index, item);
+        if opened <= self.focused && self.columns.len() > 1 {
+            self.focused += 1;
+        }
+    }
+
+    /// Adds `item` in a half-width column right of the one at `index`, telling where it went.
+    fn insert_right_of(&mut self, index: usize, item: T) -> usize {
+        let index = index.saturating_add(1).min(self.columns.len());
         self.columns.insert(
             index,
             Column {
@@ -138,7 +153,7 @@ impl<T> Strip<T> {
                 width: Width::Half,
             },
         );
-        self.focused = index;
+        index
     }
 
     /// Focuses the column on the left, staying put at the first column.
@@ -291,6 +306,22 @@ mod tests {
         assert_eq!(strip.items().copied().collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(strip.focused(), Some(&"b"));
         assert_eq!(strip.columns()[1].width, Width::Half);
+    }
+
+    #[test]
+    fn opening_right_of_a_column_keeps_focus_on_the_same_item() {
+        for (index, items) in [
+            (0, ["a", "new", "b", "c"]),
+            (1, ["a", "b", "new", "c"]),
+            (2, ["a", "b", "c", "new"]),
+            (9, ["a", "b", "c", "new"]),
+        ] {
+            let mut strip = strip_of(&["a", "b", "c"]);
+            strip.focus(1);
+            strip.open_right_of(index, "new");
+            assert_eq!(items_of(&strip), items);
+            assert_eq!(strip.focused(), Some(&"b"), "right of {index}");
+        }
     }
 
     fn strip_of(items: &[&'static str]) -> Strip<&'static str> {

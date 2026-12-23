@@ -82,6 +82,11 @@ pub trait Pages {
     /// Fails when the page cannot be opened.
     fn open(&mut self, pane: PaneId, url: Url) -> Result<Self::Page, Self::Error>;
 
+    /// Opens the page that `opener` asked for with [`crate::port::event::AppEvent::PageRequested`], whose events name `pane`.
+    ///
+    /// Returns `None` when the page cannot be opened, or when `opener` no longer asks; a script waiting for the page in `opener` is told that none opened.
+    fn open_requested(&mut self, pane: PaneId, opener: &Self::Page) -> Option<Self::Page>;
+
     /// Ends `page`, once its column has closed.
     fn close(&mut self, page: Self::Page);
 }

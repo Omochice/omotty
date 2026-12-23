@@ -38,6 +38,8 @@ pub enum PageCommand {
     NextMatch,
     /// Selects the previous match of the last search.
     PreviousMatch,
+    /// Opens the page's address in the machine's default browser.
+    OpenOutside,
 }
 
 const BINDINGS: &[(&str, PageCommand)] = &[
@@ -55,6 +57,7 @@ const BINDINGS: &[(&str, PageCommand)] = &[
     ("/", PageCommand::Search),
     ("n", PageCommand::NextMatch),
     ("N", PageCommand::PreviousMatch),
+    ("gx", PageCommand::OpenOutside),
 ];
 
 /// What one typed key came to.
@@ -122,10 +125,20 @@ mod tests {
     }
 
     #[test]
+    fn sequences_that_begin_alike_are_told_apart_by_their_last_key() {
+        let mut keys = PageKeys::default();
+        assert_eq!(keys.press("g"), KeyOutcome::Pending);
+        assert_eq!(
+            keys.press("x"),
+            KeyOutcome::Command(PageCommand::OpenOutside)
+        );
+    }
+
+    #[test]
     fn a_sequence_broken_off_starts_over() {
         let mut keys = PageKeys::default();
         assert_eq!(keys.press("g"), KeyOutcome::Pending);
-        assert_eq!(keys.press("x"), KeyOutcome::Unbound);
+        assert_eq!(keys.press("z"), KeyOutcome::Unbound);
         assert_eq!(
             keys.press("j"),
             KeyOutcome::Command(PageCommand::Scroll(Scroll::StepDown))
