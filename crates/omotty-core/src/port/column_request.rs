@@ -1,6 +1,7 @@
 //! What a program running in a terminal asks the app to open beside that terminal.
 
 use std::fmt;
+use std::time::Instant;
 
 use crate::port::pages::Url;
 use crate::port::terminals::Start;
@@ -12,6 +13,8 @@ pub struct ColumnRequest {
     pub asker: u128,
     /// What the column is to show.
     pub wanted: Wanted,
+    /// Until when the program waits for the answer.
+    pub until: Instant,
     /// Where the answer goes.
     pub reply: Reply,
 }
@@ -28,7 +31,7 @@ pub enum Wanted {
 /// What became of a [`ColumnRequest`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
-    /// The column is there.
+    /// The column is there, and the session of its terminal too when it shows one.
     Opened,
     /// No column shows the terminal that asks.
     NotHere,
@@ -36,11 +39,15 @@ pub enum Answer {
     TooMany,
     /// What the column was to show could not be opened, for the reason given.
     Failed(String),
+    /// The column of the terminal was closed before its session was known.
+    Closed,
+    /// The column is there, but the program waits no longer and the session of the terminal is not known yet.
+    Starting,
 }
 
 /// Takes the one answer to a [`ColumnRequest`] back to the program that made it.
 ///
-/// Dropped without an answer when the app ends before it gets to the request.
+/// Dropped without an answer when the app ends before there is one.
 pub struct Reply(Box<dyn FnOnce(Answer) + Send>);
 
 impl Reply {
@@ -50,7 +57,7 @@ impl Reply {
     }
 
     /// Answers the request.
-    pub(crate) fn send(self, answer: Answer) {
+    pub fn send(self, answer: Answer) {
         (self.0)(answer);
     }
 }
