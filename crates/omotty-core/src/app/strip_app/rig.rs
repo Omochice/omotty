@@ -397,19 +397,29 @@ pub(super) fn app_that_calls_with_its_log() -> (App, Shared<Log>, Shared<Vec<Not
 
 /// Has a program in `session` send `body` as a notification without a title.
 pub(super) fn say(app: &mut App, session: u128, body: &str) {
+    say_at(app, session, body, Instant::now());
+}
+
+/// The same as [`say`], with the daemon having told of it `at` some time.
+pub(super) fn say_at(app: &mut App, session: u128, body: &str, at: Instant) {
     app.handle(AppEvent::ProgramNotified {
         session,
         title: None,
         body: body.to_owned(),
-        at: Instant::now(),
+        at,
     });
 }
 
 pub(super) fn report(app: &mut App, session: u128, state: &str) {
+    report_at(app, session, state, Instant::now());
+}
+
+/// The same as [`report`], with the daemon having told of it `at` some time.
+pub(super) fn report_at(app: &mut App, session: u128, state: &str, at: Instant) {
     app.handle(AppEvent::Status(StatusEvent::Changed {
         session,
         records: vec![root_record(state)],
-        at: Instant::now(),
+        at,
     }));
 }
 
