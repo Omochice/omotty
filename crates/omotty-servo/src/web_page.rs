@@ -1,6 +1,7 @@
 //! One Servo webview shown in a column, and the delegate through which Servo reports on it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -16,9 +17,9 @@ use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::pages::{ClickablesRequest, Page, Scroll, Url};
 use servo::{
     ConsoleLogLevel, CreateNewWebViewRequest, DeviceVector2D, EmbedderControl, EmbedderControlId,
-    InputEvent, JSValue, LoadStatus, MouseButtonAction, MouseButtonEvent, RenderingContext as _,
-    WebResourceLoad, WebResourceResponse, WebView, WebViewDelegate, WebViewVector, WheelDelta,
-    WheelEvent, WheelMode,
+    InputEvent, InputEventId, InputEventResult, JSValue, LoadStatus, MouseButtonAction,
+    MouseButtonEvent, RenderingContext as _, WebResourceLoad, WebResourceResponse, WebView,
+    WebViewDelegate, WebViewVector, WheelDelta, WheelEvent, WheelMode,
 };
 
 use crate::context::PageContext;
@@ -74,6 +75,8 @@ pub(crate) struct Shared {
     pub editing: Rc<Cell<Option<EmbedderControlId>>>,
     /// Whether an element the page made editable holds the focus, as last asked of the page.
     pub editable_focused: Rc<Cell<bool>>,
+    /// The clicks and keys on their way to the page, which may move the focus there.
+    pub moving_focus: Rc<RefCell<HashSet<InputEventId>>>,
     /// The page this one asks for, until the app opens it; dropping it tells the page that none opened.
     pub requested: Rc<Cell<Option<CreateNewWebViewRequest>>>,
 }
@@ -215,15 +218,10 @@ impl WebPage {
             Button::Right => servo::MouseButton::Secondary,
             Button::Middle => servo::MouseButton::Auxiliary,
         };
-        self.webview
-            .notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(
-                action,
-                button,
-                point(position),
-            )));
-        if !pressed {
-            self.ask_editable_focused();
-        }
+        self.tell(
+            InputEvent::MouseButton(MouseButtonEvent::new(action, button, point(position))),
+            !pressed,
+        );
     }
 
     /// `position` is in device pixels relative to the page's top-left corner.
@@ -242,6 +240,15 @@ impl WebPage {
                 },
                 point: point(position),
             }));
+    }
+
+    /// Hands `event` to the page and, when it `may_move_focus`, asks where the focus is once the page is done with it.
+    // Asking right away would have the page answer first, since Servo holds clicks and keys back until the next frame but no script.
+    fn tell(&self, event: InputEvent, may_move_focus: bool) {
+        let event = self.webview.notify_input_event(event);
+        if may_move_focus {
+            self.shared.moving_focus.borrow_mut().insert(event);
+        }
     }
 
     // Asked after whatever may move the focus, because a script can only be asked, not listened to.
@@ -312,13 +319,10 @@ impl Page for WebPage {
     }
 
     fn key(&self, stroke: &KeyStroke) {
-        self.webview
-            .notify_input_event(InputEvent::Keyboard(servo::KeyboardEvent::new(
-                keyboard_event(stroke),
-            )));
-        if stroke.pressed {
-            self.ask_editable_focused();
-        }
+        self.tell(
+            InputEvent::Keyboard(servo::KeyboardEvent::new(keyboard_event(stroke))),
+            stroke.pressed,
+        );
     }
 
     fn click(&self, at: Point) {
@@ -423,6 +427,12 @@ impl WebViewDelegate for Delegate {
                 ask_editable_focused(&webview, self.shared.editable_focused.clone())
             }
             _ => {}
+        }
+    }
+
+    fn notify_input_event_handled(&self, page: WebView, event: InputEventId, _: InputEventResult) {
+        if self.shared.moving_focus.borrow_mut().remove(&event) {
+            ask_editable_focused(&page, self.shared.editable_focused.clone());
         }
     }
 
