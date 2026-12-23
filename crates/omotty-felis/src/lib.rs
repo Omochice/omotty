@@ -11,6 +11,7 @@ pub mod key_event;
 mod link;
 pub mod marked_links;
 mod mouse_event;
+mod observer;
 mod pager_key;
 pub mod screen_text;
 pub mod session;
