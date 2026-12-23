@@ -330,7 +330,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.copy_for_program(&text);
                 Flow::Continue
             }
-            AppEvent::Status(StatusEvent::Changed { session, records }) => {
+            AppEvent::Status(StatusEvent::Changed {
+                session, records, ..
+            }) => {
                 self.status_changed(session, records);
                 Flow::Continue
             }
@@ -347,6 +349,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 session,
                 title,
                 body,
+                ..
             } => {
                 self.program_notified(session, title.as_deref(), &body);
                 Flow::Continue

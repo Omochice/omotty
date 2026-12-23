@@ -1,6 +1,7 @@
 //! The program status of every session on the local daemon, delivered to the event loop.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::Context as _;
 use felis_client_core::Offer;
@@ -64,6 +65,7 @@ async fn follow(dial: Dial, events: Arc<dyn EventSink>) -> anyhow::Result<()> {
         let changed = StatusEvent::Changed {
             session: session_id,
             records: records.into_iter().map(record).collect(),
+            at: Instant::now(),
         };
         if events.send(AppEvent::Status(changed)).is_err() {
             return Ok(());

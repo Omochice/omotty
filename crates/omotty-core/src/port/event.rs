@@ -1,5 +1,7 @@
 //! What reaches the app from outside its event loop.
 
+use std::time::Instant;
+
 use crate::domain::geometry::Rect;
 use crate::domain::pane_id::PaneId;
 use crate::domain::program_status::StatusEvent;
@@ -40,6 +42,8 @@ pub enum AppEvent {
         title: Option<String>,
         /// What it said, which may be empty.
         body: String,
+        /// When the daemon told of it.
+        at: Instant,
     },
     /// The working directory of some session changed.
     Cwd(CwdChange),
