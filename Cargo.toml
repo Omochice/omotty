@@ -15,7 +15,10 @@ omotty-core = { path = "crates/omotty-core" }
 omotty-felis = { path = "crates/omotty-felis" }
 omotty-servo = { path = "crates/omotty-servo" }
 pollster = "1.0"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time", "fs"] }
 wgpu = "30"
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 
