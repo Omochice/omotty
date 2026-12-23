@@ -19,6 +19,7 @@ use winit::keyboard::ModifiersState;
 use crate::input::chord::modifiers as held;
 use crate::system_clipboard::SystemClipboard;
 use crate::ui::dashboard;
+use crate::ui::finder::FinderView;
 use crate::ui::notice;
 use crate::ui::page::PageViews;
 use crate::ui::prompt::{self, Prompt, PromptAction};
@@ -39,6 +40,7 @@ pub struct StripView {
     pages: PageViews,
     /// The text typed to look for in the focused terminal.
     search: Prompt,
+    finder: FinderView,
     pointer: Pointer,
 }
 
@@ -50,6 +52,7 @@ impl StripView {
             opacity,
             pages: PageViews::default(),
             search: Prompt::default(),
+            finder: FinderView::default(),
             pointer: Pointer::new(lines_per_notch),
         }
     }
@@ -96,7 +99,11 @@ impl StripView {
             let inner = outer.shrink(BORDER);
             let shows = match pane {
                 Pane::Terminal {
-                    id, view, control, ..
+                    id,
+                    view,
+                    control,
+                    origin,
+                    ..
                 } => {
                     // Left rather than kept over the old picture, as the programs are told the new size at once and the cells copy mode points at are no longer where it drew them.
                     if view.fit(inner, pixels_per_point) {
@@ -109,7 +116,7 @@ impl StripView {
                         is_focused,
                         control.reading(),
                     );
-                    if let Some(notice) = control.notice() {
+                    if let Some(notice) = origin.notice(control) {
                         notice::paint(&notice, &painter, inner);
                     }
                     if let Some((direction, text)) =
@@ -171,6 +178,10 @@ impl StripView {
         }
         if !searching {
             self.search.hide();
+        }
+        if self.finder.paint(app, ui) {
+            // All of the window rather than the finder alone, because a press beside it closes it and is not meant for what lies there.
+            prompt_px = Some(area * pixels_per_point);
         }
         self.pointer.painted(areas, prompt_px.map(core_rect));
         // Applied once the panes are no longer borrowed, because acting on the prompt reaches into the strip.

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use omotty_core::domain::pane_id::PaneId;
+use omotty_core::domain::parked_sessions::ListedSession;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::Start;
 
@@ -35,15 +36,15 @@ impl Daemon {
         }
     }
 
-    /// The ids of the sessions omotty left running in the daemon when it last quit, oldest first.
+    /// The sessions the daemon has, whoever they belong to.
     ///
     /// Blocks until the daemon answers or gives up waiting on it.
     ///
     /// # Errors
     /// Fails when the daemon cannot be reached or does not answer in time.
-    pub fn parked_sessions(&self) -> anyhow::Result<Vec<u128>> {
+    pub fn sessions(&self) -> anyhow::Result<Vec<ListedSession>> {
         self.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), session::parked_sessions())
+            tokio::time::timeout(Duration::from_secs(2), session::sessions())
                 .await
                 .map_err(|_| anyhow::anyhow!("the daemon did not answer in time"))?
         })
@@ -63,9 +64,10 @@ impl Daemon {
     }
 
     /// Asks the daemon to end `session` and its shell, keeping the request for [`Self::wait_for_destroys`].
-    pub fn destroy(&mut self, session: &Session) {
+    pub fn destroy(&mut self, session: u128) {
         self.destroying.retain(|task| !task.is_finished());
-        self.destroying.extend(session.destroy());
+        self.destroying
+            .push(session::destroy(&self.runtime, session));
     }
 
     /// Waits for the destroy requests still under way, giving up once a second has passed.

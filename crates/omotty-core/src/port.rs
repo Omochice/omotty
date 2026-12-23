@@ -10,4 +10,5 @@ pub mod event;
 pub mod event_sink;
 pub mod notifier;
 pub mod pages;
+pub mod strip_store;
 pub mod terminals;

@@ -1,6 +1,7 @@
 //! What the user can have otherwise than omotty has it from the start.
 
 use std::fmt;
+use std::time::Duration;
 
 use url::Url;
 
@@ -13,6 +14,9 @@ use crate::domain::page_keys::{PageCommand, page_sequences};
 use crate::domain::sequences::Sequences;
 use crate::domain::strip_keys::{StripAction, strip_bindings};
 use crate::domain::terminal_keys::{TerminalAction, terminal_bindings};
+
+/// Long enough to notice what was closed, and short enough that a program the user meant to end does not go on for long.
+const BRING_BACK_WITHIN: Duration = Duration::from_secs(60);
 
 const DEFAULT_HOME: &str = "https://duckduckgo.com/";
 
@@ -27,6 +31,8 @@ pub struct Settings {
     pub font_size: FontSize,
     /// Whether a program in a terminal may put text on the clipboard.
     pub programs_copy: bool,
+    /// How long a closed column can be brought back, its terminal going on meanwhile, or zero for not at all.
+    pub bring_back_within: Duration,
 }
 
 impl Default for Settings {
@@ -36,6 +42,7 @@ impl Default for Settings {
             keys: Keys::default(),
             font_size: FontSize::default(),
             programs_copy: false,
+            bring_back_within: BRING_BACK_WITHIN,
         }
     }
 }

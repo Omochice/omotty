@@ -124,12 +124,9 @@ impl<P> Workspace<P> {
         };
     }
 
-    /// The directory on this machine that the shell of the focused terminal reported.
-    pub fn focused_directory(&self, facts: impl Fn(&P) -> Facts) -> Option<&Path> {
-        let Some(Facts::Terminal { session }) = self.strip.focused().map(facts) else {
-            return None;
-        };
-        self.directories.get(&session?)?.local.as_deref()
+    /// The directory on this machine that the shell of `session` reported.
+    pub fn local_directory(&self, session: u128) -> Option<&Path> {
+        self.directories.get(&session)?.local.as_deref()
     }
 
     /// Focuses the first pane matching `wanted`, telling whether there was one.
@@ -236,29 +233,21 @@ mod tests {
     }
 
     #[test]
-    fn the_focused_terminal_gives_the_directory_its_shell_reported() {
+    fn a_session_gives_the_directory_its_shell_reported() {
         let mut workspace = workspace(&[TestPane::Terminal(Some(1))]);
         workspace.record_cwd(cwd(1, "file://box/home/me/src"), &here());
         assert_eq!(
-            workspace.focused_directory(facts),
+            workspace.local_directory(1),
             Some(Path::new("/home/me/src"))
         );
+        assert_eq!(workspace.local_directory(2), None);
     }
 
     #[test]
-    fn a_focused_pane_that_is_no_terminal_gives_no_directory() {
-        let mut workspace = workspace(&[TestPane::Terminal(Some(1)), TestPane::Page(None)]);
-        workspace.record_cwd(cwd(1, "file://box/home/me/src"), &here());
-        assert_eq!(workspace.focused_directory(facts), None);
-        workspace.strip_mut().focus(0);
-        assert_eq!(workspace.focused_directory(facts), None);
-    }
-
-    #[test]
-    fn a_terminal_whose_shell_is_on_another_host_gives_no_directory() {
+    fn a_session_whose_shell_is_on_another_host_gives_no_directory() {
         let mut workspace = workspace(&[TestPane::Terminal(Some(1))]);
         workspace.record_cwd(cwd(1, "file://far/srv"), &here());
-        assert_eq!(workspace.focused_directory(facts), None);
+        assert_eq!(workspace.local_directory(1), None);
     }
 
     #[test]

@@ -7,9 +7,11 @@ mod input;
 mod locality;
 mod look;
 mod page_directory;
+mod private_directory;
 mod request;
 mod session_environment;
 mod settings_file;
+mod strip_files;
 mod system_clipboard;
 mod system_notifier;
 mod ui;
@@ -20,7 +22,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Context as _;
-use omotty_core::app::strip_app::{Flow, KeyFailed, StripApp};
+use omotty_core::app::strip_app::{Flow, KeyFailed, Past, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
 use omotty_core::domain::settings::Settings;
 use omotty_core::port::desktop::Desktop;
@@ -43,6 +45,7 @@ use crate::input::chord::chord;
 use crate::input::key_input::key_stroke;
 use crate::request::serve::serve;
 use crate::request::sockets::{self, SocketFile};
+use crate::strip_files::StripFiles;
 use crate::system_clipboard::SystemClipboard;
 use crate::system_notifier::SystemNotifier;
 use crate::ui::egui_fonts;
@@ -169,10 +172,13 @@ impl App {
             look,
         };
         // A daemon that cannot be listed costs only the old sessions, so the app still starts with a new terminal.
-        let parked = spawner.daemon.parked_sessions().unwrap_or_else(|err| {
-            problems.push(format!("the old sessions could not be listed: {err:#}"));
-            Vec::new()
-        });
+        let sessions = spawner
+            .daemon
+            .sessions()
+            .inspect_err(|err| {
+                problems.push(format!("the old sessions could not be listed: {err:#}"));
+            })
+            .ok();
         let sink = Arc::clone(&self.events);
         // Pages without a directory still work, so its absence is no reason to refuse to start.
         let page_directory = page_directory::prepare()
@@ -188,7 +194,7 @@ impl App {
         for problem in &problems {
             eprintln!("omotty: {problem}");
         }
-        let mut app = StripApp::start(
+        let (mut app, not_back) = StripApp::start(
             spawner,
             browser,
             SystemClipboard::default(),
@@ -198,11 +204,17 @@ impl App {
             },
             settings,
             locality::current(),
-            &parked,
+            Past {
+                store: Box::new(StripFiles::new()),
+                sessions,
+            },
         )?;
+        for problem in &not_back {
+            eprintln!("omotty: {problem}");
+        }
         // Asked for as well as followed, because `WindowEvent::Focused` tells of changes only.
         app.set_window_focused(window.has_focus());
-        for problem in &problems {
+        for problem in problems.iter().chain(&not_back) {
             app.notice_mut().tell(problem, Instant::now());
         }
         status_feed::watch(self.runtime.handle(), self.events.clone());
@@ -239,7 +251,11 @@ impl App {
     }
 
     fn shut_down(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(running) = self.running.take() {
+        if let Some(mut running) = self.running.take() {
+            // Nobody sees a notice any more.
+            if let Err(err) = running.app.keep_columns() {
+                eprintln!("omotty: {err}");
+            }
             let daemon = running.app.into_terminals().daemon;
             daemon.wait_for_destroys();
         }
@@ -308,20 +324,29 @@ impl ApplicationHandler<UserEvent> for App {
         self.shut_down(event_loop);
     }
 
-    // The loop sleeps until something happens, so it has to be told when a notice is to go away or a held selection to scroll on.
+    // The loop sleeps until something happens, so it has to be told when a notice is to go away, a held selection to scroll on or a closed column can no longer be brought back.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(running) = &mut self.running else {
             return;
         };
         let now = Instant::now();
         let scrolled = running.strip.tick(&mut running.app, now);
-        let notice = running.app.notice_mut();
-        if notice.expire(now) || scrolled {
+        if running.app.notice_mut().expire(now) || scrolled {
             running.window.request_redraw();
         }
-        let until = notice.until().into_iter().chain(running.strip.until());
+        running.app.end_closed(now);
+        // Here rather than after each event that changes the columns, because a terminal learns its session and a page its address without one.
+        if let Err(err) = running.app.keep_columns() {
+            running.tell(&err);
+        }
+        let wake = [
+            running.app.notice().until(),
+            running.app.closed_until(),
+            running.strip.until(),
+        ];
         event_loop.set_control_flow(
-            until
+            wake.into_iter()
+                .flatten()
                 .min()
                 .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
         );
