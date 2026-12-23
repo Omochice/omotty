@@ -1,6 +1,7 @@
 //! What the pointer asks of the strip.
 
-use super::{Pane, StripApp};
+use super::StripApp;
+use crate::app::pane::Pane;
 use crate::app::terminal_control::{SelectStep, Spot, TerminalControl, Wheel};
 use crate::domain::mouse_report::MouseAction;
 use crate::domain::pane_id::PaneId;

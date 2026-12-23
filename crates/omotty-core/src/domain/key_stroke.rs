@@ -2,7 +2,7 @@
 //!
 //! Kept apart from [`crate::domain::key_input`], which only knows what a press types, because the copy-mode and page keys are matched on that alone.
 
-// Re-exported as `Url` is from the pages port, so that the binary and the adapters name a key's position through the core rather than each depending on the crate.
+// Re-exported as `Url` is from the pages port, so that the binary names a key's position through the core rather than depending on the crate for it.
 pub use keyboard_types::Code;
 
 use crate::domain::key_input::KeyInput;

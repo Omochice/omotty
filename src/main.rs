@@ -53,6 +53,7 @@ use crate::system_notifier::SystemNotifier;
 use crate::ui::egui_fonts;
 use crate::ui::gpu::Gpu;
 use crate::ui::notice;
+use crate::ui::picture::Resolution;
 use crate::ui::strip_view::{self, StripView, WindowApp};
 use crate::ui::terminal::TerminalSpawner;
 
@@ -170,8 +171,10 @@ impl App {
                 self.events.clone(),
                 session_environment::added(),
             ),
-            scale_factor: window.scale_factor() as f32,
-            max_texture_side: gpu.max_texture_side(),
+            resolution: Resolution {
+                scale_factor: window.scale_factor() as f32,
+                max_texture_side: gpu.max_texture_side(),
+            },
             look,
         };
         // A daemon that cannot be listed costs only the old sessions, so the app still starts with a new terminal.
