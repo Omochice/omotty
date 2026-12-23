@@ -6,26 +6,27 @@ mod editing;
 mod finding;
 mod following;
 mod keeping;
+mod opening;
 mod pointing;
 mod requesting;
 #[cfg(test)]
 mod rig;
 
 use std::fmt;
-use std::path::{Path, PathBuf};
 
 use editing::{Edit, Written};
 use keeping::Keeper;
+use opening::InPlace;
 
 use crate::app::closed_columns::ClosedColumns;
 use crate::app::column_finder::ColumnFinder;
 use crate::app::dashboard::{Dashboard, Row};
 use crate::app::drop_down::Slot;
 use crate::app::notice::Notice;
-use crate::app::page_control::{PageAsks, PageControl};
-use crate::app::pane::{Origin, Pane};
+use crate::app::page_control::PageAsks;
+use crate::app::pane::Pane;
 use crate::app::restore::{self, Beginning};
-use crate::app::terminal_control::{Pressed, TerminalControl, TerminalKeyFailed};
+use crate::app::terminal_control::{Pressed, TerminalKeyFailed};
 use crate::app::workspace::Workspace;
 use crate::domain::attention::Attention;
 use crate::domain::focus_trail::FocusTrail;
@@ -43,9 +44,9 @@ use crate::port::clipboard::Clipboard;
 use crate::port::column_request::ColumnRequest;
 use crate::port::desktop::Desktop;
 use crate::port::event::AppEvent;
-use crate::port::pages::{Pages, Url};
+use crate::port::pages::Pages;
 use crate::port::strip_store::StripStore;
-use crate::port::terminals::{Start, Terminal, Terminals};
+use crate::port::terminals::{Terminal, Terminals};
 
 /// Whether the app goes on after something happened to the strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,15 +118,6 @@ fn is_among_columns(action: StripAction) -> bool {
         | StripAction::FontSize(_)
         | StripAction::DropDown => false,
     }
-}
-
-/// What a terminal that lost its session gets in its place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InPlace {
-    /// The same session when it may go on, and otherwise a new one that runs the same.
-    Same,
-    /// A new shell.
-    Shell,
 }
 
 /// What a window can start from.
@@ -312,24 +304,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             }
             Pane::Dashboard => None,
         }
-    }
-
-    /// Opens `url` in a new page column right of the focused one.
-    ///
-    /// # Errors
-    /// Fails when the page cannot be opened, leaving the strip as it was.
-    pub fn open_page(&mut self, url: Url) -> Result<(), P::Error> {
-        let id = self.ids.allocate();
-        let view = Box::new(self.pages.open(id, url)?);
-        self.workspace.drop_down_mut().put_away();
-        self.workspace.strip_mut().open(Pane::Page {
-            id,
-            view,
-            control: PageControl::default(),
-            asked_by: None,
-        });
-        self.follow_focus();
-        Ok(())
     }
 
     /// Keeps up with what `event` reports.
@@ -677,101 +651,26 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             }
         }
     }
-
-    /// Opens a terminal on a new session whose shell starts where the shell of the focused terminal is.
-    fn open_new_terminal(&mut self, cwd: Option<PathBuf>) -> Result<(), T::Error> {
-        let terminal = self.terminal(Start::Create { cwd })?;
-        self.workspace.strip_mut().open(terminal);
-        Ok(())
-    }
-
-    /// Where a new shell starts: the directory the focused terminal is in, or the home directory.
-    fn new_shell_directory(&self) -> Option<PathBuf> {
-        // Home rather than no directory, because a shell given none starts where the daemon runs, and that was seen to be `/`.
-        self.workspace
-            .focused()
-            .and_then(|pane| self.directory(pane))
-            .or_else(|| self.here.home.clone())
-    }
-
-    /// The directory the terminal in `pane` is in, as far as it is known.
-    fn directory(&self, pane: &PaneOf<T, P>) -> Option<PathBuf> {
-        let Pane::Terminal { origin, .. } = pane else {
-            return None;
-        };
-        let session = pane.session();
-        session
-            .and_then(|session| self.workspace.local_directory(session))
-            .map(Path::to_path_buf)
-            .or_else(|| origin.directory.clone())
-    }
-
-    /// Gives the focused terminal a session `in_place` of the one it lost, in the same directory.
-    fn reopen_focused(&mut self, in_place: InPlace) -> Result<(), T::Error> {
-        let cwd = self.new_shell_directory();
-        let Some(Pane::Terminal {
-            id,
-            view,
-            control,
-            origin,
-        }) = self.workspace.focused_mut()
-        else {
-            return Ok(());
-        };
-        let session = view.session().or(origin.session);
-        let may_go_on = control.lost().is_some_and(|lost| lost.may_go_on);
-        let command = origin.cut_off(control).cloned();
-        let same = in_place == InPlace::Same;
-        let start = match (session, command, origin.directory.clone().or(cwd.clone())) {
-            (Some(session), _, _) if same && may_go_on => Start::Attach(session),
-            (_, Some(command), Some(cwd)) if same => Start::Run { cwd, command },
-            _ => Start::Create { cwd },
-        };
-        let opened = match start {
-            // What is known of the session is still so.
-            Start::Attach(session) => Origin {
-                session: Some(session),
-                ..origin.clone()
-            },
-            _ => Origin::of(&start),
-        };
-        **view = self.terminals.open(*id, start, self.font_size)?;
-        **control = TerminalControl::default();
-        *origin = opened;
-        Ok(())
-    }
-
-    /// A terminal whose session starts as `start` says, in no column yet.
-    fn terminal(&mut self, start: Start) -> Result<PaneOf<T, P>, T::Error> {
-        let origin = Origin::of(&start);
-        let id = self.ids.allocate();
-        Ok(Pane::Terminal {
-            id,
-            view: Box::new(self.terminals.open(id, start, self.font_size)?),
-            control: Box::default(),
-            origin,
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::path::PathBuf;
     use std::rc::Rc;
     use std::time::Instant;
 
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
     use crate::app::fake_default_browser::FakeDefaultBrowser;
     use crate::app::fake_editor::{EditorLog, FakeEditor, draft};
-    use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, rect, release};
+    use crate::app::fake_page::{Call, FakePages, PageLog, rect, release};
     use crate::app::fake_strip_store::left_behind;
     use crate::app::strip_app::rig::{
-        ALT, ALT_SHIFT, App, CMD, FakeTerminals, Log, Refused, Shared, app_running_a_command,
-        app_with, app_with_clipboard, app_with_drop_down, app_with_pages, app_with_two_terminals,
-        ask, chord, create_in, desktop, end_session, enter_copy_mode, focus_dashboard,
-        focused_hints_open, font_sizes, here, home, in_copy_mode, last_start, latest_request, lost,
-        open_hints, open_page, page_states, press, press_enter, report_cwd, report_status,
-        run_make, settings, shown_state, stroke, typed,
+        ALT, ALT_SHIFT, App, CMD, FakeTerminals, Log, Refused, Shared, app_with,
+        app_with_clipboard, app_with_drop_down, app_with_pages, ask, chord, create_in, desktop,
+        end_session, enter_copy_mode, focus_dashboard, focused_hints_open, font_sizes, here, home,
+        in_copy_mode, last_start, latest_request, open_hints, open_page, page_states, press,
+        report_cwd, report_status, run_make, settings, shown_state, stroke, typed,
     };
     use crate::app::workspace::APP_TITLE;
     use crate::domain::geometry::Point;
@@ -783,128 +682,9 @@ mod tests {
     use crate::domain::working_dir::CwdChange;
     use crate::port::column_request::{Answer, Wanted};
     use crate::port::pages::Scroll;
-    use crate::port::terminals::{History, Lost, SessionEnd};
+    use crate::port::terminals::{History, Lost, SessionEnd, Start};
 
     use super::*;
-
-    #[test]
-    fn enter_on_a_terminal_cut_off_from_its_session_attaches_to_it_again_in_place() {
-        let (mut app, log) = app_with(&[7, 9]);
-        log.borrow().sessions[1].set(Some(9));
-        let (pane, _) = log.borrow().opened[1];
-        end_session(&mut app, pane, lost(true));
-        press_enter(&mut app);
-        assert_eq!(log.borrow().opened[2], (pane, Start::Attach(9)));
-        assert_eq!(app.strip().len(), 3);
-        press(&mut app, Modifiers::default(), "a");
-        assert_eq!(log.borrow().keys, vec![typed("a")]);
-    }
-
-    #[test]
-    fn enter_on_a_terminal_whose_session_is_gone_starts_a_new_shell_where_the_old_one_was() {
-        let (mut app, log) = app_with(&[]);
-        report_cwd(&mut app, &log, "file:///srv/work");
-        let (pane, _) = log.borrow().opened[0];
-        end_session(&mut app, pane, lost(false));
-        press_enter(&mut app);
-        assert_eq!(log.borrow().opened[1], (pane, create_in("/srv/work")));
-        assert_eq!(app.strip().len(), 2);
-    }
-
-    #[test]
-    fn a_new_shell_starts_where_the_old_one_was_seen_last_though_the_daemon_forgot_it() {
-        let (mut app, log) = app_with(&[]);
-        report_cwd(&mut app, &log, "file:///srv/work");
-        let (pane, _) = log.borrow().opened[0];
-        let session = log.borrow().sessions[0].get().unwrap();
-        app.handle(AppEvent::Cwd(CwdChange { session, cwd: None }));
-        end_session(&mut app, pane, lost(false));
-        press_enter(&mut app);
-        assert_eq!(last_start(&log), Some(create_in("/srv/work")));
-    }
-
-    fn press_escape(app: &mut App) {
-        let escape = KeyInput {
-            key: Key::Escape,
-            text: None,
-            modifiers: Modifiers::default(),
-        };
-        app.key(Some(chord(Modifiers::default(), "escape")), &stroke(escape))
-            .unwrap();
-    }
-
-    /// What the user is told over the focused terminal.
-    fn told(app: &App) -> Option<String> {
-        match app.strip().focused() {
-            Some(Pane::Terminal {
-                control, origin, ..
-            }) => origin.notice(control),
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn enter_on_a_command_that_was_cut_off_runs_it_again_where_it_was_started() {
-        let (mut app, log, pane) = app_running_a_command();
-        app.handle(AppEvent::Cwd(CwdChange {
-            session: 5,
-            cwd: Some("file:///tmp".to_owned()),
-        }));
-        end_session(&mut app, pane, lost(false));
-        assert_eq!(
-            told(&app).as_deref(),
-            Some("the session is gone: why · Enter runs make again · Escape starts a new shell")
-        );
-        press(&mut app, Modifiers::default(), "x");
-        assert_eq!(log.borrow().opened.len(), 2);
-        press_enter(&mut app);
-        assert_eq!(log.borrow().opened[2], (pane, run_make()));
-        assert_eq!(told(&app), None);
-        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
-        assert_eq!(app.strip().len(), 3);
-    }
-
-    #[test]
-    fn escape_on_a_command_that_was_cut_off_starts_a_shell_instead() {
-        let (mut app, log, pane) = app_running_a_command();
-        end_session(&mut app, pane, lost(false));
-        press_escape(&mut app);
-        assert_eq!(log.borrow().opened[2], (pane, create_in("/srv")));
-        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
-        assert_eq!(app.strip().len(), 2);
-    }
-
-    #[test]
-    fn escape_does_nothing_to_a_shell_that_is_gone_or_a_command_that_may_go_on() {
-        let (mut app, log) = app_with(&[4]);
-        let (shell, _) = log.borrow().opened[0];
-        end_session(&mut app, shell, lost(false));
-        press_escape(&mut app);
-        assert_eq!(log.borrow().opened.len(), 1);
-        let (mut app, log, command) = app_running_a_command();
-        end_session(&mut app, command, lost(true));
-        press_escape(&mut app);
-        assert_eq!(log.borrow().opened.len(), 2);
-    }
-
-    #[test]
-    fn a_terminal_that_cannot_be_reopened_stays_lost() {
-        let (mut app, log) = app_with(&[]);
-        let (pane, _) = log.borrow().opened[0];
-        end_session(&mut app, pane, lost(false));
-        log.borrow_mut().refuse_next_open = true;
-        let enter = KeyInput {
-            key: Key::Enter,
-            text: None,
-            modifiers: Modifiers::default(),
-        };
-        assert_eq!(
-            app.key(None, &stroke(enter)).err(),
-            Some(KeyFailed::Terminal(Refused))
-        );
-        press_enter(&mut app);
-        assert_eq!(log.borrow().opened.len(), 2);
-    }
 
     #[test]
     fn enter_on_the_dashboard_focuses_the_column_of_the_selected_row() {
@@ -922,23 +702,6 @@ mod tests {
         focus_dashboard(&mut app);
         press(&mut app, Modifiers::default(), "enter");
         assert_eq!(app.strip().focused_index(), 0);
-    }
-
-    #[test]
-    fn a_terminal_that_fails_to_open_is_reported_and_the_app_goes_on() {
-        let (mut app, log) = app_with(&[]);
-        log.borrow_mut().refuse_next_open = true;
-        let input = KeyInput {
-            modifiers: ALT,
-            ..typed("c")
-        };
-        assert_eq!(
-            app.key(Some(chord(ALT, "c")), &stroke(input)).err(),
-            Some(KeyFailed::Terminal(Refused))
-        );
-        assert_eq!(app.strip().len(), 2);
-        assert_eq!(press(&mut app, ALT, "c"), Flow::Continue);
-        assert_eq!(app.strip().len(), 3);
     }
 
     #[test]
@@ -1011,111 +774,6 @@ mod tests {
             cwd: Some("file://box/tmp".to_owned()),
         }));
         assert_eq!(app.title(), "/tmp");
-    }
-
-    #[test]
-    fn a_new_terminal_starts_in_the_directory_the_focused_one_reported() {
-        let (mut app, log) = app_with(&[]);
-        report_cwd(&mut app, &log, "file://box/srv/my%20notes");
-        press(&mut app, ALT, "c");
-        assert_eq!(last_start(&log), Some(create_in("/srv/my notes")));
-    }
-
-    #[test]
-    fn a_new_terminal_starts_in_the_directory_of_the_one_over_the_columns() {
-        let (mut app, log) = app_with_drop_down();
-        app.handle(AppEvent::Cwd(CwdChange {
-            session: 7,
-            cwd: Some("file:///srv/over".to_owned()),
-        }));
-        press(&mut app, ALT, "c");
-        assert_eq!(last_start(&log), Some(create_in("/srv/over")));
-    }
-
-    #[test]
-    fn a_new_terminal_starts_at_home_when_the_focused_one_reported_no_directory() {
-        let (mut app, log) = app_with(&[]);
-        press(&mut app, ALT, "c");
-        assert_eq!(last_start(&log), Some(create_in("/home/me")));
-    }
-
-    #[test]
-    fn a_new_terminal_starts_at_home_when_the_focused_one_is_on_another_host() {
-        let (mut app, log) = app_with(&[]);
-        report_cwd(&mut app, &log, "file://far/srv");
-        press(&mut app, ALT, "c");
-        assert_eq!(last_start(&log), Some(create_in("/home/me")));
-    }
-
-    #[test]
-    fn a_new_terminal_opened_from_the_dashboard_starts_at_home() {
-        let (mut app, log) = app_with(&[]);
-        report_cwd(&mut app, &log, "file://box/srv");
-        focus_dashboard(&mut app);
-        press(&mut app, ALT, "c");
-        assert_eq!(last_start(&log), Some(create_in("/home/me")));
-    }
-
-    #[test]
-    fn a_new_terminal_opened_from_a_page_starts_at_home() {
-        let (mut app, log) = app_with(&[]);
-        report_cwd(&mut app, &log, "file://box/srv");
-        open_page(&mut app);
-        press(&mut app, ALT, "c");
-        assert_eq!(last_start(&log), Some(create_in("/home/me")));
-    }
-
-    #[test]
-    fn with_no_home_known_a_new_terminal_names_no_directory() {
-        let log = Rc::new(RefCell::new(Log::default()));
-        let pages = Rc::new(RefCell::new(PageLog::default()));
-        let here = Locality {
-            home: None,
-            ..here()
-        };
-        let started = StripApp::start(
-            FakeTerminals(Rc::clone(&log)),
-            FakePages(pages),
-            FakeClipboard(Rc::default()),
-            desktop(),
-            settings(),
-            here,
-            left_behind(&[]),
-        );
-        assert!(started.is_ok());
-        assert_eq!(last_start(&log), Some(Start::Create { cwd: None }));
-    }
-
-    #[test]
-    fn alt_b_opens_the_home_page_beside_the_focused_column() {
-        let (mut app, _log, pages) = app_with_pages(&[]);
-        open_page(&mut app);
-        assert_eq!(app.strip().len(), 3);
-        assert_eq!(app.strip().focused_index(), 2);
-        assert!(matches!(app.strip().focused(), Some(Pane::Page { .. })));
-        let opened: Vec<Url> = pages
-            .borrow()
-            .opened
-            .iter()
-            .map(|(_, url)| url.clone())
-            .collect();
-        assert_eq!(opened, vec![home()]);
-    }
-
-    #[test]
-    fn a_page_that_fails_to_open_is_reported_and_the_strip_stays_as_it_was() {
-        let (mut app, _log, pages) = app_with_pages(&[]);
-        pages.borrow_mut().refuse_next_open = true;
-        let input = KeyInput {
-            modifiers: ALT,
-            ..typed("b")
-        };
-        assert_eq!(
-            app.key(Some(chord(ALT, "b")), &stroke(input)).err(),
-            Some(KeyFailed::Page(NoPage))
-        );
-        assert_eq!(app.strip().len(), 2);
-        assert_eq!(app.strip().focused_index(), 1);
     }
 
     #[test]
@@ -1431,19 +1089,6 @@ mod tests {
         app.submit_prompt();
         assert_eq!(app.prompt_mut(), None);
         assert_eq!(pages.borrow().calls, vec![]);
-    }
-
-    #[test]
-    fn a_shell_started_where_a_command_ended_closes_its_column_when_it_exits() {
-        let (mut app, log, _pages) = app_with_two_terminals();
-        ask(&mut app, 5, Wanted::Terminal(run_make()));
-        let (pane, _) = log.borrow().opened[2].clone();
-        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
-        press(&mut app, ALT, "l");
-        press_enter(&mut app);
-        assert_eq!(log.borrow().opened[3], (pane, create_in("/srv")));
-        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
-        assert_eq!(app.strip().len(), 3);
     }
 
     #[test]
