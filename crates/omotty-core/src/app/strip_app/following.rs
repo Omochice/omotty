@@ -1,5 +1,7 @@
 //! Keeping up with what the daemon reports of the sessions the terminals show.
 
+use std::time::Instant;
+
 use super::{Flow, PaneOf, StripApp};
 use crate::app::call;
 use crate::app::drop_down::Slot;
@@ -14,13 +16,13 @@ use crate::port::terminals::{Lost, SessionEnd, Terminal, Terminals};
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Keeps `records` as what `session` reports now, and calls the user when that is worth it.
-    pub(super) fn status_changed(&mut self, session: u128, records: Vec<Record>) {
+    pub(super) fn status_changed(&mut self, session: u128, records: Vec<Record>, at: Instant) {
         let news = self.workspace.record_status(session, records);
         // The daemon tells of every session it has, and one without a column here is some other window's to call for.
         let Some(gaze) = self.gaze(session) else {
             return;
         };
-        if let Some(status) = self.attention.calls(session, news, gaze) {
+        if let Some(status) = self.attention.calls(session, news, gaze, at) {
             let directory = self.workspace.label(session).map(String::as_str);
             self.desktop
                 .notifier
@@ -29,14 +31,20 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Passes on what a program in `session` sent as a notification, when that is worth it.
-    pub(super) fn program_notified(&mut self, session: u128, title: Option<&str>, body: &str) {
+    pub(super) fn program_notified(
+        &mut self,
+        session: u128,
+        title: Option<&str>,
+        body: &str,
+        at: Instant,
+    ) {
         let Some(said) = ProgramNotification::read(title, body) else {
             return;
         };
         let Some(gaze) = self.gaze(session) else {
             return;
         };
-        if self.attention.passes_on(session, &said, gaze) {
+        if self.attention.passes_on(session, &said, gaze, at) {
             let directory = self.workspace.label(session).map(String::as_str);
             self.desktop
                 .notifier
@@ -145,12 +153,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use crate::app::pane::Pane;
     use crate::app::strip_app::Flow;
     use crate::app::strip_app::rig::{
-        ALT, App, CMD, app_running_a_command, app_that_calls, app_that_calls_with_its_log,
+        ALT, App, CMD, MINUTE, app_running_a_command, app_that_calls, app_that_calls_with_its_log,
         app_with, app_with_two_terminals, ask, end_session, enter_copy_mode, last_start, lost,
-        press, press_enter, report, report_status, root_record, run_make, say, shown_state, stroke,
+        press, press_enter, report, report_at, report_status, root_record, run_make, say, say_at,
+        shown_state, stroke,
     };
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::program_status::{State, StatusEvent};
@@ -349,6 +360,27 @@ mod tests {
         press(&mut app, Modifiers::default(), "y");
         say(&mut app, 5, "done");
         assert_eq!(raised.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_program_that_both_reports_waiting_and_says_so_calls_once_in_either_order() {
+        let (mut app, raised) = app_that_calls();
+        report(&mut app, 4, "blocked");
+        say(&mut app, 4, "may I?");
+        say(&mut app, 5, "may I?");
+        report(&mut app, 5, "blocked");
+        assert_eq!(raised.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_status_and_a_notification_sent_apart_both_call_though_the_app_gets_to_them_at_once() {
+        let (mut app, raised) = app_that_calls();
+        let start = Instant::now();
+        report_at(&mut app, 4, "done", start);
+        say_at(&mut app, 4, "something else", start + MINUTE);
+        say_at(&mut app, 5, "something else", start);
+        report_at(&mut app, 5, "done", start + MINUTE);
+        assert_eq!(raised.borrow().len(), 4);
     }
 
     #[test]

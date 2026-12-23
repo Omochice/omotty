@@ -331,9 +331,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 Flow::Continue
             }
             AppEvent::Status(StatusEvent::Changed {
-                session, records, ..
+                session,
+                records,
+                at,
             }) => {
-                self.status_changed(session, records);
+                self.status_changed(session, records, at);
                 Flow::Continue
             }
             AppEvent::Status(StatusEvent::Unavailable(reason)) => {
@@ -349,9 +351,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 session,
                 title,
                 body,
-                ..
+                at,
             } => {
-                self.program_notified(session, title.as_deref(), &body);
+                self.program_notified(session, title.as_deref(), &body, at);
                 Flow::Continue
             }
             AppEvent::Cwd(change) => {
