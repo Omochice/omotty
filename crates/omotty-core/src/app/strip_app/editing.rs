@@ -178,7 +178,21 @@ fn without_added_break(before: &str, mut written: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use std::time::Instant;
+
+    use super::without_added_break;
+    use crate::app::fake_clipboard::ClipboardLog;
+    use crate::app::fake_editor::{EditorLog, FakeEditor, draft};
+    use crate::app::fake_page::{Call, PageLog};
+    use crate::app::pane::Pane;
+    use crate::app::strip_app::rig::{
+        ALT, App, CMD, Log, Shared, app_with_clipboard, end_session, last_start, open_page, press,
+    };
+    use crate::domain::pane_id::PaneId;
+    use crate::port::event::AppEvent;
+    use crate::port::terminals::{SessionEnd, Start};
 
     #[test]
     fn only_a_line_break_the_editor_added_is_taken_away() {
@@ -192,5 +206,242 @@ mod tests {
             let taken = without_added_break(before, written.to_owned());
             assert_eq!(taken, text, "{before:?} {written:?}");
         }
+    }
+
+    /// An app with the focus on a page of whose field the editor over it has the text "old", with what the test looks at.
+    struct Editing {
+        app: App,
+        log: Shared<Log>,
+        pages: Shared<PageLog>,
+        clipboard: Shared<ClipboardLog>,
+        editor: Shared<EditorLog>,
+        page: PaneId,
+    }
+
+    fn beside_a_field() -> Editing {
+        let (mut app, log, pages, clipboard) = app_with_clipboard(&[4]);
+        let editor: Shared<EditorLog> = Rc::default();
+        app.desktop.editor = Box::new(FakeEditor(Rc::clone(&editor)));
+        open_page(&mut app);
+        let (page, _) = pages.borrow().opened[0].clone();
+        Editing {
+            app,
+            log,
+            pages,
+            clipboard,
+            editor,
+            page,
+        }
+    }
+
+    fn editing() -> Editing {
+        let mut editing = beside_a_field();
+        editing.read(Some("old"));
+        editing.log.borrow().sessions[1].set(Some(8));
+        editing
+    }
+
+    impl Editing {
+        /// Has the page answer what its field holds.
+        fn read(&mut self, text: Option<&str>) {
+            let text = text.map(str::to_owned);
+            let pane = self.page;
+            self.app.handle(AppEvent::FieldRead { pane, text });
+        }
+
+        /// Has the page answer whether the text it was given is in its field.
+        fn answer(&mut self, taken: bool) {
+            let pane = self.page;
+            self.app.handle(AppEvent::FieldWritten { pane, taken });
+        }
+
+        /// Ends the editor after it saved `text`.
+        fn end(&mut self, text: &str, failed: bool) {
+            self.editor.borrow_mut().saved = text.to_owned();
+            let (pane, _) = self.log.borrow().opened[1];
+            end_session(&mut self.app, pane, SessionEnd::Exited { failed });
+        }
+
+        fn told(&mut self) -> Option<String> {
+            let notice = self.app.notice_mut();
+            notice.keep_up(Instant::now());
+            notice.text().map(str::to_owned)
+        }
+
+        fn focused(&self) -> Option<PaneId> {
+            self.app.workspace.focused().and_then(Pane::id)
+        }
+    }
+
+    #[test]
+    fn the_text_of_a_field_is_edited_over_the_page_and_put_back() {
+        let mut editing = editing();
+        assert_eq!(editing.editor.borrow().begun, ["old"]);
+        let start = Start::Run {
+            cwd: PathBuf::from("/home/me"),
+            command: draft(1).command,
+        };
+        assert_eq!(last_start(&editing.log), Some(start));
+        assert_eq!(editing.app.drop_down().and_then(Pane::session), Some(8));
+        editing.end("new\n", false);
+        assert_eq!(
+            editing.pages.borrow().calls,
+            [Call::WriteField("new".to_owned())]
+        );
+        assert_eq!(editing.focused(), Some(editing.page));
+        editing.answer(true);
+        assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
+        assert_eq!(editing.told(), None);
+    }
+
+    #[test]
+    fn the_file_of_a_text_stays_until_the_page_has_taken_it() {
+        let mut editing = editing();
+        editing.end("new", false);
+        assert_eq!(editing.editor.borrow().discarded, []);
+    }
+
+    #[test]
+    fn a_text_left_as_it_was_is_not_put_in_the_field() {
+        let mut editing = editing();
+        editing.end("old\n", false);
+        assert_eq!(editing.pages.borrow().calls, []);
+        assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
+        assert_eq!(editing.told(), None);
+    }
+
+    #[test]
+    fn an_editor_that_failed_changes_no_field_and_what_it_saved_stays_in_the_file() {
+        let mut unchanged = editing();
+        unchanged.end("old", true);
+        let told = unchanged.told().unwrap();
+        assert_eq!(told, "the editor failed, so the page keeps its text");
+        assert_eq!(unchanged.editor.borrow().discarded, [draft(1)]);
+        let mut changed = editing();
+        changed.end("new", true);
+        assert_eq!(changed.pages.borrow().calls, []);
+        assert!(changed.told().unwrap().ends_with("is in /drafts/1"));
+        assert_eq!(changed.editor.borrow().discarded, []);
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_read_back_is_told_of_and_its_file_left() {
+        let mut editing = editing();
+        editing.editor.borrow_mut().refusal = Some("no /drafts/1".to_owned());
+        editing.end("new", false);
+        assert_eq!(editing.pages.borrow().calls, []);
+        assert_eq!(editing.told().as_deref(), Some("no /drafts/1"));
+        assert_eq!(editing.editor.borrow().discarded, []);
+    }
+
+    #[test]
+    fn a_text_whose_field_is_gone_goes_on_the_clipboard() {
+        let mut closed = editing();
+        let pane = closed.page;
+        closed.app.handle(AppEvent::PageClosed { pane });
+        closed.end("new", false);
+        let mut replaced = editing();
+        replaced.end("new", false);
+        replaced.answer(false);
+        for mut editing in [closed, replaced] {
+            assert_eq!(editing.clipboard.borrow().copied, ["new"]);
+            assert!(editing.told().unwrap().ends_with("on the clipboard"));
+            assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
+        }
+    }
+
+    #[test]
+    fn a_text_that_neither_the_page_nor_the_clipboard_takes_stays_in_its_file() {
+        let mut editing = editing();
+        editing.clipboard.borrow_mut().refuse_next = true;
+        editing.end("new", false);
+        editing.answer(false);
+        assert!(editing.told().unwrap().ends_with("is in /drafts/1"));
+        assert_eq!(editing.editor.borrow().discarded, []);
+    }
+
+    #[test]
+    fn without_a_field_or_an_editor_the_user_is_told_why_nothing_happens() {
+        let mut nowhere = beside_a_field();
+        nowhere.read(None);
+        let mut full = beside_a_field();
+        full.editor.borrow_mut().refusal = Some("full".to_owned());
+        full.read(Some("old"));
+        let mut refused = beside_a_field();
+        refused.log.borrow_mut().refuse_next_open = true;
+        refused.read(Some("old"));
+        assert_eq!(refused.editor.borrow().discarded, [draft(1)]);
+        for (mut editing, why) in [
+            (nowhere, "nothing that can be edited as text has the focus"),
+            (full, "full"),
+            (refused, "refused"),
+        ] {
+            assert!(editing.app.drop_down().is_none());
+            let told = editing.told().unwrap();
+            assert_eq!(told, format!("nothing is edited: {why}"));
+        }
+    }
+
+    #[test]
+    fn an_answer_that_comes_after_the_user_left_the_page_opens_nothing() {
+        let mut editing = beside_a_field();
+        press(&mut editing.app, ALT, "h");
+        editing.read(Some("old"));
+        assert!(editing.app.drop_down().is_none());
+        assert_eq!(editing.told(), None);
+    }
+
+    #[test]
+    fn alt_e_asks_the_page_for_the_text_of_its_field() {
+        let mut editing = beside_a_field();
+        press(&mut editing.app, ALT, "e");
+        assert_eq!(editing.pages.borrow().calls, [Call::ReadField]);
+    }
+
+    #[test]
+    fn an_editor_put_away_comes_up_again_instead_of_another() {
+        let mut editing = editing();
+        for key in ["e", "t"] {
+            press(&mut editing.app, ALT, "t");
+            assert!(editing.app.drop_down().is_none());
+            press(&mut editing.app, ALT, key);
+            assert_eq!(editing.app.drop_down().and_then(Pane::session), Some(8));
+        }
+        // Not even asked, as the page would take the field asked for last as the one the text goes to.
+        assert_eq!(editing.pages.borrow().calls, []);
+        assert_eq!(editing.editor.borrow().begun, ["old"]);
+    }
+
+    #[test]
+    fn a_second_answer_of_the_page_does_not_open_a_second_editor() {
+        let mut editing = editing();
+        press(&mut editing.app, ALT, "t");
+        editing.read(Some("old"));
+        assert_eq!(editing.app.drop_down().and_then(Pane::session), Some(8));
+        assert_eq!(editing.editor.borrow().begun, ["old"]);
+    }
+
+    #[test]
+    fn the_shell_over_the_columns_goes_on_beside_the_editor() {
+        let mut editing = beside_a_field();
+        press(&mut editing.app, ALT, "t");
+        editing.log.borrow().sessions[1].set(Some(7));
+        press(&mut editing.app, ALT, "t");
+        editing.read(Some("old"));
+        editing.log.borrow().sessions[2].set(Some(8));
+        press(&mut editing.app, CMD, "w");
+        assert_eq!(editing.log.borrow().destroyed, [8]);
+        press(&mut editing.app, ALT, "t");
+        assert_eq!(editing.app.drop_down().and_then(Pane::session), Some(7));
+    }
+
+    #[test]
+    fn closing_the_editor_gives_the_text_up() {
+        let mut editing = editing();
+        editing.editor.borrow_mut().saved = "new".to_owned();
+        press(&mut editing.app, CMD, "w");
+        assert_eq!(editing.pages.borrow().calls, []);
+        assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
+        assert_eq!(editing.focused(), Some(editing.page));
     }
 }
