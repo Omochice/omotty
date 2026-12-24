@@ -4,6 +4,7 @@
 
 mod browser;
 mod context;
+mod field_reads;
 mod keys;
 #[cfg(target_os = "macos")]
 mod metal_import;
