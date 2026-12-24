@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 
 use crate::domain::address::{self, is_web};
+use crate::domain::display_text;
 use crate::domain::geometry::Rect;
 use crate::domain::hints::{HintPicker, Pick};
 use crate::domain::key_input::Key;
@@ -13,7 +14,7 @@ use crate::domain::page_keys::{PageCommand, PageKeys};
 use crate::domain::sequences::{Typed, Typing};
 use crate::domain::strip_keys::Chord;
 use crate::port::default_browser::DefaultBrowser;
-use crate::port::pages::{ClickablesRequest, Page};
+use crate::port::pages::{ClickablesRequest, Page, Url};
 
 /// What a prompt over a page asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,9 +56,24 @@ pub enum PageAsks {
     EditField,
 }
 
+/// The address of a page with nothing on it.
+pub(super) fn blank() -> Url {
+    Url::parse("about:blank").expect("it is an address")
+}
+
+/// An address the page is not at yet, because the app ended while a page was loading there.
+#[derive(Debug)]
+struct HeldBack {
+    url: Url,
+    /// Whether the page is on its way there by now.
+    asked: bool,
+}
+
 /// The keys of one page and whatever they have open over it.
 #[derive(Debug, Default)]
 pub struct PageControl {
+    /// Kept until the page is at an address of its own, so that it goes by this one until then.
+    held_back: Option<HeldBack>,
     typing: Typing,
     /// Keys whose press reached the page, so that only their release follows it there.
     forwarded: HashSet<KeyCode>,
@@ -69,6 +85,68 @@ pub struct PageControl {
 }
 
 impl PageControl {
+    /// The keys of a page that is blank until the user asks for `url`.
+    pub fn holding_back(url: Url) -> Self {
+        Self {
+            held_back: Some(HeldBack { url, asked: false }),
+            ..Self::default()
+        }
+    }
+
+    /// The address that is held back, until the page has arrived there or anywhere else.
+    pub fn held_back(&self) -> Option<&Url> {
+        self.held_back.as_ref().map(|held| &held.url)
+    }
+
+    /// Where `page` is, or is to be once the address held back is asked for.
+    pub fn address(&self, page: &impl Page) -> Option<Url> {
+        self.held_back().cloned().or_else(|| page.url())
+    }
+
+    /// What `page` is called, which is by its address while that is held back.
+    pub fn title(&self, page: &impl Page) -> Option<String> {
+        match self.held_back() {
+            Some(url) => Some(url.to_string()),
+            None => page.title(),
+        }
+    }
+
+    /// What to tell the user over the page: that it is held back, until they ask for it.
+    pub fn notice(&self) -> Option<String> {
+        let held = self.held_back.as_ref().filter(|held| !held.asked)?;
+        let url = display_text::line(held.url.as_str())?;
+        Some(format!(
+            "omotty ended while {url} was loading · Enter loads it"
+        ))
+    }
+
+    /// Lets go of the address held back once `page` has arrived at one that it was asked for.
+    pub fn arrive(&mut self, page: &impl Page) {
+        self.held_back.take_if(|held| {
+            let arrived = |url| url != blank() || held.url == url;
+            held.asked && page.url().is_some_and(arrived)
+        });
+    }
+
+    /// Loads the address held back, telling whether there is one not asked for yet.
+    fn load_held_back(&mut self, page: &impl Page) -> bool {
+        let Some(HeldBack { url, asked: false }) = &self.held_back else {
+            return false;
+        };
+        self.load(page, url.clone());
+        true
+    }
+
+    fn load(&mut self, page: &impl Page, url: Url) {
+        if let Some(held) = &mut self.held_back {
+            *held = HeldBack {
+                url: url.clone(),
+                asked: true,
+            };
+        }
+        page.load(url);
+    }
+
     /// Runs the command a key completes, or hands the key to `page` when it belongs there.
     ///
     /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key.
@@ -96,6 +174,9 @@ impl PageControl {
                 return PageAsks::Nothing;
             }
             Overlay::None => {}
+        }
+        if stroke.input.key == Key::Enter && self.load_held_back(page) {
+            return PageAsks::Nothing;
         }
         let escape = stroke.input.key == Key::Escape;
         let command = chord.and_then(|chord| bound.pressed.action(chord));
@@ -167,7 +248,7 @@ impl PageControl {
         match purpose {
             Purpose::Address => {
                 if let Some(url) = address::resolve(&text) {
-                    page.load(url);
+                    self.load(page, url);
                 }
             }
             Purpose::Search => page.find(&text),
@@ -202,11 +283,15 @@ impl PageControl {
             PageCommand::Scroll(by) => page.scroll(by),
             PageCommand::Back => page.back(),
             PageCommand::Forward => page.forward(),
-            PageCommand::Reload => page.reload(),
+            PageCommand::Reload => {
+                if !self.load_held_back(page) {
+                    page.reload();
+                }
+            }
             PageCommand::OpenAddress => {
                 self.overlay = Overlay::Prompt {
                     purpose: Purpose::Address,
-                    text: page.url().map(String::from).unwrap_or_default(),
+                    text: self.address(page).map(String::from).unwrap_or_default(),
                 };
             }
             PageCommand::Search => {
@@ -225,7 +310,7 @@ impl PageControl {
             PageCommand::EditField => return PageAsks::EditField,
             PageCommand::OpenOutside => {
                 // A page can be at an address of its own choosing, and one off the web would open a local file or start whichever application claims it.
-                if let Some(url) = page.url().filter(is_web) {
+                if let Some(url) = self.address(page).filter(is_web) {
                     browser.open(&url);
                 }
             }
@@ -266,7 +351,6 @@ mod tests {
     use crate::domain::pane_id::PaneIds;
     use crate::domain::scroll::Scroll;
     use crate::domain::strip_keys::{ALT, Modifiers};
-    use crate::port::pages::Url;
 
     const CONTROL: Modifiers = Modifiers {
         control: true,

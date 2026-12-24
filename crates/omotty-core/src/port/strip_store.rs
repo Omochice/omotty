@@ -13,8 +13,8 @@ pub enum SavedPane {
     Dashboard,
     /// A terminal.
     Terminal(SavedTerminal),
-    /// The page at an address.
-    Page(Url),
+    /// A page.
+    Page(SavedPage),
 }
 
 impl SavedPane {
@@ -44,6 +44,15 @@ impl SavedTerminal {
             directory: None,
         }
     }
+}
+
+/// What a page showed, as far as it takes to show it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedPage {
+    /// The address it was at.
+    pub url: Url,
+    /// Whether it had come through loading, which one that brought the window down had not.
+    pub settled: bool,
 }
 
 /// The strip of a window as it is kept.

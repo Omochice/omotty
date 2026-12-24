@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::app::page_control::PageControl;
+use crate::app::settling::Settling;
 use crate::app::terminal_control::TerminalControl;
 use crate::app::workspace::Facts;
 use crate::domain::display_text;
@@ -37,6 +38,8 @@ pub enum Pane<V, W> {
         control: Box<PageControl>,
         /// Which terminal's program asked for the page, for the user to read until they press a key on it.
         asked_by: Option<String>,
+        /// Whether it has come through loading.
+        settling: Settling,
     },
     /// The dashboard, whose state is kept in `StripApp` so that the column only says where it sits.
     Dashboard,
@@ -50,6 +53,7 @@ impl<V, W> Pane<V, W> {
             view: Box::new(view),
             control: Box::default(),
             asked_by,
+            settling: Settling::default(),
         }
     }
 }
@@ -60,8 +64,8 @@ impl<V: Terminal, W: Page> Pane<V, W> {
             Self::Terminal { .. } => Facts::Terminal {
                 session: self.session(),
             },
-            Self::Page { view, .. } => Facts::Page {
-                title: view.title(),
+            Self::Page { view, control, .. } => Facts::Page {
+                title: control.title(view.as_ref()),
             },
             Self::Dashboard => Facts::Dashboard,
         }

@@ -5,11 +5,12 @@ use std::time::Instant;
 use super::{Flow, KeyFailed, KeyResult, PaneOf, StripApp};
 use crate::app::closed_columns::{ClosedColumn, Place};
 use crate::app::pane::Pane;
+use crate::app::restore::PageAgain;
 use crate::app::workspace::CloseRequest;
 use crate::domain::pane_id::PaneId;
 use crate::domain::strip::Column;
 use crate::port::clipboard::Clipboard;
-use crate::port::pages::{Page, Pages, Url};
+use crate::port::pages::Pages;
 use crate::port::strip_store::SavedTerminal;
 use crate::port::terminals::Terminals;
 
@@ -17,9 +18,9 @@ use crate::port::terminals::Terminals;
 pub(super) enum Kept<V, W> {
     /// The pane itself, whose session goes on as if it were still open.
     Pane(Pane<V, W>),
-    /// The address of a page.
+    /// What it takes to open a page again.
     // Not the page itself, which would go on out of sight with whatever it plays and runs.
-    Page(Url),
+    Page(PageAgain),
 }
 
 impl<V, W> Kept<V, W> {
@@ -169,10 +170,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 control.leave();
                 Some(Kept::Pane(pane))
             }
-            Pane::Page { view, .. } => {
-                let url = view.url();
+            Pane::Page { view, control, .. } => {
+                let held_back = control.held_back().is_some();
+                let url = control.address(view.as_ref());
                 self.release(pane);
-                url.map(Kept::Page)
+                url.map(|url| Kept::Page(PageAgain { url, held_back }))
             }
             Pane::Dashboard => Some(Kept::Pane(pane)),
         }
@@ -185,9 +187,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         };
         let item = match content {
             Kept::Pane(pane) => pane,
-            Kept::Page(url) => self.load_again(url.clone()).map_err(|err| {
+            Kept::Page(page) => self.open_again(page.clone()).map_err(|err| {
                 // Kept for another try, for as long again as at first.
-                let content = Kept::Page(url);
+                let content = Kept::Page(page);
                 self.closed.keep(ClosedColumn { content, place });
                 KeyFailed::Page(err)
             })?,
@@ -233,11 +235,11 @@ mod tests {
     use crate::app::fake_page::{NoPage, PageLog};
     use crate::app::pane::Pane;
     use crate::app::strip_app::rig::{
-        ALT, ALT_SHIFT, App, CMD, Log, MINUTE, Shared, app_after_a_command, app_running_a_command,
-        app_that_calls, app_with, app_with_pages, chord, create_in, end_session, enter_copy_mode,
-        focus_dashboard, font_sizes, history_kept, home, in_copy_mode, last_start, lost, open_page,
-        page_states, pane_ids, press, press_enter, report, report_cwd, report_status,
-        shown_sessions, shown_state, stroke, told, typed,
+        ALT, ALT_SHIFT, App, CMD, CMD_SHIFT, Log, MINUTE, Shared, app_after_a_command,
+        app_running_a_command, app_that_calls, app_with, app_with_pages, chord, create_in,
+        end_session, enter_copy_mode, focus_dashboard, font_sizes, history_kept, home,
+        in_copy_mode, last_start, lost, open_page, page_states, pane_ids, press, press_enter,
+        report, report_cwd, report_status, shown_sessions, shown_state, stroke, told, typed,
     };
     use crate::app::strip_app::{Flow, KeyFailed};
     use crate::app::terminal_control::{Spot, Wheel};
@@ -252,8 +254,6 @@ mod tests {
     use crate::port::event::AppEvent;
     use crate::port::pages::Url;
     use crate::port::terminals::{SessionEnd, Start};
-
-    const CMD_SHIFT: Modifiers = Modifiers { shift: true, ..CMD };
 
     #[test]
     fn closing_the_dashboard_keeps_it_while_terminals_remain() {
