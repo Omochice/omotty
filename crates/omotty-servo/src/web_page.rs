@@ -23,6 +23,7 @@ use servo::{
 };
 
 use crate::context::PageContext;
+use crate::field_reads::FieldReads;
 use crate::keys::keyboard_event;
 use crate::scripts;
 
@@ -77,6 +78,8 @@ pub(crate) struct Shared {
     pub editable_focused: Rc<Cell<bool>>,
     /// The clicks and keys on their way to the page, which may move the focus there.
     pub moving_focus: Rc<RefCell<HashSet<InputEventId>>>,
+    /// The requests for the text of a field, which wait for those clicks and keys.
+    pub field_reads: Rc<FieldReads<InputEventId>>,
     /// The page this one asks for, until the app opens it; dropping it tells the page that none opened.
     pub requested: Rc<Cell<Option<CreateNewWebViewRequest>>>,
 }
@@ -248,6 +251,7 @@ impl WebPage {
         let event = self.webview.notify_input_event(event);
         if may_move_focus {
             self.shared.moving_focus.borrow_mut().insert(event);
+            self.shared.field_reads.sent(event);
         }
     }
 
@@ -364,7 +368,9 @@ impl Page for WebPage {
     }
 
     fn read_field(&self, request: FieldRequest) {
-        read_field(&self.webview, self.pane, &self.events, request);
+        if let Some(request) = self.shared.field_reads.ask(request) {
+            read_field(&self.webview, self.pane, &self.events, request);
+        }
     }
 
     fn write_field(&self, request: FieldRequest, text: &str, focus: bool) {
@@ -447,6 +453,9 @@ impl WebViewDelegate for Delegate {
             LoadStatus::Started => {
                 self.shared.editing.set(None);
                 self.shared.editable_focused.set(false);
+                if let Some(request) = self.shared.field_reads.forget_events() {
+                    read_field(&webview, self.pane, &self.events, request);
+                }
             }
             LoadStatus::Complete => {
                 ask_editable_focused(&webview, self.shared.editable_focused.clone())
@@ -458,6 +467,9 @@ impl WebViewDelegate for Delegate {
     fn notify_input_event_handled(&self, page: WebView, event: InputEventId, _: InputEventResult) {
         if self.shared.moving_focus.borrow_mut().remove(&event) {
             ask_editable_focused(&page, self.shared.editable_focused.clone());
+        }
+        if let Some(request) = self.shared.field_reads.handled(event) {
+            read_field(&page, self.pane, &self.events, request);
         }
     }
 
