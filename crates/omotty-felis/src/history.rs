@@ -52,8 +52,8 @@ impl Row {
 
     /// The text without the space at its end that stands for the cell a wide character left empty where it went on in the `next` row.
     ///
-    /// Nothing is left out where the space may have been written.
-    // The daemon sends a space for an empty cell that has a color, and only that it fell between two wide characters tells the one from the other.
+    /// A colored space that was written there between two wide characters is left out too, as nothing tells it from such a cell.
+    // The daemon sends a space for an empty cell that has a color, and a program that writes one into the last cell between two wide characters is rarer than wide text that wraps.
     fn up_to_edge(&self, next: &Self) -> Cow<'_, str> {
         let wide = |character: Option<char>| character.is_some_and(|it| char_cell_width(it) == 2);
         let colored = self.styled.strip_suffix(RESET);
