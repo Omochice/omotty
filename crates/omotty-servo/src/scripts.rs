@@ -1,7 +1,7 @@
 //! The scripts omotty runs in a page on demand, for what only the page's own DOM can answer, and how their answers are read.
 
 use omotty_core::domain::geometry::Rect;
-use omotty_core::port::pages::FieldOutcome;
+use omotty_core::port::pages::{FieldOutcome, FieldRequest};
 use servo::JSValue;
 
 /// Lists the part in view of what can be clicked, as `[left, top, width, height, ...]` in CSS pixels from the viewport's top-left corner.
@@ -194,11 +194,11 @@ macro_rules! on_page {
     };
 }
 
-/// Answers the text of the field that holds the focus and keeps the field for [`write_field`], or answers `null` when nothing that can be edited as text holds it.
+/// Answers the text of the field that holds the focus and keeps the field under the number it is called with, or answers `null` when nothing that can be edited as text holds it.
 ///
 /// Without a field to answer for, the one kept before stays kept, since the text for it may still be on its way.
-pub const READ_FIELD: &str = concat!(
-    r#"(() => {
+const READ_FIELD: &str = concat!(
+    r#"(request) => {
   let field = "#,
     focused_element!(),
     r#"();
@@ -217,12 +217,19 @@ pub const READ_FIELD: &str = concat!(
   const text = "#,
     text_of!(),
     r#"(field);
-  window.__omottyField = { field, text };
+  window.__omottyField = { request, field, text };
   return text;
-})()"#
+}"#
 );
 
-/// Takes note of whether the field [`READ_FIELD`] kept still holds the text that was read, for [`write_field`].
+/// Asks for the text of the field that holds the focus, which is kept for the [`write_field`] of the same `request`.
+///
+/// The answer is for [`field_text`].
+pub fn read_field(request: FieldRequest) -> String {
+    format!("({READ_FIELD})({})", request.number())
+}
+
+/// Takes note of whether the field [`read_field`] kept still holds the text that was read, for [`write_field`].
 ///
 /// To be run before the page gains the focus, as a page may empty a field at that, which is no change the user made.
 pub const NOTE_FIELD: &str = concat!(
@@ -236,11 +243,11 @@ pub const NOTE_FIELD: &str = concat!(
 })()"#
 );
 
-/// Puts the text it is called with in the field [`READ_FIELD`] kept, which gains the focus when the second argument says so, and answers whether that worked, or `"changed"` when the field holds another text than the one that was read.
+/// Puts the text it is called with in the field [`READ_FIELD`] kept under the number, which gains the focus when the last argument says so, and answers whether that worked, or `"changed"` when the field holds another text than the one that was read.
 const WRITE_FIELD: &str = concat!(
-    r#"(text, focus) => {
+    r#"(request, text, focus) => {
   const kept = window.__omottyField;
-  if (!kept) return false;
+  if (!kept || kept.request !== request) return false;
   const { field } = kept;
   const onPage = "#,
     on_page!(),
@@ -315,14 +322,15 @@ const WRITE_FIELD: &str = concat!(
 }"#
 );
 
-/// Puts `text` in the field [`READ_FIELD`] kept, telling the page of the change as if the user had made it, and gives the field the focus when `focus` is set.
+/// Puts `text` in the field [`read_field`] kept for `request`, telling the page of the change as if the user had made it, and gives the field the focus when `focus` is set.
 ///
 /// The answer is for [`field_outcome`].
-pub fn write_field(text: &str, focus: bool) -> String {
-    format!("({WRITE_FIELD})({}, {focus})", string_literal(text))
+pub fn write_field(request: FieldRequest, text: &str, focus: bool) -> String {
+    let (request, text) = (request.number(), string_literal(text));
+    format!("({WRITE_FIELD})({request}, {text}, {focus})")
 }
 
-/// The text [`READ_FIELD`] answered with, or `None` when there is no field to edit.
+/// The text the script of [`read_field`] answered with, or `None` when there is no field to edit.
 pub fn field_text(value: JSValue) -> Option<String> {
     match value {
         JSValue::String(text) => Some(text),
@@ -459,7 +467,8 @@ mod tests {
 
     #[test]
     fn the_text_to_write_reaches_the_script_as_a_literal() {
-        assert!(write_field("a\"b", true).ends_with("(\"a\\u0022b\", true)"));
+        let script = write_field(FieldRequest::default(), "a\"b", true);
+        assert!(script.ends_with("(0, \"a\\u0022b\", true)"));
     }
 
     #[test]

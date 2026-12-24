@@ -9,7 +9,7 @@ use crate::app::pane::Pane;
 use crate::domain::pane_id::PaneId;
 use crate::port::clipboard::Clipboard;
 use crate::port::editor::Draft;
-use crate::port::pages::{FieldOutcome, Page as _, Pages};
+use crate::port::pages::{FieldOutcome, FieldRequest, Page as _, Pages};
 use crate::port::terminals::{Start, Terminals};
 
 /// Why a text is in no field when its page was closed.
@@ -19,6 +19,8 @@ const PAGE_GONE: &str = "the page is gone";
 pub(super) struct Edit {
     /// The page it was taken from and is to go back to.
     page: PaneId,
+    /// The request it was read for.
+    request: FieldRequest,
     draft: Draft,
     before: String,
 }
@@ -38,15 +40,20 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             return;
         }
         if let Some(Pane::Page { view, .. }) = self.workspace.focused() {
-            view.read_field();
+            self.field_request = self.field_request.next();
+            view.read_field(self.field_request);
         }
     }
 
-    /// Opens the editor on `text`, which `page` said its focused field holds, or brings up the one that is open already.
-    pub(super) fn field_read(&mut self, page: PaneId, text: Option<String>)
+    /// Opens the editor on `text`, which `page` answered `request` with, or brings up the one that is open already.
+    pub(super) fn field_read(&mut self, page: PaneId, request: FieldRequest, text: Option<String>)
     where
         T::Error: fmt::Display,
     {
+        // The page keeps only the field it was asked for last.
+        if request != self.field_request {
+            return;
+        }
         // The user may have gone elsewhere since the page was asked.
         if self.workspace.focused().and_then(Pane::id) != Some(page) {
             return;
@@ -54,7 +61,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         // One text at a time, as the first would otherwise be left without a way back to it.
         if !self.workspace.drop_down_mut().bring_up(Slot::Editor) {
             let problem = match text {
-                Some(text) => self.edit(page, text).err(),
+                Some(text) => self.edit(page, request, text).err(),
                 None => Some("nothing that can be edited as text has the focus".to_owned()),
             };
             if let Some(problem) = problem {
@@ -65,7 +72,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.follow_focus();
     }
 
-    fn edit(&mut self, page: PaneId, text: String) -> Result<(), String>
+    fn edit(&mut self, page: PaneId, request: FieldRequest, text: String) -> Result<(), String>
     where
         T::Error: fmt::Display,
     {
@@ -79,6 +86,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.workspace.drop_down_mut().open(Slot::Editor, editor);
                 self.edit = Some(Edit {
                     page,
+                    request,
                     draft,
                     before: text,
                 });
@@ -128,7 +136,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             }
             return;
         }
-        let Edit { page, draft, .. } = edit;
+        let Edit {
+            page,
+            request,
+            draft,
+            ..
+        } = edit;
         // Settled first, as an answer does not say which text it is for, and the clipboard holds only one when the page closes.
         if let Some(earlier) = self.take_written(page) {
             self.leave_on_clipboard(
@@ -143,7 +156,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         });
         match view {
             Some(view) => {
-                view.write_field(&written.text, in_sight);
+                view.write_field(request, &written.text, in_sight);
                 self.written.push(written);
             }
             None => self.leave_on_clipboard(written, PAGE_GONE),
@@ -224,7 +237,7 @@ mod tests {
     };
     use crate::domain::pane_id::PaneId;
     use crate::port::event::AppEvent;
-    use crate::port::pages::FieldOutcome;
+    use crate::port::pages::{FieldOutcome, FieldRequest};
     use crate::port::terminals::{SessionEnd, Start};
 
     #[test]
@@ -277,9 +290,18 @@ mod tests {
     impl Editing {
         /// Has the page answer what its field holds.
         fn read(&mut self, text: Option<&str>) {
+            self.answer_to(self.app.field_request, text);
+        }
+
+        /// Has the page answer `request` with what its field holds.
+        fn answer_to(&mut self, request: FieldRequest, text: Option<&str>) {
             let text = text.map(str::to_owned);
             let pane = self.page;
-            self.app.handle(AppEvent::FieldRead { pane, text });
+            self.app.handle(AppEvent::FieldRead {
+                pane,
+                request,
+                text,
+            });
         }
 
         /// Has the page answer what became of the text it was given.
@@ -320,6 +342,7 @@ mod tests {
         assert_eq!(
             editing.pages.borrow().calls,
             [Call::WriteField {
+                request: FieldRequest::default(),
                 text: "new".to_owned(),
                 focus: true,
             }]
@@ -340,6 +363,7 @@ mod tests {
         assert_eq!(
             editing.pages.borrow().calls,
             [Call::WriteField {
+                request: FieldRequest::default(),
                 text: "new".to_owned(),
                 focus: false,
             }]
@@ -497,7 +521,30 @@ mod tests {
     fn alt_e_asks_the_page_for_the_text_of_its_field() {
         let mut editing = beside_a_field();
         press(&mut editing.app, ALT, "e");
-        assert_eq!(editing.pages.borrow().calls, [Call::ReadField]);
+        let request = editing.app.field_request;
+        assert_eq!(editing.pages.borrow().calls, [Call::ReadField(request)]);
+    }
+
+    #[test]
+    fn a_text_goes_back_to_the_field_that_was_asked_for_last() {
+        let mut editing = beside_a_field();
+        press(&mut editing.app, ALT, "e");
+        let first = editing.app.field_request;
+        press(&mut editing.app, ALT, "e");
+        let last = editing.app.field_request;
+        editing.answer_to(first, Some("first"));
+        assert!(editing.app.drop_down().is_none());
+        editing.answer_to(last, Some("last"));
+        assert_eq!(editing.editor.borrow().begun, ["last"]);
+        editing.end("new", false);
+        assert_eq!(
+            editing.pages.borrow().calls.last(),
+            Some(&Call::WriteField {
+                request: last,
+                text: "new".to_owned(),
+                focus: true,
+            })
+        );
     }
 
     #[test]

@@ -57,13 +57,13 @@ pub trait Page {
     /// Takes the focus away from whatever on the page takes text.
     fn leave_editing(&self);
 
-    /// Asks the page for the text of the field that holds the focus; the answer arrives as [`crate::port::event::AppEvent::FieldRead`].
-    fn read_field(&self);
+    /// Asks the page for the text of the field that holds the focus; the answer arrives as [`crate::port::event::AppEvent::FieldRead`] carrying `request`.
+    fn read_field(&self, request: FieldRequest);
 
-    /// Puts `text` in the field read last, unless that holds another text by now; the page answers with [`crate::port::event::AppEvent::FieldWritten`], or never when it does not answer any more.
+    /// Puts `text` in the field read for `request`, unless that holds another text by now; the page answers with [`crate::port::event::AppEvent::FieldWritten`], or never when it does not answer any more.
     ///
     /// The field gains the focus when `focus` is set, and whatever on the page has it keeps it otherwise.
-    fn write_field(&self, text: &str, focus: bool);
+    fn write_field(&self, request: FieldRequest, text: &str, focus: bool);
 }
 
 /// What became of a text a page was given for one of its fields.
@@ -85,6 +85,23 @@ impl ClickablesRequest {
     /// The request made after this one.
     pub(crate) fn next(self) -> Self {
         Self(self.0 + 1)
+    }
+}
+
+/// Which request for the text of a field an answer belongs to, and which field a text is to go back to.
+// The page alone does not say which field, as it can show another document by then, or one from its history in which a field was read before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FieldRequest(u64);
+
+impl FieldRequest {
+    /// The request made after this one.
+    pub(crate) fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+
+    /// What tells this request from the others of the window.
+    pub fn number(self) -> u64 {
+        self.0
     }
 }
 

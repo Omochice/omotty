@@ -7,7 +7,7 @@ use crate::domain::pane_id::PaneId;
 use crate::domain::program_status::StatusEvent;
 use crate::domain::working_dir::CwdChange;
 use crate::port::column_request::ColumnRequest;
-use crate::port::pages::{ClickablesRequest, FieldOutcome};
+use crate::port::pages::{ClickablesRequest, FieldOutcome, FieldRequest};
 use crate::port::terminals::SessionEnd;
 
 /// What wakes the app's event loop from another thread.
@@ -69,6 +69,8 @@ pub enum AppEvent {
     FieldRead {
         /// The column of the page.
         pane: PaneId,
+        /// The request this answers.
+        request: FieldRequest,
         /// The text of the field, or `None` when nothing that can be edited as text has the focus.
         text: Option<String>,
     },

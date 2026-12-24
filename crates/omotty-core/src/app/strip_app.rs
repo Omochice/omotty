@@ -49,7 +49,7 @@ use crate::domain::working_dir::Locality;
 use crate::port::clipboard::Clipboard;
 use crate::port::desktop::Desktop;
 use crate::port::event::AppEvent;
-use crate::port::pages::Pages;
+use crate::port::pages::{FieldRequest, Pages};
 use crate::port::strip_store::StripStore;
 use crate::port::terminals::{Terminal, Terminals};
 
@@ -137,6 +137,8 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     trail: FocusTrail<Option<PaneId>>,
     finder: Option<ColumnFinder>,
     closed: ClosedColumns,
+    /// The request for the text of a field that a page was sent last, from which the next is numbered.
+    field_request: FieldRequest,
     /// The text of a page while the editor over the columns has it.
     edit: Option<Edit>,
     /// The texts that pages were given and have not answered for.
@@ -195,6 +197,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             trail: FocusTrail::default(),
             finder: None,
             closed: ClosedColumns::default(),
+            field_request: FieldRequest::default(),
             edit: None,
             written: Vec::new(),
             keeper: Keeper::over(store),
@@ -390,8 +393,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 }
                 Flow::Continue
             }
-            AppEvent::FieldRead { pane, text } => {
-                self.field_read(pane, text);
+            AppEvent::FieldRead {
+                pane,
+                request,
+                text,
+            } => {
+                self.field_read(pane, request, text);
                 Flow::Continue
             }
             AppEvent::FieldWritten { pane, outcome } => {
