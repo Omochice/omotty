@@ -79,6 +79,12 @@ impl<T> ClosedColumns<T> {
         self.columns.pop().map(|(column, _)| column)
     }
 
+    /// What is left of the column closed last among those whose content is `wanted`, which is kept no longer.
+    pub fn take_where(&mut self, wanted: impl Fn(&T) -> bool) -> Option<T> {
+        let index = self.contents().rposition(wanted)?;
+        Some(self.columns.remove(index).0.content)
+    }
+
     /// Begins the time of the columns kept since the last call, which is up `after` from `now`, and hands out those whose time is up.
     pub fn expire(&mut self, now: Instant, after: Duration) -> Vec<ClosedColumn<T>> {
         let mut over = Vec::new();
@@ -99,8 +105,15 @@ impl<T> ClosedColumns<T> {
     }
 
     /// What is left of the columns kept.
-    pub fn contents(&self) -> impl Iterator<Item = &T> {
+    pub fn contents(&self) -> impl DoubleEndedIterator<Item = &T> + ExactSizeIterator {
         self.columns.iter().map(|(column, _)| &column.content)
+    }
+
+    /// What is left of the columns kept, for changing it in place.
+    pub fn contents_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.columns
+            .iter_mut()
+            .map(|(column, _)| &mut column.content)
     }
 }
 
@@ -153,6 +166,19 @@ mod tests {
         assert_eq!(columns.contents().collect::<Vec<_>>(), [&2]);
         assert_eq!(columns.expire(start + 3 * SECOND, 2 * SECOND), [closed(2)]);
         assert_eq!(columns.until(), None);
+    }
+
+    #[test]
+    fn a_column_taken_from_among_the_others_leaves_them_their_time() {
+        let start = Instant::now();
+        let mut columns = keeping(&[1]);
+        columns.expire(start, SECOND);
+        columns.keep(closed(2));
+        columns.expire(start + SECOND / 2, SECOND);
+        assert_eq!(columns.take_where(|&content| content == 1), Some(1));
+        assert_eq!(columns.take_where(|&content| content == 1), None);
+        assert_eq!(columns.until(), Some(start + SECOND * 3 / 2));
+        assert_eq!(columns.contents().collect::<Vec<_>>(), [&2]);
     }
 
     /// A strip of `len` columns, each showing its name.

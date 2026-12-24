@@ -119,7 +119,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Shows the session of `saved` again.
-    // Under a new name rather than its old one, as events of the terminal that showed it before may still be on their way.
     pub(super) fn attach_again(&mut self, saved: SavedTerminal) -> Result<PaneOf<T, P>, T::Error> {
         let mut terminal = self.terminal(Start::Attach(saved.session))?;
         if let Pane::Terminal { origin, .. } = &mut terminal {
@@ -141,7 +140,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// What it takes to show `pane` again, or `None` while that is not known yet and once there is nothing to show.
-    pub(super) fn saved(&self, pane: &PaneOf<T, P>) -> Option<SavedPane> {
+    fn saved(&self, pane: &PaneOf<T, P>) -> Option<SavedPane> {
         match pane {
             Pane::Terminal { .. } => self.saved_terminal(pane).map(SavedPane::Terminal),
             Pane::Page { view, .. } => view.url().map(SavedPane::Page),
