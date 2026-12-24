@@ -43,6 +43,8 @@ pub struct Session {
     id: Arc<SetOnce<u128>>,
     events: Arc<dyn EventSink>,
     pane: PaneId,
+    /// The rows and columns the pane asked for last, which the shadow screen has only while the daemon agrees.
+    asked: Option<(u16, u16)>,
     history: Slot<ReadHistory>,
     /// What the terminal goes on with, once it goes on without the session.
     kept: Option<Kept>,
@@ -101,6 +103,7 @@ impl Session {
             id,
             events,
             pane,
+            asked: None,
             history: Slot::default(),
             kept: None,
             keeping: Slot::default(),
@@ -169,9 +172,13 @@ impl Session {
         Ok(())
     }
 
-    /// Goes on with the screen as it is now, without the session.
+    /// Goes on with the screen as it is now, without the session, in the size the pane asked for last.
     pub fn keep_screen(&mut self) {
-        let kept = Kept::last_screen(self.shadow().screen());
+        let mut kept = Kept::last_screen(self.shadow().screen());
+        // The session may have ended before it took that size, and the pane asks no second time.
+        if let Some((rows, cols)) = self.asked {
+            kept.resize(rows, cols);
+        }
         self.kept = Some(kept);
     }
 
@@ -310,6 +317,7 @@ impl Session {
 
     /// Asks the daemon to resize the session to the given cell grid.
     pub fn resize(&mut self, rows: u16, cols: u16, pixel_w: u32, pixel_h: u32) {
+        self.asked = Some((rows, cols));
         // The last screen itself keeps its size, as the cells it would give up are to be had nowhere else.
         if let Some(kept) = &mut self.kept {
             kept.resize(rows, cols);
@@ -406,7 +414,61 @@ pub(crate) async fn sessions() -> anyhow::Result<Vec<ListedSession>> {
 
 #[cfg(test)]
 mod tests {
+    use felis_protocol::messages::GridMsg;
+    use omotty_core::domain::pane_id::PaneIds;
+    use omotty_core::port::event_sink::Disconnected;
+
     use super::*;
+
+    struct Deaf;
+
+    impl EventSink for Deaf {
+        fn send(&self, _: AppEvent) -> Result<(), Disconnected> {
+            Err(Disconnected)
+        }
+    }
+
+    /// A session of 24 rows and 80 columns whose daemon is never dialled.
+    fn undialled() -> Session {
+        // Nothing drives the runtime, so the connection is never made.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        Session::spawn(
+            runtime.handle(),
+            Arc::new(Deaf),
+            PaneIds::default().allocate(),
+            Start::Create { cwd: None },
+            Vec::new(),
+            24,
+            80,
+        )
+    }
+
+    fn kept_size(session: &Session) -> (u16, u16) {
+        let kept = session.kept().unwrap();
+        (kept.height(), kept.rows().cols())
+    }
+
+    #[test]
+    fn a_session_that_ends_before_it_took_the_size_of_its_pane_is_kept_in_that_size() {
+        let mut session = undialled();
+        session.resize(10, 40, 400, 200);
+        session
+            .shadow()
+            .apply(&GridMsg::RehydrateBegin)
+            .expect("the screen starts anew in the size of the session");
+        assert_eq!(session.shadow().screen().rows(), 24);
+        session.keep_screen();
+        assert_eq!(kept_size(&session), (10, 40));
+    }
+
+    #[test]
+    fn a_session_that_ends_before_its_pane_has_a_size_is_kept_in_its_own() {
+        let mut session = undialled();
+        session.keep_screen();
+        assert_eq!(kept_size(&session), (24, 80));
+    }
 
     #[test]
     fn a_history_asked_for_before_the_slot_was_renewed_is_not_handed_over() {
