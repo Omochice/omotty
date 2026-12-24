@@ -157,7 +157,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Reported directories are shortened against `here`, whose home directory is where a new shell starts unless a terminal has focus.
     /// What is copied out of a terminal goes on `clipboard`, and `desktop` is what the app reaches outside its window.
     ///
-    /// Hands back what the user is to be told of what did not come back.
+    /// Hands back what the user is to be told of what did not come back or cannot be kept.
     ///
     /// # Errors
     /// Fails when a terminal cannot be opened.
@@ -215,6 +215,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             app.open_new_terminal(app.new_shell_directory())?;
         }
         app.follow_focus();
+        // Not left to the first call from outside, as a page may bring the app down before that and has to be known by then as one that had not settled.
+        problems.extend(app.keep_columns().err());
         Ok((app, problems))
     }
 
