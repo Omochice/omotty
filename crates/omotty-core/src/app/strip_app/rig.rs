@@ -534,6 +534,16 @@ pub(super) fn shown_sessions(app: &App) -> Vec<Option<u128>> {
     terminals.map(Pane::session).collect()
 }
 
+/// What the user is told over the focused terminal.
+pub(super) fn told(app: &App) -> Option<String> {
+    match app.strip().focused() {
+        Some(Pane::Terminal {
+            control, origin, ..
+        }) => origin.notice(control),
+        _ => None,
+    }
+}
+
 /// The panes in their columns, in strip order, without the dashboard.
 pub(super) fn pane_ids(app: &App) -> Vec<PaneId> {
     app.strip().items().filter_map(Pane::id).collect()
