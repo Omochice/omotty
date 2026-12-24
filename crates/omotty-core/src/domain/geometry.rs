@@ -1,5 +1,7 @@
 //! Where things are, in device pixels from the top-left corner of the page or the window they are in.
 
+use std::ops::{Add, Sub};
+
 /// A position.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -13,6 +15,28 @@ impl Point {
     /// How far it is to `other` as the crow flies, in pixels.
     pub fn distance(self, other: Self) -> f64 {
         (self.x - other.x).hypot(self.y - other.y)
+    }
+}
+
+impl Add for Point {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            x: self.x + other.x,
+            y: self.y + other.y,
+        }
+    }
+}
+
+impl Sub for Point {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self {
+            x: self.x - other.x,
+            y: self.y - other.y,
+        }
     }
 }
 
