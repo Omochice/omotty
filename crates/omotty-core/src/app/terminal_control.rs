@@ -16,6 +16,7 @@ use crate::domain::key_stroke::KeyStroke;
 use crate::domain::scroll::Scroll;
 use crate::domain::strip_keys::Chord;
 use crate::domain::terminal_keys::TerminalAction;
+use crate::domain::text_search::Direction;
 use crate::domain::wheel::WheelRemainder;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Url;
@@ -144,7 +145,9 @@ impl TerminalControl {
             Some(TerminalAction::Search) => {
                 self.start_copy_mode(terminal);
                 if let Some(copying) = self.copying_mut() {
-                    copying.ask_from_below();
+                    // Nobody has put the cursor where it is: that is where the program has its own, or the corner of a terminal scrolled back.
+                    copying.mode_mut().disregard_cursor();
+                    copying.ask(Direction::Up);
                 }
                 Pressed::EnteredCopyMode
             }
@@ -277,7 +280,6 @@ mod tests {
     use crate::domain::screen_text::{RowSpan, ScreenText};
     use crate::domain::scroll::PromptJump;
     use crate::domain::strip_keys::{ALT, CMD, Modifiers};
-    use crate::domain::text_search::Direction;
     use crate::port::terminals::{History, Modes, PagerKey};
 
     #[derive(Default)]
@@ -549,6 +551,63 @@ mod tests {
                 below,
             });
             assert_eq!(sought(&mut rig, text), found, "{below} {text}");
+        }
+    }
+
+    /// Asks once more for text to look for upwards, now from within copy mode.
+    fn sought_again(rig: &mut Rig, text: &str) -> (usize, Option<RowSpan>) {
+        rig.type_keys("?");
+        let copying = rig.control.copying_mut().unwrap();
+        copying.prompt_mut().unwrap().1.push_str(text);
+        copying.submit_prompt();
+        let top = rig.control.copy_mode().map(CopyMode::top);
+        (top.unwrap(), rig.cursor())
+    }
+
+    /// A terminal scrolled back by a row, with a match in its corner, one on its last row and one above it.
+    fn rig_scrolled_back() -> Rig {
+        let rows = ["ab", "x", "ab", "y", "ab", "z"].map(hard);
+        let mut rig = rig(screen(4, &rows[2..5]));
+        rig.terminal.history = Some(History {
+            text: screen(4, &rows),
+            below: 1,
+        });
+        rig
+    }
+
+    #[test]
+    fn a_search_after_one_that_found_nothing_or_was_given_up_looks_through_the_screen_too() {
+        let last_on_screen = (2, cursor_at(2, 0));
+        let mut rig = rig_scrolled_back();
+        assert_eq!(sought(&mut rig, "typo"), (2, cursor_at(0, 0)));
+        assert_eq!(sought_again(&mut rig, "ab"), last_on_screen);
+
+        let mut rig = rig_scrolled_back();
+        let _ = rig.press(Some(TerminalAction::Search), &typed("f", CMD));
+        rig.control.copying_mut().unwrap().dismiss_prompt();
+        rig.control.history_read(&mut rig.terminal);
+        assert_eq!(sought_again(&mut rig, "ab"), last_on_screen);
+    }
+
+    #[test]
+    fn a_search_goes_on_from_where_the_cursor_was_put_once_it_was() {
+        let above_the_corner = (0, cursor_at(0, 0));
+        let puts: [fn(&mut Rig); 3] = [
+            |rig| rig.type_keys("0"),
+            |rig| {
+                let mode = rig.control.copying_mut().unwrap().mode_mut();
+                mode.select_to(at(0, 0));
+            },
+            |rig| {
+                sought_again(rig, "ab");
+                sought_again(rig, "ab");
+            },
+        ];
+        for put in puts {
+            let mut rig = rig_scrolled_back();
+            sought(&mut rig, "typo");
+            put(&mut rig);
+            assert_eq!(sought_again(&mut rig, "ab"), above_the_corner);
         }
     }
 
