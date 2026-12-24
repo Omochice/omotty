@@ -37,6 +37,11 @@ impl Spot {
         self.grid.nearest_cell(self.at)
     }
 
+    /// How many rows it lies above the cells, or below them when negative.
+    pub fn rows_beyond(self) -> i32 {
+        self.grid.rows_beyond(self.at)
+    }
+
     /// What the program is told when the mouse did `action` here.
     fn report(self, action: MouseAction, modifiers: Modifiers) -> MouseReport {
         let Self { at, grid } = self;

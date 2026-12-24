@@ -176,7 +176,7 @@ impl Pointer {
                 let Some(spot) = self.spot(pane) else {
                     return Outcome::Nothing;
                 };
-                let outcome = select(app, pane, SelectStep::Drag(spot.cell()));
+                let outcome = select(app, pane, SelectStep::Drag(spot));
                 // A press that became a drag was no click for the next one to go on from.
                 if outcome == Outcome::Strip {
                     self.cell_clicks = ClickStreak::default();
@@ -236,15 +236,9 @@ impl Pointer {
                     self.report(app, pane, pressed, modifiers, spot);
                 } else if button == PointerButton::Left {
                     self.held.press(button, Holder::Selection(pane));
-                    let cell = grid.nearest_cell(self.at);
-                    let clicks = self.cell_clicks.click((pane, cell), now);
-                    let level = grid.rows_beyond(self.at) == 0;
-                    let press = SelectStep::Press {
-                        cell,
-                        clicks,
-                        level,
-                    };
-                    select(app, pane, press);
+                    let spot = Spot { at: self.at, grid };
+                    let clicks = self.cell_clicks.click((pane, spot.cell()), now);
+                    select(app, pane, SelectStep::Press { spot, clicks });
                 }
             }
             &Shows::Page { pane, .. } => {
@@ -301,9 +295,7 @@ impl Pointer {
             return None;
         };
         let spot = self.spot(pane)?;
-        let rows = spot.grid.rows_beyond(self.at);
-        let cell = spot.cell();
-        (rows != 0).then_some((pane, SelectStep::Scroll { rows, cell }))
+        (spot.rows_beyond() != 0).then_some((pane, SelectStep::Scroll(spot)))
     }
 
     /// Lets go of `button`, which the page or the program its press went to hears of wherever the pointer is, and nobody when its press reached none.

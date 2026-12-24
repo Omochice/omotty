@@ -1,31 +1,23 @@
 //! Selecting the text of a terminal with the pointer, which copy mode holds.
 
-use super::{Reading, TerminalControl};
+use super::{Reading, Spot, TerminalControl};
 use crate::domain::copy_mode::CopyMode;
-use crate::domain::screen_text::Position;
 use crate::port::terminals::Terminal;
 
 /// One step of the left button towards a selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SelectStep {
-    /// The button was pressed on a cell.
+    /// The button was pressed.
     Press {
-        /// The cell.
-        cell: Position,
+        /// Where the pointer was.
+        spot: Spot,
         /// How many times in a row it was by now, 2 for a double click.
         clicks: u32,
-        /// Whether the pointer was level with the cells rather than above or below them.
-        level: bool,
     },
-    /// The pointer is on this cell with the button held.
-    Drag(Position),
-    /// The button is held on with the pointer beyond the top or the bottom.
-    Scroll {
-        /// How many rows further up to show, or further down when negative.
-        rows: i32,
-        /// The cell nearest to the pointer.
-        cell: Position,
-    },
+    /// The pointer is here with the button held.
+    Drag(Spot),
+    /// The button is held on with the pointer here, beyond the top or the bottom, which scrolls by as many rows as it is away from them.
+    Scroll(Spot),
     /// The button was let go.
     Release,
 }
@@ -42,7 +34,7 @@ pub(super) struct Selecting {
 #[derive(Debug, Clone, Copy)]
 enum Drag {
     /// Nothing is selected, as the pointer has not left the cell pressed on.
-    Pressed { cell: Position, level: bool },
+    Pressed(Spot),
     /// The selection follows the pointer.
     Following,
 }
@@ -55,65 +47,54 @@ impl TerminalControl {
     /// A single click without a drag leaves copy mode when the pointer had started it.
     pub fn select(&mut self, terminal: &mut impl Terminal, step: SelectStep) -> bool {
         match (step, self.selecting.drag) {
-            (
-                SelectStep::Press {
-                    cell,
-                    clicks,
-                    level,
-                },
-                _,
-            ) => {
+            (SelectStep::Press { spot, clicks }, _) => {
+                let cell = spot.cell();
                 match clicks % 3 {
                     2 => self.copy_mode_for_pointer(terminal).select_word_at(cell),
                     0 => self.copy_mode_for_pointer(terminal).select_row_at(cell),
                     _ => {
-                        self.selecting.drag = Some(Drag::Pressed { cell, level });
+                        self.selecting.drag = Some(Drag::Pressed(spot));
                         return false;
                     }
                 }
                 self.selecting.drag = None;
                 true
             }
-            (SelectStep::Drag(cell), Some(Drag::Pressed { cell: from, .. })) if cell != from => {
+            (SelectStep::Drag(spot), Some(Drag::Pressed(from))) if spot.cell() != from.cell() => {
                 self.selecting.drag = Some(Drag::Following);
-                self.copy_mode_for_pointer(terminal).select(from, cell);
+                self.copy_mode_for_pointer(terminal)
+                    .select(from.cell(), spot.cell());
                 true
             }
-            (SelectStep::Drag(cell), Some(Drag::Following)) => match &mut self.reading {
-                Some(Reading::CopyMode(copying)) => copying.mode_mut().select_to(cell),
+            (SelectStep::Drag(spot), Some(Drag::Following)) => match &mut self.reading {
+                Some(Reading::CopyMode(copying)) => copying.mode_mut().select_to(spot.cell()),
                 _ => false,
             },
             // Pulled straight over the edge from the outermost row, which never brings the pointer nearer to another cell.
             // A press already beyond the edge has not been pulled anywhere, and may be a mere click.
-            (
-                SelectStep::Scroll { rows, cell },
-                Some(Drag::Pressed {
-                    cell: from,
-                    level: true,
-                }),
-            ) => {
+            (SelectStep::Scroll(spot), Some(Drag::Pressed(from))) if from.rows_beyond() == 0 => {
                 self.selecting.drag = Some(Drag::Following);
                 let copy_mode = self.copy_mode_for_pointer(terminal);
-                copy_mode.select(from, cell);
-                copy_mode.scroll(rows);
-                copy_mode.select_to(cell);
+                copy_mode.select(from.cell(), spot.cell());
+                copy_mode.scroll(spot.rows_beyond());
+                copy_mode.select_to(spot.cell());
                 true
             }
-            (SelectStep::Scroll { rows, cell }, Some(Drag::Following)) => match &mut self.reading {
+            (SelectStep::Scroll(spot), Some(Drag::Following)) => match &mut self.reading {
                 Some(Reading::CopyMode(copying)) => {
                     let copy_mode = copying.mode_mut();
                     let top = copy_mode.top();
-                    copy_mode.scroll(rows);
-                    copy_mode.select_to(cell);
+                    copy_mode.scroll(spot.rows_beyond());
+                    copy_mode.select_to(spot.cell());
                     copy_mode.top() != top
                 }
                 _ => false,
             },
-            (SelectStep::Drag(_) | SelectStep::Scroll { .. }, _) => false,
+            (SelectStep::Drag(_) | SelectStep::Scroll(_), _) => false,
             (SelectStep::Release, drag) => {
                 self.selecting.drag = None;
                 let leaves =
-                    matches!(drag, Some(Drag::Pressed { .. })) && self.selecting.started_copy_mode;
+                    matches!(drag, Some(Drag::Pressed(_))) && self.selecting.started_copy_mode;
                 if leaves {
                     self.leave();
                 }
