@@ -42,8 +42,7 @@ pub struct Session {
     id: Arc<SetOnce<u128>>,
     events: Arc<dyn EventSink>,
     pane: PaneId,
-    /// The history read last and its text, until it is taken.
-    history: Arc<Mutex<Option<(ScreenText, History)>>>,
+    history: HistorySlot,
     /// Where the scrolling asked for so far leads, which the shadow screen shows only once the daemon has answered.
     intent: Cell<ViewportIntent>,
 }
@@ -95,7 +94,7 @@ impl Session {
             id,
             events,
             pane,
-            history: Arc::default(),
+            history: HistorySlot::default(),
             intent: Cell::default(),
         }
     }
@@ -202,17 +201,13 @@ impl Session {
             return;
         };
         let cols = self.shadow().screen().cols();
-        let (slot, events, pane) = (
-            Arc::clone(&self.history),
-            Arc::clone(&self.events),
-            self.pane,
-        );
+        let (slot, events, pane) = (self.history.clone(), Arc::clone(&self.events), self.pane);
         self.runtime.spawn(async move {
             match History::read(session, cols).await {
                 Ok(history) => {
                     // Read here rather than when it is taken, because laying out thousands of rows would hold up a frame.
                     let text = history.text();
-                    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((text, history));
+                    slot.put(text, history);
                     let _ = events.send(AppEvent::HistoryRead { pane });
                 }
                 Err(err) => eprintln!("omotty: {err:#}"),
@@ -222,10 +217,7 @@ impl Session {
 
     /// The history read last with its text, unless it was taken before.
     pub fn take_history(&self) -> Option<(ScreenText, History)> {
-        self.history
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        self.history.take()
     }
 
     /// Asks the daemon to resize the session to the given cell grid.
@@ -239,6 +231,24 @@ impl Session {
                 pixel_h,
             },
         });
+    }
+}
+
+/// Where the history read last and its text wait to be taken, shared between the read that puts them there and the pane that takes them.
+#[derive(Clone, Default)]
+struct HistorySlot(Arc<Mutex<Option<(ScreenText, History)>>>);
+
+impl HistorySlot {
+    fn put(&self, text: ScreenText, history: History) {
+        *self.lock() = Some((text, history));
+    }
+
+    fn take(&self) -> Option<(ScreenText, History)> {
+        self.lock().take()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<(ScreenText, History)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
