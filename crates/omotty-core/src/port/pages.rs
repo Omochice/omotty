@@ -60,7 +60,7 @@ pub trait Page {
     /// Asks the page for the text of the field that holds the focus; the answer arrives as [`crate::port::event::AppEvent::FieldRead`].
     fn read_field(&self);
 
-    /// Puts `text` in the field read last and gives it the focus back; the page answers with [`crate::port::event::AppEvent::FieldWritten`], or never when it does not answer any more.
+    /// Puts `text` in the field read last, unless that holds another text by now, and gives it the focus back; the page answers with [`crate::port::event::AppEvent::FieldWritten`], or never when it does not answer any more.
     fn write_field(&self, text: &str);
 }
 
@@ -69,6 +69,8 @@ pub trait Page {
 pub enum FieldOutcome {
     /// The text is in the field, as far as the page tells.
     Taken,
+    /// The field no longer holds the text it was read with, and was left alone.
+    Changed,
     /// The field is gone, or its page did not let the text in.
     Refused,
 }

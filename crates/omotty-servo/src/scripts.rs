@@ -177,6 +177,23 @@ macro_rules! text_of {
     };
 }
 
+/// A function that answers whether a field is still on the page.
+macro_rules! on_page {
+    () => {
+        r#"((field) => {
+  // A field stays connected to the document of its frame when the frame is removed or shows another document, so the frames around it are asked too.
+  const onPage = (element) => {
+    const page = element.ownerDocument;
+    if (!element.isConnected) return false;
+    if (page === document) return true;
+    const frame = page.defaultView && page.defaultView.frameElement;
+    return !!frame && frame.contentDocument === page && onPage(frame);
+  };
+  return onPage(field);
+})"#
+    };
+}
+
 /// Answers the text of the field that holds the focus and keeps the field for [`write_field`], or answers `null` when nothing that can be edited as text holds it.
 ///
 /// Without a field to answer for, the one kept before stays kept, since the text for it may still be on its way.
@@ -200,24 +217,39 @@ pub const READ_FIELD: &str = concat!(
   const text = "#,
     text_of!(),
     r#"(field);
-  window.__omottyField = field;
+  window.__omottyField = { field, text };
   return text;
 })()"#
 );
 
-/// Puts the text it is called with in the field [`READ_FIELD`] kept, and answers whether that field was still on the page and has changed.
+/// Takes note of whether the field [`READ_FIELD`] kept still holds the text that was read, for [`write_field`].
+///
+/// To be run before the page gains the focus, as a page may empty a field at that, which is no change the user made.
+pub const NOTE_FIELD: &str = concat!(
+    r#"(() => {
+  const kept = window.__omottyField;
+  if (kept && "#,
+    on_page!(),
+    r#"(kept.field)) kept.unchanged = "#,
+    text_of!(),
+    r#"(kept.field) === kept.text;
+})()"#
+);
+
+/// Puts the text it is called with in the field [`READ_FIELD`] kept, and answers whether that worked, or `"changed"` when the field holds another text than the one that was read.
 const WRITE_FIELD: &str = concat!(
     r#"(text) => {
-  const field = window.__omottyField;
-  if (!field) return false;
-  // A field stays connected to the document of its frame when the frame is removed or shows another document, so the frames around it are asked too.
-  const onPage = (element) => {
-    const page = element.ownerDocument;
-    if (!element.isConnected) return false;
-    if (page === document) return true;
-    const frame = page.defaultView && page.defaultView.frameElement;
-    return !!frame && frame.contentDocument === page && onPage(frame);
-  };
+  const kept = window.__omottyField;
+  if (!kept) return false;
+  const { field } = kept;
+  const onPage = "#,
+    on_page!(),
+    r#";
+  if (!onPage(field)) return false;
+  // Asked once more, as a page may as well bring back at the focus what it had taken out of the field when the editor took it.
+  if (!kept.unchanged && "#,
+    text_of!(),
+    r#"(field) !== kept.text) return "changed";
   // Focused before the text goes in rather than after, because a page may empty or replace a field that gains the focus.
   field.focus();
   if (!onPage(field)) return false;
@@ -290,6 +322,7 @@ pub fn field_text(value: JSValue) -> Option<String> {
 pub fn field_outcome(value: JSValue) -> FieldOutcome {
     match value {
         JSValue::Boolean(true) => FieldOutcome::Taken,
+        JSValue::String(answer) if answer == "changed" => FieldOutcome::Changed,
         _ => FieldOutcome::Refused,
     }
 }
@@ -413,6 +446,14 @@ mod tests {
     #[test]
     fn the_text_to_write_reaches_the_script_as_a_literal() {
         assert!(write_field("a\"b").ends_with("(\"a\\u0022b\")"));
+    }
+
+    #[test]
+    fn a_field_that_changed_is_told_from_one_that_refused_the_text() {
+        assert_eq!(
+            field_outcome(JSValue::String("changed".to_owned())),
+            FieldOutcome::Changed
+        );
     }
 
     #[test]
