@@ -7,7 +7,7 @@ use crate::domain::pane_id::PaneId;
 use crate::domain::program_status::StatusEvent;
 use crate::domain::working_dir::CwdChange;
 use crate::port::column_request::ColumnRequest;
-use crate::port::pages::ClickablesRequest;
+use crate::port::pages::{ClickablesRequest, FieldOutcome};
 use crate::port::terminals::SessionEnd;
 
 /// What wakes the app's event loop from another thread.
@@ -76,8 +76,8 @@ pub enum AppEvent {
     FieldWritten {
         /// The column of the page.
         pane: PaneId,
-        /// Whether the text is in the field, as far as the page tells.
-        taken: bool,
+        /// What became of the text.
+        outcome: FieldOutcome,
     },
     /// The page in column `opener` asks for a page next to it, as a link that names a new window does.
     PageRequested {

@@ -64,6 +64,15 @@ pub trait Page {
     fn write_field(&self, text: &str);
 }
 
+/// What became of a text a page was given for one of its fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldOutcome {
+    /// The text is in the field, as far as the page tells.
+    Taken,
+    /// The field is gone, or its page did not let the text in.
+    Refused,
+}
+
 /// Which request for a page's clickables an answer belongs to, so that an answer to an earlier request can be told from the latest.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClickablesRequest(u64);

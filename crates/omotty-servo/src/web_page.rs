@@ -14,7 +14,7 @@ use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
-use omotty_core::port::pages::{ClickablesRequest, Page, Scroll, Url};
+use omotty_core::port::pages::{ClickablesRequest, FieldOutcome, Page, Scroll, Url};
 use servo::{
     ConsoleLogLevel, CreateNewWebViewRequest, DeviceVector2D, EmbedderControl, EmbedderControlId,
     InputEvent, InputEventId, InputEventResult, JSValue, LoadStatus, MouseButtonAction,
@@ -386,8 +386,8 @@ impl Page for WebPage {
         // Before the text goes in, because the field is told of the focus once more when the page gains it, and may empty itself at that.
         self.set_focused(true);
         self.evaluate(scripts::write_field(text), move |value| {
-            let taken = value.is_some_and(scripts::field_written);
-            let _ = events.send(AppEvent::FieldWritten { pane, taken });
+            let outcome = value.map_or(FieldOutcome::Refused, scripts::field_outcome);
+            let _ = events.send(AppEvent::FieldWritten { pane, outcome });
         });
         self.ask_editable_focused();
     }

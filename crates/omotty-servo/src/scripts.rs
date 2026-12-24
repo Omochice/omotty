@@ -1,6 +1,7 @@
 //! The scripts omotty runs in a page on demand, for what only the page's own DOM can answer, and how their answers are read.
 
 use omotty_core::domain::geometry::Rect;
+use omotty_core::port::pages::FieldOutcome;
 use servo::JSValue;
 
 /// Lists the part in view of what can be clicked, as `[left, top, width, height, ...]` in CSS pixels from the viewport's top-left corner.
@@ -260,7 +261,7 @@ const WRITE_FIELD: &str = concat!(
 
 /// Puts `text` in the field [`READ_FIELD`] kept and gives it the focus, telling the page of the change as if the user had made it.
 ///
-/// The answer is for [`field_written`].
+/// The answer is for [`field_outcome`].
 pub fn write_field(text: &str) -> String {
     format!("({WRITE_FIELD})({})", string_literal(text))
 }
@@ -273,11 +274,14 @@ pub fn field_text(value: JSValue) -> Option<String> {
     }
 }
 
-/// Whether the script of [`write_field`] answered that the text is in the field.
+/// What the script of [`write_field`] answered became of the text.
 ///
-/// An answer it never gives counts as not, so that the text is not taken for written.
-pub fn field_written(value: JSValue) -> bool {
-    value == JSValue::Boolean(true)
+/// An answer it never gives counts as a refusal, so that the text is not taken for written.
+pub fn field_outcome(value: JSValue) -> FieldOutcome {
+    match value {
+        JSValue::Boolean(true) => FieldOutcome::Taken,
+        _ => FieldOutcome::Refused,
+    }
 }
 
 /// The rectangles [`CLICKABLE`] answered with, in device pixels, given `scale` device pixels per CSS pixel.
@@ -403,14 +407,18 @@ mod tests {
 
     #[test]
     fn only_true_means_the_text_was_written() {
-        assert!(field_written(JSValue::Boolean(true)));
+        assert_eq!(field_outcome(JSValue::Boolean(true)), FieldOutcome::Taken);
         for value in [
             JSValue::Boolean(false),
             JSValue::Null,
             JSValue::Undefined,
             JSValue::String("true".to_owned()),
         ] {
-            assert!(!field_written(value.clone()), "{value:?}");
+            assert_eq!(
+                field_outcome(value.clone()),
+                FieldOutcome::Refused,
+                "{value:?}"
+            );
         }
     }
 }
