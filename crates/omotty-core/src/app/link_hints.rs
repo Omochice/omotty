@@ -45,11 +45,11 @@ impl LinkHints {
         })
     }
 
-    /// Takes one key press.
+    /// Takes one key press, of which only a letter pressed by itself or with Shift is typed towards a label.
     pub fn press(&mut self, input: &KeyInput) -> LinkPick {
         let typed = match &input.key {
             key if key.is_modifier() => return LinkPick::Narrowed,
-            Key::Character(text) => text.chars().next(),
+            Key::Character(text) if !input.modifiers.make_command() => text.chars().next(),
             _ => None,
         };
         match typed.map(|key| self.picker.type_key(key)) {
