@@ -50,12 +50,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 mod tests {
     use crate::app::pane::Pane;
     use crate::app::strip_app::rig::{
-        ALT, ALT_SHIFT, CMD, Refused, app_with, app_with_drop_down, app_with_pages, ask, chord,
-        create_in, end_session, font_sizes, home, last_start, open_page, press, report_cwd, stroke,
-        typed,
+        ALT, ALT_SHIFT, App, CMD, Refused, app_with, app_with_drop_down, app_with_pages, ask,
+        chord, create_in, end_session, font_sizes, home, last_start, open_page, press, press_enter,
+        report, report_cwd, shown_state, stroke, typed,
     };
     use crate::app::strip_app::{Flow, KeyFailed};
     use crate::domain::key_input::{Key, KeyInput};
+    use crate::domain::pane_id::PaneId;
+    use crate::domain::program_status::State;
     use crate::domain::strip_keys::Modifiers;
     use crate::port::column_request::{Answer, Wanted};
     use crate::port::terminals::{Lost, SessionEnd, Start};
@@ -196,6 +198,37 @@ mod tests {
         press(&mut app, ALT, "t");
         press(&mut app, ALT, "t");
         assert_eq!(app.prompt_mut(), None);
+    }
+
+    /// The panes the dashboard lists now.
+    fn listed(app: &mut App) -> Vec<PaneId> {
+        app.list_columns_on_the_dashboard();
+        app.panes_mut().1.rows().iter().map(|row| row.key).collect()
+    }
+
+    #[test]
+    fn the_shell_over_the_columns_is_listed_after_them_with_what_it_reports_once_it_is_put_away() {
+        let (mut app, log) = app_with_drop_down();
+        let panes: Vec<PaneId> = log.borrow().opened.iter().map(|(pane, _)| *pane).collect();
+        press(&mut app, ALT, "t");
+        assert_eq!(listed(&mut app), panes);
+        report(&mut app, 7, "done");
+        assert_eq!(listed(&mut app), [panes[1], panes[0]]);
+        assert_eq!(shown_state(&mut app), Some(State::Done));
+    }
+
+    #[test]
+    fn picking_the_row_of_the_shell_over_the_columns_brings_it_up() {
+        let (mut app, log) = app_with_drop_down();
+        let (over, _) = log.borrow().opened[1];
+        press(&mut app, ALT, "0");
+        listed(&mut app);
+        press(&mut app, Modifiers::default(), "j");
+        press_enter(&mut app);
+        assert_eq!(app.drop_down().and_then(Pane::id), Some(over));
+        app.focus_dashboard();
+        app.focus_pane(over);
+        assert_eq!(app.drop_down().and_then(Pane::id), Some(over));
     }
 
     #[test]

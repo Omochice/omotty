@@ -263,9 +263,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.window_focused = focused;
     }
 
-    /// Focuses the column named `pane`, putting away the terminal over the columns, or stays put when no column has that name.
+    /// Focuses the column named `pane`, putting away the terminal over the columns, or brings up the terminal over the columns that has that name, or stays put when none does.
     pub fn focus_pane(&mut self, pane: PaneId) {
-        self.workspace.focus_where(|item| item.id() == Some(pane));
+        let named = |item: &PaneOf<T, P>| item.id() == Some(pane);
+        if !self.workspace.focus_where(named) {
+            let drop_down = self.workspace.drop_down_mut();
+            if let Some(slot) = drop_down.slot_where(named) {
+                drop_down.bring_up(slot);
+            }
+        }
         self.follow_focus();
     }
 
@@ -417,7 +423,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.workspace.title(Pane::facts)
     }
 
-    /// Lists the columns on the dashboard as they are now.
+    /// Lists the terminals on the dashboard as they are now, in the columns and over them.
     ///
     /// The dashboard's keys act on the rows listed last, so this is called before the dashboard is shown.
     pub fn list_columns_on_the_dashboard(&mut self) {
@@ -557,8 +563,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.edit_field();
         }
         if let Some(picked) = picked {
-            self.workspace
-                .focus_where(|pane| pane.terminal_id() == Some(picked));
+            self.focus_pane(picked);
         }
         Ok(Flow::Continue)
     }

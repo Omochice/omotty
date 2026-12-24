@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::app::drop_down::DropDown;
+use crate::app::drop_down::{DropDown, Slot};
 use crate::domain::program_status::{Record, Reports, Summary};
 use crate::domain::strip::Strip;
 use crate::domain::working_dir::{self, CwdChange, Locality};
@@ -25,10 +25,11 @@ pub enum Facts {
 /// What one dashboard row describes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowContent {
-    /// A terminal, with the status its program reported and the directory its shell is in, as far as they are known.
+    /// A terminal, with the status its program reported and the directory its shell is in, as far as they are known, and whether it is the one over the columns.
     Terminal {
         status: Option<Summary>,
         directory: Option<String>,
+        over_columns: bool,
     },
 }
 
@@ -214,15 +215,20 @@ impl<P> Workspace<P> {
         title.unwrap_or_else(|| APP_TITLE.to_owned())
     }
 
-    /// How the dashboard lists every pane but itself, in strip order.
+    /// How the dashboard lists the terminals: those in the columns in strip order, and then the user's own over them.
+    ///
+    /// The editor over the columns is left out, as it is there only for the page it was opened from.
     pub fn rows(&self, facts: impl Fn(&P) -> Facts) -> Vec<(&P, RowContent)> {
-        self.strip
-            .items()
-            .filter_map(|pane| {
+        let columns = self.strip.items().map(|pane| (pane, false));
+        let over = self.drop_down.held(Slot::Shell).map(|pane| (pane, true));
+        columns
+            .chain(over)
+            .filter_map(|(pane, over_columns)| {
                 let content = match facts(pane) {
                     Facts::Terminal { session } => RowContent::Terminal {
                         status: session.and_then(|id| self.status(id)),
                         directory: session.and_then(|id| self.label(id)).cloned(),
+                        over_columns,
                     },
                     Facts::Dashboard | Facts::Page { .. } => return None,
                 };
@@ -381,10 +387,12 @@ mod tests {
                         msg: None,
                     }),
                     directory: Some("/tmp".to_owned()),
+                    over_columns: false,
                 },
                 RowContent::Terminal {
                     status: None,
                     directory: None,
+                    over_columns: false,
                 },
             ]
         );
