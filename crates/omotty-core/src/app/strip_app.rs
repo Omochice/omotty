@@ -323,14 +323,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             AppEvent::Redraw => Flow::Continue,
             AppEvent::SessionEnded { pane, end } => self.session_ended(pane, end),
             AppEvent::HistoryRead { pane } => {
-                for item in self.workspace.panes_mut() {
-                    if let Pane::Terminal {
-                        id, view, control, ..
-                    } = item
-                        && *id == pane
-                    {
-                        control.history_read(view.as_mut());
-                    }
+                if let Some(Pane::Terminal { view, control, .. }) = self.pane_mut(pane) {
+                    control.history_read(view.as_mut());
                 }
                 Flow::Continue
             }

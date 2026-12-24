@@ -79,6 +79,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         })
     }
 
+    /// The pane named `pane`, wherever it is, or `None` once it is gone.
+    pub(super) fn pane_mut(&mut self, pane: PaneId) -> Option<&mut PaneOf<T, P>> {
+        let mut panes = self.workspace.panes_mut();
+        panes.find(|item| item.id() == Some(pane))
+    }
+
     /// Closes the terminal named `pane` when its shell exited, and keeps it with its last screen when the session was lost or ran a command.
     ///
     /// A pane that is gone, such as one already closed by the user, is ignored.
@@ -89,13 +95,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 if !lost.may_go_on {
                     self.forget_status_of(pane);
                 }
-                for item in self.workspace.panes_mut() {
-                    if let Pane::Terminal { id, control, .. } = item
-                        && *id == pane
-                    {
-                        control.lose(lost);
-                        break;
-                    }
+                if let Some(Pane::Terminal { control, .. }) = self.pane_mut(pane) {
+                    control.lose(lost);
                 }
                 return Flow::Continue;
             }
@@ -108,14 +109,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.close_drop_down(slot);
             return Flow::Continue;
         }
-        let Some(index) = self
-            .workspace
-            .strip()
-            .items()
-            .position(|item| item.terminal_id() == Some(pane))
-        else {
-            return Flow::Continue;
-        };
         // Kept, because what a command printed is what it was run for, and nobody typed `exit` to have it gone.
         if let Some(Pane::Terminal {
             view,
@@ -127,20 +120,25 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                     ..
                 },
             ..
-        }) = self.workspace.strip_mut().items_mut().nth(index)
+        }) = self.pane_mut(pane)
         {
-            if let Some(session) = view.session() {
-                self.terminals.destroy(session);
-            }
+            let session = view.session();
             *ended = true;
             control.lose(Lost {
                 reason: "its command ended".to_owned(),
                 may_go_on: false,
             });
+            if let Some(session) = session {
+                self.terminals.destroy(session);
+            }
             return Flow::Continue;
         }
         // Closed as the user would close it, because the daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
-        self.close_column(index)
+        let index = self.workspace.strip().items().position(ended);
+        match index {
+            Some(index) => self.close_column(index),
+            None => Flow::Continue,
+        }
     }
 
     /// Forgets what the session of the terminal named `pane`, which is gone for good, reported.
