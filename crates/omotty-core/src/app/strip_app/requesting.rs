@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use super::StripApp;
 use super::listening::Listener;
-use crate::app::page_control::PageControl;
 use crate::app::pane::{Origin, Pane};
 use crate::domain::display_text;
 use crate::domain::pane_id::PaneId;
@@ -56,12 +55,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let Some(view) = self.pages.open_requested(id, page) else {
             return;
         };
-        let opened = Pane::Page {
-            id,
-            view: Box::new(view),
-            control: PageControl::default(),
-            asked_by: None,
-        };
+        let opened = Pane::page(id, view, None);
         let heard = Listener::Pane {
             pane: Some(opener),
             over: None,
@@ -175,12 +169,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let id = self.ids.allocate();
         let opened = match wanted {
             Wanted::Page(url) => match self.pages.open(id, url) {
-                Ok(view) => Pane::Page {
-                    id,
-                    view: Box::new(view),
-                    control: PageControl::default(),
-                    asked_by: Some(self.asker_notice(asker)),
-                },
+                Ok(view) => Pane::page(id, view, Some(self.asker_notice(asker))),
                 Err(err) => return Err(Answer::Failed(format!("{err:#}"))),
             },
             Wanted::Terminal(start) => {

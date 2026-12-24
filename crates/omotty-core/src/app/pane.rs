@@ -41,6 +41,18 @@ pub enum Pane<V, W> {
     Dashboard,
 }
 
+impl<V, W> Pane<V, W> {
+    /// The page `view` in a column named `id`, with nothing open over it.
+    pub(super) fn page(id: PaneId, view: W, asked_by: Option<String>) -> Self {
+        Self::Page {
+            id,
+            view: Box::new(view),
+            control: PageControl::default(),
+            asked_by,
+        }
+    }
+}
+
 impl<V: Terminal, W: Page> Pane<V, W> {
     pub(super) fn facts(&self) -> Facts {
         match self {
