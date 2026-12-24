@@ -43,7 +43,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.terminals
     }
 
-    /// Closes the column of the page named `pane`, which closed itself.
+    /// Closes the column of the page named `pane`, which closed itself, and hands the focus back to the column that had it before when the page has it.
     ///
     /// A pane no longer in the strip, such as one already closed by the user, is ignored.
     pub(super) fn page_closed(&mut self, pane: PaneId) -> Flow {
@@ -53,9 +53,23 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             .strip()
             .items()
             .position(|item| matches!(item, Pane::Page { id, .. } if *id == pane));
-        match closed {
-            Some(index) => self.close_column(index),
-            None => Flow::Continue,
+        let Some(index) = closed else {
+            return Flow::Continue;
+        };
+        if index == self.workspace.strip().focused_index() {
+            self.focus_previous_under_the_drop_down();
+        }
+        self.close_column(index)
+    }
+
+    /// Focuses the column that had the focus before, if there is one, without putting away the terminal over the columns.
+    // The neighbour that would take the place of a closed column may be a shell, which would run what the user goes on typing for the page.
+    fn focus_previous_under_the_drop_down(&mut self) {
+        let strip = self.workspace.strip_mut();
+        let previous = self.trail.previous();
+        let index = strip.items().position(|pane| Some(&pane.id()) == previous);
+        if let Some(index) = index {
+            strip.focus(index);
         }
     }
 
@@ -395,6 +409,28 @@ mod tests {
         assert_eq!(flow, Flow::Continue);
         assert_eq!(pages.borrow().closed, vec![requested]);
         assert_eq!(pane_ids(&app)[1..], [opener]);
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(opener));
+    }
+
+    #[test]
+    fn a_page_that_closes_itself_hands_the_focus_back_to_the_column_that_had_it() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        focus_dashboard(&mut app);
+        let (opener, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        assert_eq!(app.strip().focused_index(), 2);
+        app.handle(AppEvent::PageClosed { pane: requested });
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(opener));
+        press(&mut app, ALT, "a");
+        assert_eq!(app.strip().focused_index(), 0);
+    }
+
+    #[test]
+    fn a_page_closing_itself_under_the_terminal_over_the_columns_leaves_that_in_sight() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let (opener, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        press(&mut app, ALT, "t");
+        app.handle(AppEvent::PageClosed { pane: requested });
+        assert!(app.drop_down().is_some());
         assert_eq!(app.strip().focused().and_then(Pane::id), Some(opener));
     }
 
