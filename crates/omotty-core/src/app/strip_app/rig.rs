@@ -267,6 +267,8 @@ pub(super) const CMD: Modifiers = Modifiers {
     function: false,
 };
 
+pub(super) const CMD_SHIFT: Modifiers = Modifiers { shift: true, ..CMD };
+
 pub(super) fn typed(text: &str) -> KeyInput {
     KeyInput {
         key: Key::Character(text.to_owned()),

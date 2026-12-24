@@ -12,6 +12,7 @@ mod pointing;
 mod requesting;
 #[cfg(test)]
 mod rig;
+mod settling;
 mod turning;
 
 use std::collections::HashMap;

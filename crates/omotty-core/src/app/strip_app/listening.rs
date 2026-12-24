@@ -35,6 +35,8 @@ pub(super) enum Over {
     CopyMode,
     /// The notice that the terminal lost its session, which Enter and Escape answer.
     Loss,
+    /// The notice that the page is held back, which Enter answers.
+    HeldBack,
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
@@ -116,7 +118,7 @@ fn over<V, W>(pane: &Pane<V, W>) -> Option<Over> {
         Pane::Page { control, .. } => match control.overlay() {
             Overlay::Prompt { .. } => Some(Over::Prompt),
             Overlay::Hints { .. } => Some(Over::Labels),
-            Overlay::None => None,
+            Overlay::None => control.notice().map(|_| Over::HeldBack),
         },
         Pane::Dashboard => None,
     }

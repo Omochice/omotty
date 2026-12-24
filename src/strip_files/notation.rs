@@ -6,7 +6,7 @@
 //!   "columns": [
 //!     { "width": "half", "shows": "dashboard" },
 //!     { "width": "full", "shows": { "terminal": { "session": "0190…", "command": ["make", "test"], "directory": "/src" } } },
-//!     { "width": "half", "shows": { "page": "https://example.com/" } }
+//!     { "width": "half", "shows": { "page": "https://example.com/" }, "unsettled": true }
 //!   ],
 //!   "focused": 1,
 //!   "drop-down": { "session": "0190…" },
@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use omotty_core::domain::strip::{Column, Share};
 use omotty_core::port::pages::Url;
-use omotty_core::port::strip_store::{SavedPane, SavedStrip, SavedTerminal};
+use omotty_core::port::strip_store::{SavedPage, SavedPane, SavedStrip, SavedTerminal};
 use omotty_core::port::terminals::Command;
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +48,10 @@ struct ColumnText {
     // Not named after the share, as the files there are could then not be read.
     width: WidthText,
     shows: PaneText,
+    /// Whether it is a page that had not settled, of which the files of an older version of omotty say nothing.
+    // Beside the page rather than in it, so that such a version can still read the files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unsettled: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -99,8 +103,9 @@ pub fn text(strip: &SavedStrip) -> String {
         shows: match &column.item {
             SavedPane::Dashboard => PaneText::Dashboard,
             SavedPane::Terminal(terminal) => PaneText::Terminal(terminal_text(terminal)),
-            SavedPane::Page(url) => PaneText::Page(url.to_string()),
+            SavedPane::Page(page) => PaneText::Page(page.url.to_string()),
         },
+        unsettled: matches!(&column.item, SavedPane::Page(page) if !page.settled),
     });
     let written = StripText {
         version: VERSION,
@@ -173,9 +178,10 @@ fn column(written: ColumnText) -> anyhow::Result<Column<SavedPane>> {
         item: match written.shows {
             PaneText::Dashboard => SavedPane::Dashboard,
             PaneText::Terminal(written) => SavedPane::Terminal(terminal(written)?),
-            PaneText::Page(address) => SavedPane::Page(
-                Url::parse(&address).with_context(|| format!("{address} is no address"))?,
-            ),
+            PaneText::Page(address) => SavedPane::Page(SavedPage {
+                url: Url::parse(&address).with_context(|| format!("{address} is no address"))?,
+                settled: !written.unsettled,
+            }),
         },
     })
 }
@@ -223,7 +229,10 @@ mod tests {
                 ),
                 column(
                     Share::Full,
-                    SavedPane::Page(Url::parse("https://example.test/a?b#c").unwrap()),
+                    SavedPane::Page(SavedPage {
+                        url: Url::parse("https://example.test/a?b#c").unwrap(),
+                        settled: false,
+                    }),
                 ),
             ],
             focused: 2,
@@ -242,6 +251,18 @@ mod tests {
     #[test]
     fn a_strip_is_read_as_it_was_written() {
         assert_eq!(strip(&text(&every_kind())).unwrap(), every_kind());
+    }
+
+    #[test]
+    fn a_page_of_which_nothing_is_said_had_settled() {
+        let mut settled = every_kind();
+        let SavedPane::Page(page) = &mut settled.columns[3].item else {
+            panic!("the fourth column is a page");
+        };
+        page.settled = true;
+        assert!(text(&every_kind()).contains("unsettled"));
+        assert!(!text(&settled).contains("unsettled"));
+        assert_eq!(strip(&text(&settled)).unwrap(), settled);
     }
 
     #[test]

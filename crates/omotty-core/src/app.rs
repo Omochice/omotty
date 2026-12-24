@@ -28,6 +28,7 @@ pub mod page_control;
 pub mod pane;
 pub mod pointer;
 pub mod restore;
+pub mod settling;
 pub mod strip_app;
 pub mod terminal_control;
 pub mod workspace;

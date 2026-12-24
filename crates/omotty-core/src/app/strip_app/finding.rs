@@ -60,11 +60,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 let directory = session.and_then(|session| self.workspace.label(session));
                 terminal_headline(status.as_ref(), directory.map(String::as_str))
             }
-            Pane::Page { view, .. } => {
-                let title = view.title().and_then(|title| display_text::line(&title));
+            Pane::Page { view, control, .. } => {
+                let title = view.title().filter(|_| control.held_back().is_none());
+                let title = title.and_then(|title| display_text::line(&title));
                 let parts: Vec<String> = title
                     .into_iter()
-                    .chain(view.url().map(String::from))
+                    .chain(control.address(view.as_ref()).map(String::from))
                     .collect();
                 if parts.is_empty() {
                     "page".to_owned()
