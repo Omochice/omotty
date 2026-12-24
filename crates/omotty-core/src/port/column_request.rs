@@ -19,6 +19,18 @@ pub struct ColumnRequest {
     pub reply: Reply,
 }
 
+impl ColumnRequest {
+    /// The request as long as the program still waits for the answer `now`, and otherwise nothing, once the program was told why.
+    pub fn unless_late(self, now: Instant) -> Option<Self> {
+        if self.until <= now {
+            let reason = "the window was busy for too long".to_owned();
+            self.reply.send(Answer::Failed(reason));
+            return None;
+        }
+        Some(self)
+    }
+}
+
 /// What a requested column is to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wanted {
@@ -68,5 +80,42 @@ impl Reply {
 impl fmt::Debug for Reply {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Reply")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{Receiver, TryRecvError, channel};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A program that waits for a page until `until`, and where it hears the answer.
+    fn waiting(until: Instant) -> (ColumnRequest, Receiver<Answer>) {
+        let (answer, answered) = channel();
+        let request = ColumnRequest {
+            asker: 4,
+            wanted: Wanted::Page(Url::parse("https://example.test/").unwrap()),
+            until,
+            reply: Reply::new(move |said| answer.send(said).unwrap()),
+        };
+        (request, answered)
+    }
+
+    #[test]
+    fn a_program_that_waits_no_longer_is_told_so_and_asks_for_nothing() {
+        let now = Instant::now();
+        let (late, answered) = waiting(now);
+        assert!(late.unless_late(now).is_none());
+        assert!(matches!(answered.try_recv(), Ok(Answer::Failed(_))));
+    }
+
+    #[test]
+    fn a_program_that_still_waits_gets_no_answer_before_there_is_one() {
+        let now = Instant::now();
+        let (request, answered) = waiting(now + Duration::from_secs(1));
+        let request = request.unless_late(now);
+        assert!(request.is_some());
+        assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
     }
 }
