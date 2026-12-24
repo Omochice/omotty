@@ -79,12 +79,21 @@ pub(crate) struct Shared {
     pub editable_focus: Rc<EditableFocus>,
     /// The clicks and keys on their way to the page, which may move the focus there.
     pub moving_focus: Rc<RefCell<HashSet<InputEventId>>>,
-    /// The requests for the text of a field, which wait for those clicks and keys.
-    pub after_input: Rc<AfterInput<InputEventId, FieldRequest>>,
+    /// What is to happen to the field that holds the focus, which waits for those clicks and keys.
+    pub after_input: Rc<AfterInput<InputEventId, FieldAction>>,
     /// Whether the page has held the focus ever since it was asked for the text of a field.
     pub field_just_read: Rc<Cell<bool>>,
     /// The page this one asks for, until the app opens it; dropping it tells the page that none opened.
     pub requested: Rc<Cell<Option<CreateNewWebViewRequest>>>,
+}
+
+/// What is to happen to the field of a page that holds the focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldAction {
+    /// It loses the focus.
+    Leave,
+    /// Its text is read.
+    Read(FieldRequest),
 }
 
 impl WebPage {
@@ -230,6 +239,7 @@ impl WebPage {
             Button::Right => servo::MouseButton::Secondary,
             Button::Middle => servo::MouseButton::Auxiliary,
         };
+        self.leave_first();
         self.tell(
             InputEvent::MouseButton(MouseButtonEvent::new(action, button, point(position))),
             !pressed,
@@ -262,6 +272,20 @@ impl WebPage {
             self.shared.moving_focus.borrow_mut().insert(event);
             self.shared.after_input.sent(event);
         }
+    }
+
+    /// Leaves the field that is still to be left, since what is sent to the page from now on is not meant for it.
+    // Holding the new click or key back as well would keep the letter before it, but one that was lost with its document would then keep every later one from the page.
+    fn leave_first(&self) {
+        if self.shared.after_input.holds(&FieldAction::Leave) {
+            for action in self.shared.after_input.forget_events() {
+                self.act(action);
+            }
+        }
+    }
+
+    fn act(&self, action: FieldAction) {
+        act(&self.webview, self.pane, &self.events, &self.shared, action);
     }
 
     // Asked after whatever may move the focus, because a script can only be asked, not listened to.
@@ -326,6 +350,10 @@ impl Page for WebPage {
     }
 
     fn key(&self, stroke: &KeyStroke) {
+        // The release of a key goes where its press went, which may have been the field.
+        if stroke.pressed {
+            self.leave_first();
+        }
         self.tell(
             InputEvent::Keyboard(servo::KeyboardEvent::new(keyboard_event(stroke))),
             stroke.pressed,
@@ -370,18 +398,21 @@ impl Page for WebPage {
     }
 
     fn editing(&self) -> bool {
-        self.shared.editing.get().is_some() || self.shared.editable_focus.held()
+        // A field that is still to be left takes no more keys.
+        !self.shared.after_input.holds(&FieldAction::Leave)
+            && (self.shared.editing.get().is_some() || self.shared.editable_focus.held())
     }
 
     fn leave_editing(&self) {
-        self.shared.editable_focus.released();
-        self.evaluate(scripts::BLUR, |_| {});
+        if let Some(action) = self.shared.after_input.ask(FieldAction::Leave) {
+            self.act(action);
+        }
     }
 
     fn read_field(&self, request: FieldRequest) {
         self.shared.field_just_read.set(true);
-        if let Some(request) = self.shared.after_input.ask(request) {
-            read_field(&self.webview, self.pane, &self.events, request);
+        if let Some(action) = self.shared.after_input.ask(FieldAction::Read(request)) {
+            self.act(action);
         }
     }
 
@@ -416,6 +447,24 @@ fn evaluate(
         done(result.ok());
         let _ = events.send(AppEvent::Redraw);
     });
+}
+
+/// Does `action` in the page in `webview`, which is that of the column `pane`.
+fn act(
+    webview: &WebView,
+    pane: PaneId,
+    events: &Arc<dyn EventSink>,
+    shared: &Shared,
+    action: FieldAction,
+) {
+    match action {
+        FieldAction::Leave => {
+            shared.editing.set(None);
+            shared.editable_focus.released();
+            evaluate(webview, events, scripts::BLUR, |_| {});
+        }
+        FieldAction::Read(request) => read_field(webview, pane, events, request),
+    }
 }
 
 /// Asks the page in `webview`, which is that of the column `pane`, for the text of the field that holds the focus.
@@ -466,8 +515,8 @@ impl WebViewDelegate for Delegate {
             LoadStatus::Started => {
                 self.shared.editing.set(None);
                 self.shared.editable_focus.released();
-                if let Some(request) = self.shared.after_input.forget_events() {
-                    read_field(&webview, self.pane, &self.events, request);
+                for action in self.shared.after_input.forget_events() {
+                    act(&webview, self.pane, &self.events, &self.shared, action);
                 }
             }
             LoadStatus::Complete => {
@@ -478,11 +527,12 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_input_event_handled(&self, page: WebView, event: InputEventId, _: InputEventResult) {
+        for action in self.shared.after_input.handled(event) {
+            act(&page, self.pane, &self.events, &self.shared, action);
+        }
+        // Asked last, as the field may just have been left.
         if self.shared.moving_focus.borrow_mut().remove(&event) {
             ask_editable_focused(&page, self.shared.editable_focus.clone());
-        }
-        if let Some(request) = self.shared.after_input.handled(event) {
-            read_field(&page, self.pane, &self.events, request);
         }
     }
 
