@@ -93,7 +93,7 @@ impl TerminalControl {
                 let after = if action == Some(TerminalAction::Copy) {
                     copying.copy(clipboard)
                 } else {
-                    copying.key(copy_keys, &stroke.input, clipboard)
+                    copying.key(copy_keys, stroke, clipboard)
                 }
                 .map_err(TerminalKeyFailed::Clipboard)?;
                 if after == After::Leave {
