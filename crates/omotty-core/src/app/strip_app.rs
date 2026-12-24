@@ -344,9 +344,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.dashboard.set_unavailable(Some(reason));
                 Flow::Continue
             }
-            AppEvent::Status(StatusEvent::Available { held }) => {
+            AppEvent::Status(StatusEvent::Available { held, at }) => {
                 self.dashboard.set_unavailable(None);
-                self.workspace.hold_statuses(held);
+                self.statuses_listed(held, at);
                 Flow::Continue
             }
             AppEvent::ProgramNotified {
