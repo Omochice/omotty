@@ -156,6 +156,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         };
         match outcome {
             FieldOutcome::Taken => self.desktop.editor.discard(written.draft),
+            FieldOutcome::Changed => {
+                self.leave_on_clipboard(written, "the field changed while its text was edited");
+            }
             FieldOutcome::Refused => {
                 self.leave_on_clipboard(written, "the page may not have taken the text");
             }
@@ -391,6 +394,19 @@ mod tests {
             assert!(editing.told().unwrap().ends_with("on the clipboard"));
             assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
         }
+    }
+
+    #[test]
+    fn a_text_whose_field_changed_meanwhile_goes_on_the_clipboard_with_the_reason() {
+        let mut editing = editing();
+        editing.end("new", false);
+        editing.answer(FieldOutcome::Changed);
+        assert_eq!(editing.clipboard.borrow().copied, ["new"]);
+        assert_eq!(
+            editing.told().as_deref(),
+            Some("the field changed while its text was edited, so it is on the clipboard")
+        );
+        assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
     }
 
     #[test]
