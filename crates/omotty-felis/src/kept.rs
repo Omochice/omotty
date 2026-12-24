@@ -24,6 +24,8 @@ pub struct Kept {
     height: u16,
     /// How many of the rows lie under those in view.
     below: Cell<usize>,
+    /// Whether the rows are those of the whole history rather than of the last screen alone.
+    whole: bool,
 }
 
 impl Kept {
@@ -37,6 +39,7 @@ impl Kept {
             under: 0,
             height: screen.rows(),
             below: Cell::new(0),
+            whole: false,
         }
     }
 
@@ -50,6 +53,7 @@ impl Kept {
         let cols = self.rows.cols();
         self.under = under.min(history.len() - usize::from(self.screen.0));
         self.source = history;
+        self.whole = true;
         self.rows = Arc::new(self.source.laid_out(cols));
         self.fill();
         self.put_below(self.below.get() + self.under_last_screen());
@@ -109,6 +113,11 @@ impl Kept {
         self.put_below(self.below.get().saturating_add_signed(lines));
     }
 
+    /// How many cells wide the history is that the daemon may still have beyond the rows, or `None` when there is no more to ask for.
+    pub(crate) fn asks_for(&self) -> Option<u16> {
+        (!self.whole).then_some(self.screen.1)
+    }
+
     /// The rows laid out for the pane, from the oldest on.
     pub fn rows(&self) -> &Arc<History> {
         &self.rows
@@ -146,8 +155,22 @@ impl Kept {
     }
 }
 
+/// The rows of `history` as the daemon has it, laid out like those `kept`, or these when there are fewer of the others.
+pub(crate) fn beyond(kept: &Arc<History>, history: &History) -> Arc<History> {
+    let mut rows = history.laid_out(kept.cols());
+    // A pane taller than the last screen shows empty rows the daemon knows nothing of, and copy mode finds its place by all that is on screen.
+    let empty = |rows: &History| rows.len() - rows.written();
+    rows.set_len(rows.len() + empty(kept).saturating_sub(empty(&rows)));
+    if rows.len() < kept.len() {
+        return Arc::clone(kept);
+    }
+    Arc::new(rows)
+}
+
 #[cfg(test)]
 mod tests {
+    use omotty_core::domain::copy_mode::CopyMode;
+
     use super::*;
     use crate::history::tests::{history, read};
     use crate::screen_text::tests::grid_with;
@@ -287,6 +310,49 @@ mod tests {
         assert_eq!(shown(&kept), ["d"]);
         kept.resize(3, 4);
         assert_eq!(shown(&kept), ["d", "", ""]);
+    }
+
+    /// What copy mode has on screen once it goes on over `history` as the daemon has it, and how many rows lie above that.
+    fn read_over(kept: &Kept, history: &History) -> (Vec<String>, usize) {
+        let mut mode = CopyMode::new(kept.screen_text());
+        let rows = beyond(kept.rows(), history);
+        mode.widen(rows.text(), kept.below());
+        (
+            read(&rows.screen_text(mode.top(), kept.height())),
+            mode.top(),
+        )
+    }
+
+    #[test]
+    fn copy_mode_reads_on_above_the_last_screen_in_what_the_daemon_still_has() {
+        let last = kept(3, 4, b"d\r\ne\r\nf");
+        assert_eq!(read_over(&last, &letters()), (shown(&last), 3));
+    }
+
+    #[test]
+    fn copy_mode_finds_its_place_in_a_pane_of_another_size_than_the_last_screen() {
+        for (height, cols) in [(2, 4), (5, 4), (9, 4), (2, 2), (6, 2), (3, 9)] {
+            let mut last = kept(3, 4, b"cccc\r\ndddd\r\ne");
+            last.resize(height, cols);
+            let rows = ["aaaa", "bbbb", "cccc", "dddd", "e"].map(|row| (row, false));
+            let (text, above) = read_over(&last, &history(4, &rows));
+            assert_eq!(text, shown(&last), "{height} by {cols}");
+            let missing = history(4, &rows[..2]).laid_out(cols).len();
+            assert_eq!(above, missing + last.top(), "{height} by {cols}");
+        }
+    }
+
+    #[test]
+    fn copy_mode_keeps_to_the_last_screen_when_the_daemon_has_less() {
+        let last = kept(3, 4, b"1\r\n2\r\n3");
+        let less = history(4, &[("3", false)]);
+        assert_eq!(read_over(&last, &less), (shown(&last), 0));
+    }
+
+    #[test]
+    fn nothing_more_is_asked_for_once_the_history_is_there() {
+        assert_eq!(kept(3, 4, b"d\r\ne\r\nf").asks_for(), Some(4));
+        assert_eq!(with_history().asks_for(), None);
     }
 
     #[test]
