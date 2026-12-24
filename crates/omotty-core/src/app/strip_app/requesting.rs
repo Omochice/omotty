@@ -152,7 +152,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         T::Error: fmt::Display,
         P::Error: fmt::Display,
     {
-        // Beside the column under it, as the terminal over the columns has no place among them.
+        // After the column under it, as the terminal over the columns has no place among them.
         let under = || self.workspace.strip().focused_index();
         let index = self
             .index_of_session(asker)

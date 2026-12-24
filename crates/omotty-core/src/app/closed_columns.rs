@@ -34,7 +34,7 @@ impl Place {
     }
 
     /// Where the column goes in `strip` as it is now.
-    // Beside its old neighbour first, because the number of columns before the two may be another by now.
+    // Next to its old neighbour first, because the number of columns before the two may be another by now.
     pub fn index_in<T>(self, strip: &Strip<T>, name: impl Fn(&T) -> Option<PaneId>) -> usize {
         self.before
             .and_then(|before| strip.items().position(|item| name(item) == Some(before)))

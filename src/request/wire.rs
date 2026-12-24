@@ -24,17 +24,17 @@ struct Message {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
-    /// A page beside the terminal.
+    /// A page next to the terminal.
     OpenPage {
         /// An http or https address.
         url: String,
     },
-    /// Another terminal beside it.
+    /// Another terminal next to it.
     OpenTerminal {
         /// The absolute path of the directory its shell starts in.
         directory: String,
     },
-    /// Another terminal beside it that runs a command.
+    /// Another terminal next to it that runs a command.
     RunCommand {
         /// The absolute path of the directory the command starts in.
         directory: String,
