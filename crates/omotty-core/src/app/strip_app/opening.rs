@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use super::{PaneOf, StripApp};
-use crate::app::page_control::PageControl;
 use crate::app::pane::{Origin, Pane};
 use crate::app::terminal_control::TerminalControl;
 use crate::port::clipboard::Clipboard;
@@ -26,14 +25,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Fails when the page cannot be opened, leaving the strip as it was.
     pub fn open_page(&mut self, url: Url) -> Result<(), P::Error> {
         let id = self.ids.allocate();
-        let view = Box::new(self.pages.open(id, url)?);
+        let view = self.pages.open(id, url)?;
         self.workspace.drop_down_mut().put_away();
-        self.workspace.strip_mut().open(Pane::Page {
-            id,
-            view,
-            control: PageControl::default(),
-            asked_by: None,
-        });
+        self.workspace.strip_mut().open(Pane::page(id, view, None));
         self.follow_focus();
         Ok(())
     }

@@ -4,7 +4,6 @@ use std::fmt;
 
 use super::{PaneOf, StripApp};
 use crate::app::drop_down::Slot;
-use crate::app::page_control::PageControl;
 use crate::app::pane::Pane;
 use crate::app::restore::Opening;
 use crate::domain::strip::{Column, Strip};
@@ -142,12 +141,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Loads the page at `url` anew.
     pub(super) fn load_again(&mut self, url: Url) -> Result<PaneOf<T, P>, P::Error> {
         let id = self.ids.allocate();
-        Ok(Pane::Page {
-            id,
-            view: Box::new(self.pages.open(id, url)?),
-            control: PageControl::default(),
-            asked_by: None,
-        })
+        Ok(Pane::page(id, self.pages.open(id, url)?, None))
     }
 
     /// What it takes to show `pane` again, or `None` while that is not known yet and once there is nothing to show.
