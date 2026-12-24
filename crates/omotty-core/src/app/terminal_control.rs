@@ -14,6 +14,7 @@ use crate::domain::copy_mode_keys::CopyKeys;
 use crate::domain::key_input::{Key, reaches_program};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::scroll::Scroll;
+use crate::domain::strip_keys::Chord;
 use crate::domain::terminal_keys::TerminalAction;
 use crate::domain::wheel::WheelRemainder;
 use crate::port::clipboard::Clipboard;
@@ -74,6 +75,7 @@ pub struct TerminalControl {
 impl TerminalControl {
     /// Does what a key press asks for: `action` when its chord is bound to one, the command it stands for by `copy_keys` while copy mode is on, and otherwise whatever `terminal` makes of it.
     ///
+    /// `chord` is the press read without the modifiers' effect on the key.
     /// While copy mode is on, or once the session is lost, no key reaches `terminal`.
     /// Copy mode answers to no action but [`TerminalAction::Copy`], while a key bound to any but the labels takes those away and acts, unless it types a letter.
     ///
@@ -84,6 +86,7 @@ impl TerminalControl {
         terminal: &mut impl Terminal,
         action: Option<TerminalAction>,
         copy_keys: &CopyKeys,
+        chord: Option<Chord<'_>>,
         stroke: &KeyStroke,
         clipboard: &mut C,
     ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
@@ -92,7 +95,7 @@ impl TerminalControl {
                 let after = if action == Some(TerminalAction::Copy) {
                     copying.copy(clipboard)
                 } else {
-                    copying.key(copy_keys, stroke, clipboard)
+                    copying.key(copy_keys, chord, stroke, clipboard)
                 }
                 .map_err(TerminalKeyFailed::Clipboard)?;
                 if after == After::Leave {
@@ -396,6 +399,7 @@ mod tests {
                 &mut self.terminal,
                 action,
                 &CopyKeys::default(),
+                None,
                 &stroke,
                 &mut clipboard,
             )

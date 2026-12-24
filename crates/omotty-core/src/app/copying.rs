@@ -5,6 +5,7 @@ use crate::domain::copy_mode_keys::{CopyCommand, CopyKeys};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::screen_text::ScreenText;
 use crate::domain::sequences::Typing;
+use crate::domain::strip_keys::Chord;
 use crate::domain::text_search::{Direction, Pattern};
 use crate::port::clipboard::Clipboard;
 
@@ -43,7 +44,7 @@ impl Copying {
         }
     }
 
-    /// Does what a key press asks for by `keys`, if anything.
+    /// Does what a key press asks for by `keys`, if anything, where `chord` is the press read without the modifiers' effect on the key.
     ///
     /// A key pressed while text is typed to look for does nothing, as the UI edits the text from the same key events.
     /// One that starts a selection does not take it back by being held on.
@@ -53,13 +54,14 @@ impl Copying {
     pub fn key<C: Clipboard>(
         &mut self,
         keys: &CopyKeys,
+        chord: Option<Chord<'_>>,
         stroke: &KeyStroke,
         clipboard: &mut C,
     ) -> Result<After, C::Error> {
         if self.prompt.is_some() {
             return Ok(After::Stay);
         }
-        match keys.command(&mut self.typing, &stroke.input) {
+        match keys.command(&mut self.typing, &stroke.input, chord) {
             Some(CopyCommand::Go(motion)) => self.mode.go(motion),
             Some(CopyCommand::Select(_)) if stroke.repeat => {}
             Some(CopyCommand::Select(kind)) => self.mode.toggle_selection(kind),
@@ -193,7 +195,7 @@ mod tests {
         };
         let mut clipboard = FakeClipboard(Rc::default());
         copying
-            .key(&CopyKeys::default(), &stroke, &mut clipboard)
+            .key(&CopyKeys::default(), None, &stroke, &mut clipboard)
             .unwrap()
     }
 
