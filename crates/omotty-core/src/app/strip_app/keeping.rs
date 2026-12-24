@@ -114,7 +114,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             columns,
             focused,
             drop_down: over.and_then(|pane| self.saved_terminal(pane)),
-            closing: self.closed.sessions().collect(),
+            closing: self.closed_sessions(),
         }
     }
 
