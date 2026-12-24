@@ -37,6 +37,7 @@ impl CopyMode {
     /// Words are what `w` and `e` take for them, so one the edge broke is selected on both rows.
     pub fn select_word_at(&mut self, at: Position) {
         self.settle_search();
+        self.placed = true;
         self.cursor = self.on_screen(at);
         let class = self.class(Stop::Char(self.cursor));
         let char_alike = |stop| match stop {
@@ -65,6 +66,7 @@ impl CopyMode {
     /// Takes the cursor, and with it the end of the selection, to the cell `to` of the screen, telling whether it was not there before.
     pub fn select_to(&mut self, to: Position) -> bool {
         self.settle_search();
+        self.placed = true;
         let before = self.cursor;
         self.land(Some(self.on_screen(to)));
         self.cursor != before
@@ -79,7 +81,7 @@ impl CopyMode {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Motion, SearchStart, SelectionKind};
+    use super::super::{Motion, SelectionKind};
     use super::*;
     use crate::domain::screen_text::tests::{at, hard, screen, soft};
     use crate::domain::screen_text::{RowSpan, ScreenText};
@@ -114,11 +116,7 @@ mod tests {
         ];
         for uses_pointer in uses {
             let mut mode = on_the_last_rows();
-            mode.search(
-                SearchStart::Cursor,
-                Pattern::new("zz").unwrap(),
-                Direction::Up,
-            );
+            mode.search(Pattern::new("zz").unwrap(), Direction::Up);
             assert!(mode.misses());
             uses_pointer(&mut mode);
             assert!(!mode.misses());
