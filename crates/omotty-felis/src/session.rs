@@ -43,7 +43,7 @@ pub struct Session {
     id: Arc<SetOnce<u128>>,
     events: Arc<dyn EventSink>,
     pane: PaneId,
-    history: HistorySlot,
+    history: Slot<ReadHistory>,
     /// What the terminal goes on with, once it goes on without the session.
     kept: Option<Kept>,
     /// Where the scrolling asked for so far leads, which the shadow screen shows only once the daemon has answered.
@@ -97,7 +97,7 @@ impl Session {
             id,
             events,
             pane,
-            history: HistorySlot::default(),
+            history: Slot::default(),
             kept: None,
             intent: Cell::default(),
         }
@@ -229,7 +229,7 @@ impl Session {
         if let Some(kept) = &self.kept {
             let rows = Arc::clone(kept.rows());
             self.runtime.spawn_blocking(move || {
-                slot.put(rows.text(), rows);
+                slot.put((rows.text(), rows));
                 let _ = events.send(AppEvent::HistoryRead { pane });
             });
             return;
@@ -245,7 +245,7 @@ impl Session {
                     let history = history.laid_out(cols);
                     // Read here rather than when it is taken, because laying out thousands of rows would hold up a frame.
                     let text = history.text();
-                    slot.put(text, Arc::new(history));
+                    slot.put((text, Arc::new(history)));
                     let _ = events.send(AppEvent::HistoryRead { pane });
                 }
                 Err(err) => eprintln!("omotty: {err:#}"),
@@ -280,25 +280,37 @@ impl Session {
 /// A history and its text.
 pub type ReadHistory = (ScreenText, Arc<History>);
 
-/// Where the history read last and its text wait to be taken, shared between the read that puts them there and the pane that takes them.
-#[derive(Clone, Default)]
-struct HistorySlot(Arc<Mutex<Option<ReadHistory>>>);
+/// Where what was read last waits to be taken, shared between the read that puts it there and the pane that takes it.
+struct Slot<T>(Arc<Mutex<Option<T>>>);
 
-impl HistorySlot {
+// Derived neither, as that would ask the same of what the slot holds.
+impl<T> Clone for Slot<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
+}
+
+impl<T> Slot<T> {
     /// Leaves the reads under way to write into a slot nobody takes from.
     fn renew(&mut self) {
         *self = Self::default();
     }
 
-    fn put(&self, text: ScreenText, history: Arc<History>) {
-        *self.lock() = Some((text, history));
+    fn put(&self, read: T) {
+        *self.lock() = Some(read);
     }
 
-    fn take(&self) -> Option<ReadHistory> {
+    fn take(&self) -> Option<T> {
         self.lock().take()
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<ReadHistory>> {
+    fn lock(&self) -> MutexGuard<'_, Option<T>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -348,12 +360,12 @@ mod tests {
 
     #[test]
     fn a_history_asked_for_before_the_slot_was_renewed_is_not_handed_over() {
-        let mut slot = HistorySlot::default();
+        let mut slot = Slot::default();
         let reading = slot.clone();
         slot.renew();
-        reading.put(ScreenText::default(), Arc::default());
-        assert!(slot.take().is_none());
-        slot.clone().put(ScreenText::default(), Arc::default());
-        assert!(slot.take().is_some());
+        reading.put(1);
+        assert_eq!(slot.take(), None);
+        slot.clone().put(2);
+        assert_eq!(slot.take(), Some(2));
     }
 }
