@@ -153,14 +153,19 @@ impl Pages for Browser {
     fn open_requested(&mut self, pane: PaneId, opener: &WebPage) -> Option<WebPage> {
         let engine = self.engine.as_ref()?;
         let request = opener.take_requested()?;
-        let context = new_context(self.new_page)
+        // A page that its opener writes into goes by the opener's size until Servo hears of another.
+        // Servo takes no notice of a size the page has already, so the page starts a pixel wider than it is to be.
+        let PhysicalSize { width, height } = self.new_page;
+        let context = new_context(PhysicalSize::new(width + 1, height))
             .inspect_err(|err| eprintln!("omotty: open a page another asked for: {err:#}"))
             .ok()?;
         // Built from the request rather than from the address, which Servo tells only once the page loads it, and so that the new page knows its opener.
         let builder = request
             .builder(Rc::clone(&context) as Rc<dyn RenderingContext>)
             .user_content_manager(Rc::clone(&engine.content));
-        Some(self.build(pane, builder, context))
+        let mut page = self.build(pane, builder, context);
+        page.resize(self.new_page);
+        Some(page)
     }
 
     /// Ends `page`, whose webview goes with it.
