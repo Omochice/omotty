@@ -36,11 +36,20 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     ///
     /// The pages close with their columns, before the engine behind them goes.
     pub fn into_terminals(mut self) -> T {
-        for session in self.closed.sessions() {
+        for session in self.closed_sessions() {
             self.terminals.destroy(session);
         }
         // Open sessions are not destroyed, so that quitting the app keeps them for a later attach, as closing a felis window does.
         self.terminals
+    }
+
+    /// The sessions of the closed terminals, which are to end.
+    pub(super) fn closed_sessions(&self) -> Vec<u128> {
+        let session = |content: &SavedPane| match content {
+            SavedPane::Terminal(terminal) => Some(terminal.session),
+            SavedPane::Page(_) | SavedPane::Dashboard => None,
+        };
+        self.closed.contents().filter_map(session).collect()
     }
 
     /// Closes the column of the page named `pane`, which closed itself, and hands the focus back to the column that had it before when the page has it.

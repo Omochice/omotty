@@ -50,7 +50,7 @@ use crate::port::clipboard::Clipboard;
 use crate::port::desktop::Desktop;
 use crate::port::event::AppEvent;
 use crate::port::pages::{FieldRequest, Pages};
-use crate::port::strip_store::StripStore;
+use crate::port::strip_store::{SavedPane, StripStore};
 use crate::port::terminals::{Terminal, Terminals};
 
 /// Whether the app goes on after something happened to the strip.
@@ -136,7 +136,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     /// The columns by the names of their panes, of which the dashboard has none.
     trail: FocusTrail<Option<PaneId>>,
     finder: Option<ColumnFinder>,
-    closed: ClosedColumns,
+    closed: ClosedColumns<SavedPane>,
     /// The request for the text of a field that a page was sent last, from which the next is numbered.
     field_request: FieldRequest,
     /// The text of a page while the editor over the columns has it.
