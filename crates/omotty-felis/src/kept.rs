@@ -15,10 +15,8 @@ use crate::history::History;
 pub struct Kept {
     /// The rows as they came, for every other width to be laid out from.
     source: Arc<History>,
-    /// How many rows and columns the last screen had.
-    screen: (u16, u16),
-    /// How many rows of the source lie under the last screen, as a terminal scrolled back when its session ended has them.
-    under: usize,
+    /// Where the last screen is in the source, or `None` when the session went on after it was shown.
+    last: Option<LastScreen>,
     /// The rows laid out for the pane, never fewer than it is high.
     rows: Arc<History>,
     height: u16,
@@ -28,6 +26,14 @@ pub struct Kept {
     whole: bool,
 }
 
+#[derive(Clone, Copy)]
+struct LastScreen {
+    height: u16,
+    cols: u16,
+    /// How many rows of the source lie under it, as a terminal scrolled back when its session ended has them.
+    under: usize,
+}
+
 impl Kept {
     /// Goes on with `screen` alone, all of it in view.
     pub(crate) fn last_screen(screen: &ScreenBuffer) -> Self {
@@ -35,28 +41,48 @@ impl Kept {
         Self {
             rows: Arc::clone(&source),
             source,
-            screen: (screen.rows(), screen.cols()),
-            under: 0,
+            last: Some(LastScreen {
+                height: screen.rows(),
+                cols: screen.cols(),
+                under: 0,
+            }),
             height: screen.rows(),
             below: Cell::new(0),
             whole: false,
         }
     }
 
-    /// Goes on with `history`, which has the last screen with `under` rows below it, leaving in view what is.
+    /// Goes on with `history`, leaving in view what is when that has the last screen with `under` rows below it, and showing its end otherwise.
     ///
-    /// One that is too short to have the last screen is left out.
-    pub(crate) fn take_up(&mut self, history: Arc<History>, under: usize) {
-        if history.len() < usize::from(self.screen.0) {
+    /// One without any rows is left out.
+    pub(crate) fn take_up(&mut self, mut history: Arc<History>, under: usize) {
+        if history.is_empty() {
             return;
         }
+        let last = self.last.and_then(|last| {
+            let height = usize::from(last.height);
+            if history.len() < height {
+                // The session may have ended before it took the height of a taller pane, which the screen had already.
+                Arc::make_mut(&mut history).set_len(height);
+            }
+            let under = under.min(history.len() - height);
+            has_screen(&history, &self.source, under).then_some(LastScreen { under, ..last })
+        });
+        if last.is_none() {
+            // How high the session was in the end is not known, and its empty rows would push the text out of a lower pane.
+            let written = history.written();
+            Arc::make_mut(&mut history).set_len(written);
+        }
         let cols = self.rows.cols();
-        self.under = under.min(history.len() - usize::from(self.screen.0));
+        self.last = last;
         self.source = history;
         self.whole = true;
         self.rows = Arc::new(self.source.laid_out(cols));
         self.fill();
-        self.put_below(self.below.get() + self.under_last_screen());
+        self.put_below(match last {
+            Some(last) => self.below.get() + self.under_last_screen(last),
+            None => 0,
+        });
     }
 
     /// Shows as much as fits a pane of `height` rows and `cols` columns, going on from what is at the bottom of the view.
@@ -77,19 +103,19 @@ impl Kept {
     /// Ends the rows with as many empty ones as the pane has room for under the text, as far as the last screen had them.
     fn fill(&mut self) {
         let written = self.rows.written();
-        let empty = self.source.len() - self.source.written();
-        let screen_from = self.source.len() - usize::from(self.screen.0);
-        let screen_from = self.rows.row_at(self.source.place_of(screen_from));
         let height = usize::from(self.height);
-        let len = (screen_from + height)
-            .min(written + empty)
-            .max(written)
-            .max(height);
+        let as_before = self.last.map_or(0, |last| {
+            let empty = self.source.len() - self.source.written();
+            let screen_from = self.source.len() - usize::from(last.height);
+            let screen_from = self.rows.row_at(self.source.place_of(screen_from));
+            (screen_from + height).min(written + empty)
+        });
+        let len = as_before.max(written).max(height);
         Arc::make_mut(&mut self.rows).set_len(len);
     }
 
-    fn under_last_screen(&self) -> usize {
-        let last = self.source.place_of(self.source.len() - 1 - self.under);
+    fn under_last_screen(&self, last: LastScreen) -> usize {
+        let last = self.source.place_of(self.source.len() - 1 - last.under);
         (self.rows.len() - 1).saturating_sub(self.rows.row_at(last))
     }
 
@@ -115,7 +141,7 @@ impl Kept {
 
     /// How many cells wide the history is that the daemon may still have beyond the rows, or `None` when there is no more to ask for.
     pub(crate) fn asks_for(&self) -> Option<u16> {
-        (!self.whole).then_some(self.screen.1)
+        (!self.whole).then_some(self.source.cols())
     }
 
     /// The rows laid out for the pane, from the oldest on.
@@ -140,8 +166,10 @@ impl Kept {
 
     /// Whether the rows in view are those of the last screen, row by row.
     pub fn shows_last_screen(&self) -> bool {
-        (self.height, self.rows.cols()) == self.screen
-            && self.below.get() == self.under_last_screen()
+        self.last.is_some_and(|last| {
+            (self.height, self.rows.cols()) == (last.height, last.cols)
+                && self.below.get() == self.under_last_screen(last)
+        })
     }
 
     /// A grid showing the rows in view.
@@ -153,6 +181,23 @@ impl Kept {
     pub fn screen_text(&self) -> ScreenText {
         self.rows.screen_text(self.top(), self.height)
     }
+}
+
+/// Whether `history` reads as `screen` does where it has `under` rows left below that.
+// Not taken for granted, because a session that ended while the connection was down went on after the last screen that arrived.
+fn has_screen(history: &History, screen: &History, under: usize) -> bool {
+    // Laid out for the screen, because text past its edge would be written over by the next row and not be missed.
+    let rows = history.laid_out(screen.cols());
+    let Some(top) = rows.len().checked_sub(screen.len() + under) else {
+        return false;
+    };
+    let height = u16::try_from(screen.len()).unwrap_or(u16::MAX);
+    let there = rows.screen_text(top, height).rows;
+    let here = screen.text().rows;
+    there
+        .iter()
+        .zip(&here)
+        .all(|(there, here)| there.reads_as(here))
 }
 
 /// The rows of `history` as the daemon has it, laid out like those `kept`, or these when there are fewer of the others.
@@ -356,10 +401,56 @@ mod tests {
     }
 
     #[test]
-    fn a_history_too_short_for_the_last_screen_is_left_out() {
+    fn a_history_without_any_rows_is_left_out() {
         let mut kept = kept(3, 4, b"1\r\n2\r\n3");
         kept.take_up(Arc::new(History::default()), 0);
         assert_eq!(shown(&kept), ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn a_history_that_went_on_past_the_screen_is_shown_to_its_end() {
+        for under in [0, 1, 9] {
+            let mut kept = kept(2, 4, b"b\r\nc");
+            kept.take_up(letters(), under);
+            assert_eq!(shown(&kept), ["e", "f"], "{under}");
+            assert!(!kept.shows_last_screen(), "{under}");
+            kept.scroll(Scroll::StepUp);
+            assert_eq!(shown(&kept), ["d", "e"], "{under}");
+        }
+    }
+
+    #[test]
+    fn a_history_that_went_on_is_shown_even_when_it_is_shorter_than_the_screen() {
+        let mut kept = kept(8, 4, b"a\r\nb");
+        kept.take_up(letters(), 0);
+        assert_eq!(shown(&kept), ["a", "b", "c", "d", "e", "f", "", ""]);
+        assert!(!kept.shows_last_screen());
+    }
+
+    #[test]
+    fn a_history_shorter_than_the_screen_may_end_in_it_all_the_same() {
+        let mut kept = kept(8, 4, b"a\r\nb\r\nc\r\nd\r\ne\r\nf");
+        kept.take_up(letters(), 0);
+        assert!(kept.shows_last_screen());
+    }
+
+    #[test]
+    fn the_empty_rows_that_end_a_history_that_went_on_leave_its_text_in_view() {
+        let rows = ["a", "b", "c", "", "", ""].map(|row| (row, false));
+        let mut kept = kept(2, 4, b"a\r\nb");
+        kept.take_up(Arc::new(history(4, &rows)), 0);
+        assert_eq!(shown(&kept), ["b", "c"]);
+        kept.resize(3, 4);
+        assert_eq!(shown(&kept), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn rows_cut_off_at_the_edge_of_the_screen_are_not_those_of_the_history() {
+        let mut kept = kept(2, 4, b"abcd\r\nxyz");
+        let rows = [("abcdef", false), ("xyz", false)];
+        kept.take_up(Arc::new(history(4, &rows)), 0);
+        assert_eq!(shown(&kept), ["ef", "xyz"]);
+        assert!(!kept.shows_last_screen());
     }
 
     #[test]
