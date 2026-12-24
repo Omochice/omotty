@@ -128,10 +128,10 @@ mod tests {
     use crate::app::fake_strip_store::left_behind;
     use crate::app::pane::Pane;
     use crate::app::strip_app::rig::{
-        ALT, App, FakeTerminals, Log, Refused, app_running_a_command, app_with, app_with_drop_down,
+        ALT, FakeTerminals, Log, Refused, app_running_a_command, app_with, app_with_drop_down,
         app_with_pages, app_with_two_terminals, ask, chord, create_in, desktop, end_session,
         focus_dashboard, here, hold_escape, home, last_start, lost, open_page, press, press_enter,
-        press_escape, report_cwd, run_make, settings, stroke, typed,
+        press_escape, report_cwd, run_make, settings, stroke, told, typed,
     };
     use crate::app::strip_app::{Flow, KeyFailed, StripApp};
     use crate::domain::key_input::{Key, KeyInput};
@@ -176,16 +176,6 @@ mod tests {
         end_session(&mut app, pane, lost(false));
         press_enter(&mut app);
         assert_eq!(last_start(&log), Some(create_in("/srv/work")));
-    }
-
-    /// What the user is told over the focused terminal.
-    fn told(app: &App) -> Option<String> {
-        match app.strip().focused() {
-            Some(Pane::Terminal {
-                control, origin, ..
-            }) => origin.notice(control),
-            _ => None,
-        }
     }
 
     #[test]
