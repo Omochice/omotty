@@ -244,9 +244,9 @@ pub fn read_field(request: FieldRequest) -> String {
     format!("({READ_FIELD})({})", request.number())
 }
 
-/// Takes note of whether the field [`read_field`] kept still holds the text that was read, for [`write_field`].
+/// Takes note of whether the field [`read_field`] kept still holds the text that was read, for [`write_field`] and [`SETTLE_FIELD`].
 ///
-/// To be run before the page gains the focus, as a page may empty a field at that, which is no change the user made.
+/// To be run before the page gains or loses the focus, as a page may empty a field or tidy it up at that, which is no change the user made.
 pub const NOTE_FIELD: &str = concat!(
     r#"(() => {
   const kept = window.__omottyField;
@@ -255,6 +255,20 @@ pub const NOTE_FIELD: &str = concat!(
     r#"(kept.field)) kept.unchanged = "#,
     text_of!(),
     r#"(kept.field) === kept.text;
+})()"#
+);
+
+/// Has the text that the page made of the field [`read_field`] kept count as the one that was read, unless [`NOTE_FIELD`] found another there before.
+///
+/// To be run once the page has lost the focus.
+pub const SETTLE_FIELD: &str = concat!(
+    r#"(() => {
+  const kept = window.__omottyField;
+  if (!kept || !kept.unchanged) return;
+  kept.text = "#,
+    text_of!(),
+    r#"(kept.field);
+  kept.unchanged = false;
 })()"#
 );
 

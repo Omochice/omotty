@@ -81,6 +81,8 @@ pub(crate) struct Shared {
     pub moving_focus: Rc<RefCell<HashSet<InputEventId>>>,
     /// The requests for the text of a field, which wait for those clicks and keys.
     pub field_reads: Rc<FieldReads<InputEventId>>,
+    /// Whether the page has held the focus ever since it was asked for the text of a field.
+    pub field_just_read: Rc<Cell<bool>>,
     /// The page this one asks for, until the app opens it; dropping it tells the page that none opened.
     pub requested: Rc<Cell<Option<CreateNewWebViewRequest>>>,
 }
@@ -174,7 +176,16 @@ impl WebPage {
 
     /// Tells the page whether its column holds the focus, which decides whether it shows a caret and takes keys.
     pub fn set_focused(&self, focused: bool) {
+        // Many pages tidy a field up when it loses the focus, as it does to the editor, and that is no change the user made.
+        // Only the first loss counts, because the user can come back and type in the field before a later one.
+        let tidies = !focused && self.webview.focused() && self.shared.field_just_read.take();
+        if tidies {
+            self.evaluate(scripts::NOTE_FIELD, |_| {});
+        }
         self.webview.set_focused(focused);
+        if tidies {
+            self.evaluate(scripts::SETTLE_FIELD, |_| {});
+        }
     }
 
     /// Resizes the page to `size`, in device pixels; an empty side is widened to one pixel, which Servo accepts.
@@ -368,6 +379,7 @@ impl Page for WebPage {
     }
 
     fn read_field(&self, request: FieldRequest) {
+        self.shared.field_just_read.set(true);
         if let Some(request) = self.shared.field_reads.ask(request) {
             read_field(&self.webview, self.pane, &self.events, request);
         }
