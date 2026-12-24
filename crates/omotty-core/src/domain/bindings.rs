@@ -33,11 +33,14 @@ impl<A: Copy> Bindings<A> {
         });
     }
 
-    /// What `chord` asks for, if it is bound.
+    /// What `chord` asks for, if it is bound by its key or by the text that types with Shift.
+    ///
+    /// Of several bindings it answers to, the one made last counts.
+    // Going by the text first or by the key first would each let a chord bound from the start hide one the user chose.
     pub fn action(&self, chord: Chord<'_>) -> Option<A> {
         self.bound
             .iter()
-            .find(|(modifiers, key, _)| (*modifiers, key.as_str()) == (chord.modifiers, chord.key))
+            .rfind(|(modifiers, key, _)| answers_to(chord, *modifiers, key))
             .map(|&(_, _, action)| action)
     }
 
@@ -48,6 +51,16 @@ impl<A: Copy> Bindings<A> {
             .iter()
             .map(|(modifiers, key, _)| Chord::new(*modifiers, key))
     }
+}
+
+/// Whether pressing `chord` is a press of `key` with `modifiers`, where Shift may go unnamed beside a text that is only typed with it.
+fn answers_to(chord: Chord<'_>, modifiers: Modifiers, key: &str) -> bool {
+    let by_key = (modifiers, key) == (chord.modifiers, chord.key);
+    let held = Modifiers {
+        shift: true,
+        ..modifiers
+    };
+    by_key || (chord.shifted == Some(key) && held == chord.modifiers)
 }
 
 #[cfg(test)]

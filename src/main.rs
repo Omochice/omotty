@@ -27,6 +27,7 @@ use omotty_core::app::strip_app::{Flow, KeyFailed, Past, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
 use omotty_core::domain::axis::Axis;
 use omotty_core::domain::settings::Settings;
+use omotty_core::domain::strip_keys::Chord;
 use omotty_core::port::desktop::Desktop;
 use omotty_core::port::event::AppEvent;
 use omotty_felis::daemon::Daemon;
@@ -36,7 +37,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::ModifiersState;
+use winit::keyboard::{Key, ModifiersState};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use winit::window::{Window, WindowAttributes, WindowId};
 
@@ -44,7 +45,7 @@ use crate::cli::Invocation;
 use crate::default_browser::SystemBrowser;
 use crate::draft_files::DraftFiles;
 use crate::event_loop_sink::EventLoopSink;
-use crate::input::chord::chord;
+use crate::input::chord::{chord, shifted};
 use crate::input::key_input::key_stroke;
 use crate::request::serve::serve;
 use crate::request::sockets::{self, SocketFile};
@@ -301,12 +302,40 @@ fn window_attributes(look: &look::Look) -> WindowAttributes {
     attributes
 }
 
-/// Hands a key press or release to `app`.
+/// Whether Alt picks other characters in `window` now, rather than being a modifier alone.
+fn alt_composes(window: &Window) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{OptionAsAlt, WindowExtMacOS as _};
+        window.option_as_alt() == OptionAsAlt::None
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+/// The chord that `event` in `window` makes, `key` being the key of it without modifiers.
+fn pressed_chord<'a>(
+    key: &'a Key,
+    event: &'a KeyEvent,
+    modifiers: ModifiersState,
+    window: &Window,
+) -> Option<Chord<'a>> {
+    Some(Chord {
+        shifted: shifted(&event.logical_key, modifiers, alt_composes(window)),
+        ..chord(key, modifiers)?
+    })
+}
+
+/// Hands a key press or release in `window` to `app`.
 ///
 /// # Errors
 /// Fails when the press asks for a column that cannot be opened, or for a copy or paste that is refused.
 fn key(
     app: &mut WindowApp,
+    window: &Window,
     event: &KeyEvent,
     modifiers: ModifiersState,
 ) -> Result<Flow, KeyFailed<anyhow::Error, anyhow::Error, arboard::Error>> {
@@ -316,7 +345,7 @@ fn key(
         return Ok(Flow::Continue);
     }
     let key = event.key_without_modifiers();
-    app.key(chord(&key, modifiers), &stroke)
+    app.key(pressed_chord(&key, event, modifiers, window), &stroke)
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -453,7 +482,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                match key(&mut running.app, &event, running.modifiers) {
+                match key(&mut running.app, &running.window, &event, running.modifiers) {
                     Ok(Flow::Continue) => running.window.request_redraw(),
                     Ok(Flow::Quit) => self.shut_down(event_loop),
                     Err(failed) => running.tell(&failed.to_string()),
@@ -481,7 +510,7 @@ impl Running {
         let key = event.key_without_modifiers();
         !event.state.is_pressed()
             || self.app.may_be_typed(
-                chord(&key, self.modifiers),
+                pressed_chord(&key, event, self.modifiers, &self.window),
                 &key_stroke(event, self.modifiers),
             )
     }
