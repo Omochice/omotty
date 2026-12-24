@@ -1,21 +1,17 @@
 //! Turns the ways to scroll a terminal into requests to the daemon, which holds the history and says what of it is shown.
 
 use felis_protocol::messages::{InputMsg, PromptJump as WireJump};
-use omotty_core::domain::scroll::{PromptJump, Scroll};
+use omotty_core::domain::scroll::{Distance, PromptJump, Scroll};
 
 /// The request that scrolls a terminal of `rows` rows as `scroll` says.
 ///
 /// Steps are counted by the daemon from where it has the terminal, so that several sent before the first is answered add up.
 pub(crate) fn request(scroll: Scroll, rows: u16) -> InputMsg {
-    let half = i32::from(rows / 2).max(1);
-    match scroll {
-        Scroll::StepUp => InputMsg::ViewportStep { rows: 1 },
-        Scroll::StepDown => InputMsg::ViewportStep { rows: -1 },
-        Scroll::HalfPageUp => InputMsg::ViewportStep { rows: half },
-        Scroll::HalfPageDown => InputMsg::ViewportStep { rows: -half },
+    match scroll.distance(rows) {
+        Distance::Rows(rows) => InputMsg::ViewportStep { rows },
         // The daemon stops at the oldest row it has.
-        Scroll::Top => to(u32::MAX),
-        Scroll::Bottom => to(0),
+        Distance::ToTop => to(u32::MAX),
+        Distance::ToBottom => to(0),
     }
 }
 
@@ -41,17 +37,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn half_a_page_is_half_the_rows_but_never_none() {
-        for (rows, half) in [(24, 12), (25, 12), (1, 1)] {
-            assert_eq!(
-                request(Scroll::HalfPageUp, rows),
-                InputMsg::ViewportStep { rows: half }
-            );
-            assert_eq!(
-                request(Scroll::HalfPageDown, rows),
-                InputMsg::ViewportStep { rows: -half }
-            );
-        }
+    fn a_step_up_is_one_towards_the_oldest_row() {
+        assert_eq!(
+            request(Scroll::StepUp, 24),
+            InputMsg::ViewportStep { rows: 1 }
+        );
     }
 
     #[test]
