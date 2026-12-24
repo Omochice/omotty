@@ -38,16 +38,29 @@ pub(super) enum Over {
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
-    /// Whether the press `stroke`, whose chord is `chord`, is to be typed into a prompt when one is open.
+    /// Whether the press `stroke`, whose chord is `chord`, is to be typed into the prompt that is open, if one is.
     ///
-    /// A chord of the strip is not, unless a column is looked for, and neither is a key held on from a press that went elsewhere, such as the one that opened the prompt.
+    /// A chord of the strip is not, unless a column is looked for, and neither is the press that opens the prompt or a key held on from one that went elsewhere.
     /// To be asked before [`Self::key`] is handed the press.
     pub fn may_be_typed(&self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> bool {
         // An input method keeps the presses it makes use of to itself, such as the first ones of Backspace, which then edits on.
         let edits_on = !self.pressed.contains_key(&stroke.code)
             && !matches!(stroke.input.key, Key::Enter | Key::Escape);
-        self.listener_to(chord) != Listener::Strip
+        self.takes_text()
+            && self.strip_action(chord).is_none()
             && (edits_on || !self.is_left_over(chord, stroke))
+    }
+
+    /// Whether what the user types goes into a prompt or the finder rather than to a pane.
+    fn takes_text(&self) -> bool {
+        matches!(
+            self.listener(),
+            Listener::Finder
+                | Listener::Pane {
+                    over: Some(Over::Prompt),
+                    ..
+                }
+        )
     }
 
     /// What the keys go to now.
@@ -208,9 +221,20 @@ mod tests {
         for key in ["h", "j", "k", "l"] {
             assert_eq!(typed_as(&app, ALT, key), [false; 2], "{key}");
         }
-        assert!(typed_as(&app, ALT, "q")[0]);
         press(&mut app, ALT, "g");
         assert!(typed_as(&app, ALT, "h")[0]);
+    }
+
+    #[test]
+    fn the_press_that_opens_a_prompt_is_not_typed_into_it() {
+        let (mut app, _log, _pages) = app_with_pages(&[]);
+        assert_eq!(typed_as(&app, PLAIN, "a"), [false; 2]);
+        open_page(&mut app);
+        assert_eq!(typed_as(&app, PLAIN, "o"), [false; 2]);
+        press(&mut app, PLAIN, "o");
+        assert!(typed_as(&app, PLAIN, "a")[0]);
+        assert!(typed_as(&app, ALT, "q")[0]);
+        assert_eq!(typed_as(&app, ALT, "h"), [false; 2]);
     }
 
     #[test]
