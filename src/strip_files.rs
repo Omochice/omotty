@@ -78,9 +78,14 @@ impl StripFiles {
 
 impl StripStore for StripFiles {
     fn recall(&mut self) -> Recalled {
-        self.claim().unwrap_or_else(|err| Recalled {
-            problems: vec![format!("the columns will not be remembered: {err:#}")],
-            ..Recalled::default()
+        self.claim().unwrap_or_else(|err| {
+            // The files claimed until then hold columns nobody was given, which keeping others would destroy.
+            self.own = None;
+            self.taken_over.clear();
+            Recalled {
+                problems: vec![format!("the columns will not be remembered: {err:#}")],
+                ..Recalled::default()
+            }
         })
     }
 
@@ -318,6 +323,23 @@ mod tests {
             assert_eq!(files.keep(&strip(1)), Ok(()));
         }
         let _ = fs::remove_file(&scratch.0);
+    }
+
+    #[test]
+    fn a_window_that_cannot_take_over_every_file_leaves_them_all_as_they_were() {
+        let scratch = Scratch::new("halfway");
+        let (mut first, _) = scratch.window();
+        first.keep(&strip(1)).unwrap();
+        drop(first);
+        let no_lock = scratch.0.join("1.lock");
+        fs::create_dir(&no_lock).unwrap();
+        let (mut second, recalled) = scratch.window();
+        assert_eq!(recalled.strips, []);
+        assert_eq!(recalled.problems.len(), 1, "{recalled:?}");
+        assert_eq!(second.keep(&strip(2)), Ok(()));
+        drop(second);
+        fs::remove_dir(&no_lock).unwrap();
+        assert_eq!(scratch.window().1.strips, [strip(1)]);
     }
 
     #[test]
