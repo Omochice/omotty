@@ -211,6 +211,7 @@ mod tests {
         stroke, told,
     };
     use crate::app::strip_app::{KeyFailed, Past, StripApp};
+    use crate::domain::parked_sessions::ListedSession;
     use crate::domain::parked_sessions::tests::listed;
     use crate::domain::strip::{Column, Share};
     use crate::domain::strip_keys::Modifiers;
@@ -259,6 +260,15 @@ mod tests {
         parked: &[u128],
         pages: &Shared<PageLog>,
     ) -> (App, Shared<Log>, Vec<String>) {
+        app_from(store, Some(listed(parked)), pages)
+    }
+
+    /// The same, started with the `sessions` the daemon has, if it could be asked.
+    fn app_from(
+        store: &Shared<StoreLog>,
+        sessions: Option<Vec<ListedSession>>,
+        pages: &Shared<PageLog>,
+    ) -> (App, Shared<Log>, Vec<String>) {
         let log: Shared<Log> = Rc::default();
         let (app, problems) = StripApp::start(
             FakeTerminals(Rc::clone(&log)),
@@ -269,7 +279,7 @@ mod tests {
             here(),
             Past {
                 store: Box::new(FakeStripStore(Rc::clone(store))),
-                sessions: Some(listed(parked)),
+                sessions,
             },
         )
         .unwrap_or_else(|_| panic!("the fake opens every terminal"));
@@ -286,6 +296,12 @@ mod tests {
         };
         store.kept.clear();
         last
+    }
+
+    /// What `store` was asked to keep last.
+    fn last_kept(store: &Shared<StoreLog>) -> SavedStrip {
+        let kept = store.borrow().kept.last().cloned();
+        kept.expect("nothing was kept")
     }
 
     #[test]
@@ -308,7 +324,7 @@ mod tests {
         assert_eq!(again.strip().columns()[2].share, Share::TwoThirds);
         again.settle_all_pages();
         again.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept, [left]);
+        assert_eq!(last_kept(&store), left);
     }
 
     #[test]
@@ -322,7 +338,7 @@ mod tests {
         press(&mut app, ALT, "h");
         app.keep_columns().unwrap();
         assert_eq!(store.borrow().kept.len(), 2);
-        assert_eq!(store.borrow().kept[1].focused, 1);
+        assert_eq!(last_kept(&store).focused, 1);
     }
 
     #[test]
@@ -330,16 +346,16 @@ mod tests {
         let store: Shared<StoreLog> = Rc::default();
         let (mut app, log, _) = app_that_recalls(&store, &[], &Rc::default());
         app.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept[0].columns.len(), 1);
-        assert_eq!(store.borrow().kept[0].focused, 0);
+        assert_eq!(last_kept(&store).columns.len(), 1);
+        assert_eq!(last_kept(&store).focused, 0);
         log.borrow().sessions[0].set(Some(9));
         app.keep_columns().unwrap();
         let shell = SavedPane::Terminal(SavedTerminal {
             directory: Some(PathBuf::from("/home/me")),
             ..SavedTerminal::of(9)
         });
-        assert_eq!(store.borrow().kept[1].columns[1].item, shell);
-        assert_eq!(store.borrow().kept[1].focused, 1);
+        assert_eq!(last_kept(&store).columns[1].item, shell);
+        assert_eq!(last_kept(&store).focused, 1);
     }
 
     #[test]
@@ -355,7 +371,7 @@ mod tests {
         assert_eq!(again.strip().len(), 2);
         assert!(again.drop_down().is_none());
         again.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept, [left]);
+        assert_eq!(last_kept(&store), left);
         press(&mut again, ALT, "t");
         assert_eq!(again.drop_down().and_then(Pane::session), Some(7));
     }
@@ -367,12 +383,12 @@ mod tests {
         app.settings.bring_back_within = MINUTE;
         press(&mut app, CMD, "w");
         app.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept[0].closing, [SavedTerminal::of(2)]);
+        assert_eq!(last_kept(&store).closing, [SavedTerminal::of(2)]);
         let start = Instant::now();
         app.end_closed(start);
         app.end_closed(start + MINUTE);
         app.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept[1].closing, []);
+        assert_eq!(last_kept(&store).closing, []);
     }
 
     #[test]
@@ -406,7 +422,7 @@ mod tests {
         end_session(&mut app, pane, lost(true));
         press(&mut app, CMD, "w");
         app.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept[0].closing, []);
+        assert_eq!(last_kept(&store).closing, []);
     }
 
     #[test]
@@ -424,11 +440,11 @@ mod tests {
             command: Some(command),
             directory: Some(PathBuf::from("/srv")),
         });
-        assert_eq!(store.borrow().kept[0].columns[2].item, running);
+        assert_eq!(last_kept(&store).columns[2].item, running);
         let (pane, _) = log.borrow().opened[1];
         end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         app.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept[1].columns.len(), 2);
+        assert_eq!(last_kept(&store).columns.len(), 2);
     }
 
     #[test]
@@ -453,7 +469,7 @@ mod tests {
             )
         );
         app.keep_columns().unwrap();
-        let kept = store.borrow().kept[0].columns.last().unwrap().item.clone();
+        let kept = last_kept(&store).columns.last().unwrap().item.clone();
         assert!(matches!(kept, SavedPane::Terminal(terminal) if terminal.command.is_some()));
         press_enter(&mut app);
         assert_eq!(log.borrow().opened[2], (command, run_make()));
@@ -464,9 +480,8 @@ mod tests {
 
     /// The page kept last in `store`, and whether it had settled.
     fn kept_page(store: &Shared<StoreLog>) -> (String, bool) {
-        let store = store.borrow();
-        let columns = &store.kept.last().expect("nothing was kept").columns;
-        let page = columns.iter().find_map(|column| match &column.item {
+        let mut columns = last_kept(store).columns.into_iter();
+        let page = columns.find_map(|column| match column.item {
             SavedPane::Page(page) => Some((page.url.to_string(), page.settled)),
             _ => None,
         });
@@ -677,6 +692,49 @@ mod tests {
         assert_eq!(keep_after("2", Some("full")), Ok(()));
         assert_eq!(keep_after("1", None), Ok(()));
         assert_eq!(keep_after("2", Some("full")), Err("full".to_owned()));
+    }
+
+    /// A store that recalls a window of a page that had settled and the terminal of session 1.
+    fn store_with_a_settled_page() -> Shared<StoreLog> {
+        let page = SavedPane::Page(SavedPage {
+            url: home(),
+            settled: true,
+        });
+        let half = |item| Column {
+            item,
+            share: Share::Half,
+        };
+        let store: Shared<StoreLog> = Rc::default();
+        store.borrow_mut().recalled.strips = vec![SavedStrip {
+            columns: vec![half(page), half(SavedPane::attached_to(1))],
+            ..SavedStrip::default()
+        }];
+        store
+    }
+
+    #[test]
+    fn a_page_is_kept_as_unsettled_before_the_start_that_loads_it_is_over() {
+        let store = store_with_a_settled_page();
+        let _ = app_that_recalls(&store, &[1], &Rc::default());
+        assert_eq!(kept_page(&store), (home().to_string(), false));
+    }
+
+    #[test]
+    fn a_start_that_cannot_ask_for_the_sessions_keeps_the_terminals_it_recalled() {
+        let store = store_with_a_settled_page();
+        let _ = app_from(&store, None, &Rc::default());
+        let sessions: Vec<u128> = last_kept(&store).sessions().collect();
+        assert_eq!(sessions, [1]);
+    }
+
+    #[test]
+    fn a_window_whose_columns_cannot_be_kept_starts_all_the_same_and_says_so_once() {
+        let store = store_with_a_settled_page();
+        store.borrow_mut().refusal = Some("full".to_owned());
+        let (mut app, _, problems) = app_that_recalls(&store, &[1], &Rc::default());
+        assert_eq!(problems, ["full"]);
+        assert_eq!(shown_sessions(&app), [Some(1)]);
+        assert_eq!(app.keep_columns(), Ok(()));
     }
 
     #[test]

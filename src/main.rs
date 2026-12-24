@@ -208,7 +208,7 @@ impl App {
         for problem in &problems {
             eprintln!("omotty: {problem}");
         }
-        let (mut app, not_back) = StripApp::start(
+        let (mut app, start_problems) = StripApp::start(
             spawner,
             browser,
             SystemClipboard::default(),
@@ -224,14 +224,14 @@ impl App {
                 sessions,
             },
         )?;
-        for problem in &not_back {
+        for problem in &start_problems {
             eprintln!("omotty: {problem}");
         }
         // Said before the first frame, as the size a window opens with is not sure to come as an event ahead of it.
         app.window_resized(size.width, size.height);
         // Asked for as well as followed, because `WindowEvent::Focused` tells of changes only.
         app.set_window_focused(window.has_focus());
-        for problem in problems.iter().chain(&not_back) {
+        for problem in problems.iter().chain(&start_problems) {
             app.notice_mut().tell(problem, Instant::now());
         }
         status_feed::watch(self.runtime.handle(), self.events.clone());
