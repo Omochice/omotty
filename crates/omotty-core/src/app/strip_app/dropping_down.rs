@@ -147,6 +147,19 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_column_and_going_back_put_the_terminal_over_the_columns_away() {
+        for (modifiers, key) in [(ALT_SHIFT, "h"), (ALT, "a")] {
+            let (mut app, _log) = app_with(&[1, 2]);
+            press(&mut app, ALT, "h");
+            press(&mut app, ALT, "l");
+            press(&mut app, ALT, "t");
+            assert!(app.drop_down().is_some(), "{key}");
+            press(&mut app, modifiers, key);
+            assert!(app.drop_down().is_none(), "{key}");
+        }
+    }
+
+    #[test]
     fn a_chord_that_finds_nothing_to_do_among_the_columns_leaves_the_terminal_over_them_in_sight() {
         let cmd_shift = Modifiers { shift: true, ..CMD };
         for (modifiers, key) in [
@@ -226,9 +239,28 @@ mod tests {
         press(&mut app, Modifiers::default(), "j");
         press_enter(&mut app);
         assert_eq!(app.drop_down().and_then(Pane::id), Some(over));
+        assert!(listed(&mut app).contains(&over));
         app.focus_dashboard();
         app.focus_pane(over);
         assert_eq!(app.drop_down().and_then(Pane::id), Some(over));
+    }
+
+    #[test]
+    fn a_result_in_the_terminal_over_the_columns_is_seen_by_typing_there_however_it_came_up() {
+        for picked in [false, true] {
+            let (mut app, log) = app_with_drop_down();
+            let (over, _) = log.borrow().opened[1];
+            press(&mut app, ALT, "t");
+            report(&mut app, 7, "done");
+            if picked {
+                app.focus_pane(over);
+            } else {
+                press(&mut app, ALT, "t");
+            }
+            assert_eq!(shown_state(&mut app), Some(State::Done), "{picked}");
+            press(&mut app, Modifiers::default(), "a");
+            assert_eq!(shown_state(&mut app), None, "{picked}");
+        }
     }
 
     #[test]
