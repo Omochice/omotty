@@ -287,6 +287,20 @@ mod tests {
     }
 
     #[test]
+    fn unbinding_a_chord_gives_its_press_back_by_whichever_name_it_goes() {
+        // The key of the plus on American keyboards, which makes the text larger from the start by either name.
+        let press = Chord {
+            shifted: Some("+"),
+            ..Chord::new(Modifiers { shift: true, ..CMD }, "=")
+        };
+        for written in ["cmd+shift+=", "cmd++"] {
+            let mut keys = Keys::default();
+            keys.set(KeyPlace::Strip, written, UNBIND).unwrap();
+            assert_eq!(keys.strip.action(press), None, "{written}");
+        }
+    }
+
+    #[test]
     fn each_place_has_its_own_keys_and_actions() {
         let mut keys = Keys::default();
         keys.set(KeyPlace::Terminal, "alt+v", "copy-mode").unwrap();
