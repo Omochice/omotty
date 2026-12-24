@@ -89,11 +89,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Takes the text back from the editor, which has ended and `failed` or not, and puts it in the field when it changed.
+    ///
+    /// Called while the editor is still held, because the focus goes to the page only from an editor in sight.
     pub(super) fn edited(&mut self, failed: bool) {
         let Some(edit) = self.edit.take() else {
             return;
         };
-        self.focus_pane(edit.page);
+        // The user may have gone elsewhere since the text was saved.
+        if self.workspace.drop_down().shown_slot() == Some(Slot::Editor) {
+            self.focus_pane(edit.page);
+        }
         let text = match self.desktop.editor.read(&edit.draft) {
             Ok(text) => without_added_break(&edit.before, text),
             Err(problem) => {
@@ -292,6 +297,20 @@ mod tests {
         editing.answer(true);
         assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
         assert_eq!(editing.told(), None);
+    }
+
+    #[test]
+    fn a_text_edited_out_of_sight_is_put_back_and_leaves_the_focus() {
+        let mut editing = editing();
+        press(&mut editing.app, ALT, "h");
+        let (terminal, _) = editing.log.borrow().opened[0];
+        assert_eq!(editing.focused(), Some(terminal));
+        editing.end("new", false);
+        assert_eq!(
+            editing.pages.borrow().calls,
+            [Call::WriteField("new".to_owned())]
+        );
+        assert_eq!(editing.focused(), Some(terminal));
     }
 
     #[test]
