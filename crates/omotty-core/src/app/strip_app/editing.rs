@@ -9,7 +9,7 @@ use crate::app::pane::Pane;
 use crate::domain::pane_id::PaneId;
 use crate::port::clipboard::Clipboard;
 use crate::port::editor::Draft;
-use crate::port::pages::{Page as _, Pages};
+use crate::port::pages::{FieldOutcome, Page as _, Pages};
 use crate::port::terminals::{Start, Terminals};
 
 /// Why a text is in no field when its page was closed.
@@ -150,14 +150,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Lets go of the text `page` was given when the page has it, and leaves it where the user finds it otherwise.
-    pub(super) fn field_written(&mut self, page: PaneId, taken: bool) {
+    pub(super) fn field_written(&mut self, page: PaneId, outcome: FieldOutcome) {
         let Some(written) = self.take_written(page) else {
             return;
         };
-        if taken {
-            self.desktop.editor.discard(written.draft);
-        } else {
-            self.leave_on_clipboard(written, "the page may not have taken the text");
+        match outcome {
+            FieldOutcome::Taken => self.desktop.editor.discard(written.draft),
+            FieldOutcome::Refused => {
+                self.leave_on_clipboard(written, "the page may not have taken the text");
+            }
         }
     }
 
@@ -219,6 +220,7 @@ mod tests {
     };
     use crate::domain::pane_id::PaneId;
     use crate::port::event::AppEvent;
+    use crate::port::pages::FieldOutcome;
     use crate::port::terminals::{SessionEnd, Start};
 
     #[test]
@@ -276,10 +278,10 @@ mod tests {
             self.app.handle(AppEvent::FieldRead { pane, text });
         }
 
-        /// Has the page answer whether the text it was given is in its field.
-        fn answer(&mut self, taken: bool) {
+        /// Has the page answer what became of the text it was given.
+        fn answer(&mut self, outcome: FieldOutcome) {
             let pane = self.page;
-            self.app.handle(AppEvent::FieldWritten { pane, taken });
+            self.app.handle(AppEvent::FieldWritten { pane, outcome });
         }
 
         /// Ends the editor after it saved `text`.
@@ -316,7 +318,7 @@ mod tests {
             [Call::WriteField("new".to_owned())]
         );
         assert_eq!(editing.focused(), Some(editing.page));
-        editing.answer(true);
+        editing.answer(FieldOutcome::Taken);
         assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
         assert_eq!(editing.told(), None);
     }
@@ -383,7 +385,7 @@ mod tests {
         closed.end("new", false);
         let mut replaced = editing();
         replaced.end("new", false);
-        replaced.answer(false);
+        replaced.answer(FieldOutcome::Refused);
         for mut editing in [closed, replaced] {
             assert_eq!(editing.clipboard.borrow().copied, ["new"]);
             assert!(editing.told().unwrap().ends_with("on the clipboard"));
@@ -404,7 +406,7 @@ mod tests {
             let told = editing.told().unwrap();
             assert_eq!(told, "the page is gone, so it is on the clipboard");
             assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
-            editing.answer(false);
+            editing.answer(FieldOutcome::Refused);
             assert_eq!(editing.clipboard.borrow().copied, ["new"]);
         }
     }
@@ -420,7 +422,7 @@ mod tests {
             editing.told().as_deref(),
             Some("the page may not have taken the text before this one, so it is on the clipboard")
         );
-        editing.answer(true);
+        editing.answer(FieldOutcome::Taken);
         assert_eq!(editing.editor.borrow().discarded, [draft(1), draft(2)]);
         let pane = editing.page;
         editing.app.handle(AppEvent::PageClosed { pane });
@@ -432,7 +434,7 @@ mod tests {
         let mut editing = editing();
         editing.clipboard.borrow_mut().refuse_next = true;
         editing.end("new", false);
-        editing.answer(false);
+        editing.answer(FieldOutcome::Refused);
         assert!(editing.told().unwrap().ends_with("is in /drafts/1"));
         assert_eq!(editing.editor.borrow().discarded, []);
     }
