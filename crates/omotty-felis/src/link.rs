@@ -8,8 +8,8 @@ use anyhow::Context as _;
 use felis_client_core::env_base;
 use felis_client_core::local_socket::resolve_local_socket;
 use felis_client_core::{
-    AttachIntent, Carrier, CarrierConnection, CarrierReader, ConnectError, Connection, DialError,
-    ImageShadow, Offer, ReconnectError, Reconnector, ShadowScreen,
+    AttachIntent, Carrier, CarrierConnection, ConnectError, Connection, DialError, ImageShadow,
+    Offer, ReconnectError, Reconnector, ShadowScreen,
 };
 use felis_protocol::MessageKind;
 use felis_protocol::messages::{
@@ -21,6 +21,7 @@ use omotty_core::domain::parked_sessions::SESSION_TAG;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::{Command, Lost, SessionEnd, Start};
+use tokio::io::AsyncRead;
 use tokio::sync::{SetOnce, mpsc};
 use tokio::time::Instant;
 
@@ -90,7 +91,7 @@ pub(crate) async fn run(
         let served_since = Instant::now();
         // At the size the daemon has the session in rather than the one the pane asked for, as that is what the daemon goes on sending until it has heard of the other.
         mirror.expect_screen(opened.dims);
-        let broken = match serve(opened.conn, &mirror, &mut outbox, events).await {
+        let broken = match serve(opened, &mirror, &mut outbox, events).await {
             Served::Exited { failed } => return Some(SessionEnd::Exited { failed }),
             Served::TakenAway(reason) => {
                 return Some(SessionEnd::Lost(Lost {
@@ -123,6 +124,9 @@ struct Opened {
     conn: CarrierConnection,
     /// The size the daemon has the session in.
     dims: GridDims,
+    /// Whether the session's shell exited before the connection was made.
+    // The daemon does not say so again to a connection that asked for the session all the same.
+    exited: bool,
 }
 
 /// A connection that broke this soon after it was made counts against making another.
@@ -144,6 +148,7 @@ async fn redial(session: u128) -> Result<Opened, SessionEnd> {
         Ok(landed) => Ok(Opened {
             conn: landed.conn,
             dims: landed.attach.dims,
+            exited: landed.attach.exited,
         }),
         Err(ReconnectError::SessionGone(err)) if shell_exited(&err) => {
             Err(SessionEnd::Exited { failed: false })
@@ -266,6 +271,7 @@ async fn open(
             return Ok(Opened {
                 conn,
                 dims: info.dims,
+                exited: info.exited,
             });
         }
     };
@@ -281,6 +287,8 @@ async fn open(
     Ok(Opened {
         conn,
         dims: info.dims,
+        // One whose program is over this soon is told of like any other.
+        exited: false,
     })
 }
 
@@ -327,13 +335,14 @@ enum Served {
     Unwatched,
 }
 
-/// Mirrors what arrives over `conn` and writes what `outbox` asks for, until either ends.
+/// Mirrors what arrives over the connection `opened` and writes what `outbox` asks for, until either ends.
 async fn serve(
-    conn: CarrierConnection,
+    opened: Opened,
     mirror: &Mirror,
     outbox: &mut Outbox,
     events: &dyn EventSink,
 ) -> Served {
+    let Opened { conn, exited, .. } = opened;
     let Connection {
         mut reader,
         mut writer,
@@ -356,7 +365,7 @@ async fn serve(
         Served::Unwatched
     };
     let read = async {
-        let read = mirror_frames(&mut reader, &mut driver, mirror, events).await;
+        let read = mirror_frames(&mut reader, &mut driver, mirror, events, exited).await;
         read.unwrap_or_else(Served::Broken)
     };
     tokio::select! {
@@ -368,11 +377,13 @@ async fn serve(
 /// How long a connection that can no longer be written to is still read from.
 const LAST_WORDS: Duration = Duration::from_secs(1);
 
+/// Mirrors what arrives over `reader` until the session ends, which one that has `exited` before does with its last screen.
 async fn mirror_frames(
-    reader: &mut FrameReader<CarrierReader>,
+    reader: &mut FrameReader<impl AsyncRead + Unpin>,
     driver: &mut ClientDriver,
     mirror: &Mirror,
     events: &dyn EventSink,
+    exited: bool,
 ) -> anyhow::Result<Served> {
     while let Some(frame) = reader.next_frame().await? {
         let Incoming::Payload(payload) = driver.classify(&frame)? else {
@@ -390,6 +401,10 @@ async fn mirror_frames(
                 };
                 if let Some(text) = written.and_then(clipboard_text) {
                     let _ = events.send(AppEvent::ProgramCopied { text });
+                }
+                if exited && delivered.msg == GridMsg::RehydrateEnd {
+                    // Whether the program failed is not among what the daemon tells of a session it has.
+                    return Ok(Served::Exited { failed: false });
                 }
             }
             MessageKind::Image => {
@@ -431,9 +446,14 @@ fn clipboard_text(write: ClipboardWrite) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use felis_protocol::PROTOCOL_MINOR;
+    use felis_protocol::caps::ConnectionMode;
+    use felis_transport::FrameWriter;
+    use omotty_core::port::event_sink::Disconnected;
+
     use super::*;
     use crate::screen_text::screen_text;
-    use crate::screen_text::tests::{grid_with, mirrored};
+    use crate::screen_text::tests::{grid_with, mirrored, row_delta};
 
     fn dims(rows: u32, cols: u32) -> RequestedDims {
         RequestedDims {
@@ -552,6 +572,49 @@ mod tests {
         outbox.start_over();
         pane.send(typed(b'c')).unwrap();
         assert_eq!(outbox.next().await, Some(typed(b'c')));
+    }
+
+    /// An app that takes every event.
+    struct Listening;
+
+    impl EventSink for Listening {
+        fn send(&self, _: AppEvent) -> Result<(), Disconnected> {
+            Ok(())
+        }
+    }
+
+    /// Mirrors `messages` from a connection to a session that has `exited` or not, which the daemon closes after them.
+    async fn mirror_all(
+        messages: &[GridMsg],
+        mirror: &Mirror,
+        exited: bool,
+    ) -> anyhow::Result<Served> {
+        let mut sent = Vec::new();
+        let mut writer = FrameWriter::new(&mut sent, PROTOCOL_MINOR);
+        for message in messages {
+            writer.send(message).await?;
+        }
+        let mut driver = ClientDriver::client(ConnectionMode::Window);
+        driver.preface_done();
+        driver.handshake_done(ConnectionMode::Window);
+        driver.attached();
+        let mut reader = FrameReader::new(sent.as_slice());
+        mirror_frames(&mut reader, &mut driver, mirror, &Listening, exited).await
+    }
+
+    #[tokio::test]
+    async fn a_session_that_exited_before_ends_once_its_last_screen_is_there() {
+        let last = grid_with(1, 4, b"last");
+        let messages = [
+            GridMsg::RehydrateBegin,
+            row_delta(&last),
+            GridMsg::RehydrateEnd,
+        ];
+        let mirror = Mirror::new(1, 4);
+        let served = mirror_all(&messages, &mirror, true).await.unwrap();
+        assert!(matches!(served, Served::Exited { failed: false }));
+        assert_eq!(screen_text(mirror.screen().screen()).rows[0].cells.len(), 4);
+        assert!(mirror_all(&messages, &mirror, false).await.is_err());
     }
 
     #[test]
