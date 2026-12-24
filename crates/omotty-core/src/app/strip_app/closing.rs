@@ -284,6 +284,17 @@ mod tests {
     }
 
     #[test]
+    fn a_column_brought_back_puts_the_terminal_over_the_columns_away() {
+        let (mut app, _log, _pages) = app_that_brings_back(&[4, 5]);
+        press(&mut app, CMD, "w");
+        press(&mut app, ALT, "t");
+        assert!(app.drop_down().is_some());
+        press(&mut app, CMD_SHIFT, "t");
+        assert_eq!(app.strip().len(), 3);
+        assert!(app.drop_down().is_none());
+    }
+
+    #[test]
     fn a_terminal_can_be_closed_before_the_daemon_has_answered_for_it() {
         let (mut app, log) = app_with(&[4]);
         press(&mut app, CMD, "w");
