@@ -126,6 +126,8 @@ struct Running {
     strip: StripView,
     /// How opaque the backgrounds of the window are, from 0 to 1.
     opacity: f32,
+    /// Whether Option is Alt wherever it is not needed for typing text.
+    option_as_alt: bool,
     modifiers: ModifiersState,
     title: String,
     /// Kept for as long as the window is open, and nothing when programs cannot reach it.
@@ -154,6 +156,7 @@ impl App {
         let gpu = Gpu::new(window.clone(), look.translucent())?;
         let opacity = look.opacity();
         let lines_per_notch = look.lines_per_notch();
+        let option_as_alt = look.option_as_alt();
         let egui = egui_context::new(look.family());
         let egui_input = egui_winit::State::new(
             egui.clone(),
@@ -252,6 +255,7 @@ impl App {
             app,
             strip: StripView::new(opacity, lines_per_notch),
             opacity,
+            option_as_alt,
             modifiers: ModifiersState::default(),
             title: APP_TITLE.to_owned(),
             _socket: socket,
@@ -287,19 +291,29 @@ fn window_attributes(look: &look::Look) -> WindowAttributes {
     // The title bar stays as a transparent strip rather than going away with `with_decorations(false)`, because the strip is what lets the window be dragged without `with_movable_by_window_background`, which would also move the window on a drag inside a terminal.
     #[cfg(target_os = "macos")]
     let attributes = {
-        use winit::platform::macos::{OptionAsAlt, WindowAttributesExtMacOS as _};
+        use winit::platform::macos::WindowAttributesExtMacOS as _;
         attributes
-            .with_option_as_alt(if look.option_as_alt() {
-                OptionAsAlt::Both
-            } else {
-                OptionAsAlt::None
-            })
             .with_titlebar_buttons_hidden(true)
             .with_titlebar_transparent(true)
             .with_title_hidden(true)
             .with_fullsize_content_view(true)
     };
     attributes
+}
+
+/// Has Option be Alt in `window` if `as_alt`, and pick other characters otherwise.
+fn set_option_as_alt(window: &Window, as_alt: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{OptionAsAlt, WindowExtMacOS as _};
+        window.set_option_as_alt(if as_alt {
+            OptionAsAlt::Both
+        } else {
+            OptionAsAlt::None
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, as_alt);
 }
 
 /// Whether Alt picks other characters in `window` now, rather than being a modifier alone.
@@ -489,6 +503,11 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             _ => {}
+        }
+        // Here rather than before the loop sleeps, because the next key can come ahead of that, and winit reads Option when it does.
+        if let Some(running) = &mut self.running {
+            let as_alt = running.option_as_alt && !running.app.takes_text();
+            set_option_as_alt(&running.window, as_alt);
         }
     }
 }

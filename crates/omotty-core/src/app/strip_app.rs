@@ -1080,6 +1080,27 @@ mod tests {
     }
 
     #[test]
+    fn text_is_taken_by_a_prompt_or_the_finder_for_as_long_as_it_is_open() {
+        // Looking for a column, for text in a terminal, and for text on a page.
+        for (on_a_page, opened_by) in [
+            (false, (ALT, "g")),
+            (false, (CMD, "f")),
+            (true, (Modifiers::default(), "/")),
+        ] {
+            let (mut app, _log, _pages) = app_with_pages(&[]);
+            if on_a_page {
+                open_page(&mut app);
+            }
+            assert!(!app.takes_text(), "{opened_by:?}");
+            press(&mut app, opened_by.0, opened_by.1);
+            assert!(app.takes_text(), "{opened_by:?}");
+            app.dismiss_finder();
+            app.dismiss_prompt();
+            assert!(!app.takes_text(), "{opened_by:?}");
+        }
+    }
+
+    #[test]
     fn moving_the_focus_off_a_terminal_closes_the_prompt_over_it() {
         let (mut app, _log) = app_with(&[]);
         press(&mut app, ALT, "q");
