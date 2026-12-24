@@ -281,9 +281,19 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Acts on the prompt open over the pane that has the keys and closes it; nothing happens when no prompt is open.
-    pub fn submit_prompt(&mut self) {
+    pub fn submit_prompt(&mut self)
+    where
+        P::Error: fmt::Display,
+    {
         match self.workspace.focused_mut() {
-            Some(Pane::Page { view, control, .. }) => control.submit(view.as_ref()),
+            Some(Pane::Page { view, control, .. }) => {
+                if let PageAsks::Replace(url) = control.submit(view.as_ref())
+                    && let Err(err) = self.replace_focused_page(url)
+                {
+                    self.notice
+                        .tell_soon(format!("the page could not be opened: {err:#}"));
+                }
+            }
             Some(Pane::Terminal { control, .. }) => {
                 if let Some(copying) = control.copying_mut() {
                     copying.submit_prompt();
@@ -571,8 +581,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         if let Some(url) = follow {
             self.open_page(url).map_err(KeyFailed::Page)?;
         }
-        if asks == PageAsks::EditField {
-            self.edit_field();
+        match asks {
+            PageAsks::Nothing => {}
+            PageAsks::EditField => self.edit_field(),
+            PageAsks::Replace(url) => {
+                // The page may stay when no other can be opened, and a key still held must not try that over and over.
+                self.pressed.remove(&stroke.code);
+                self.replace_focused_page(url).map_err(KeyFailed::Page)?;
+            }
         }
         if let Some(picked) = picked {
             self.focus_pane(picked);

@@ -200,21 +200,22 @@ mod tests {
     use std::time::Instant;
 
     use crate::app::fake_clipboard::FakeClipboard;
-    use crate::app::fake_page::{Call, FakePages, PageLog};
+    use crate::app::fake_page::{Call, FakePages, NoPage, PageLog};
     use crate::app::fake_strip_store::{FakeStripStore, StoreLog, left_behind};
     use crate::app::page_control::blank;
     use crate::app::pane::Pane;
     use crate::app::strip_app::rig::{
         ALT, ALT_SHIFT, App, CMD, CMD_SHIFT, FakeTerminals, Log, MINUTE, Refused, Shared, app_with,
-        ask, create_in, desktop, end_session, here, hold, hold_enter, home, lost, open_page,
+        ask, create_in, desktop, end_session, enter, here, hold, hold_enter, home, lost, open_page,
         page_states, press, press_enter, report_cwd, run_make, settings, shown_sessions, starts,
-        told,
+        stroke, told,
     };
-    use crate::app::strip_app::{Past, StripApp};
+    use crate::app::strip_app::{KeyFailed, Past, StripApp};
     use crate::domain::parked_sessions::tests::listed;
     use crate::domain::strip::{Column, Share};
     use crate::domain::strip_keys::Modifiers;
     use crate::port::column_request::Wanted;
+    use crate::port::event::AppEvent;
     use crate::port::pages::Url;
     use crate::port::strip_store::{Recalled, SavedPage, SavedPane, SavedStrip, SavedTerminal};
     use crate::port::terminals::{SessionEnd, Start};
@@ -516,13 +517,54 @@ mod tests {
         press(&mut app, Modifiers::default(), "x");
         assert!(told_of_page(&app).is_some());
         pages.borrow_mut().calls.clear();
+        let columns = app.strip().len();
         press_enter(&mut app);
         hold_enter(&mut app);
-        assert_eq!(pages.borrow().calls, [Call::Load(home())]);
+        assert_eq!(pages.borrow().opened.len(), 3);
+        assert_eq!(pages.borrow().opened[2].1, home());
+        assert_eq!(pages.borrow().calls, []);
         assert_eq!(told_of_page(&app), None);
+        assert_eq!(app.strip().len(), columns);
+        *page_states(&pages)[2].url.borrow_mut() = Some(home());
         app.settle_pages(Instant::now());
         app.keep_columns().unwrap();
         assert_eq!(kept_page(&store), (home().to_string(), false));
+    }
+
+    #[test]
+    fn the_blank_page_is_closed_once_the_one_held_back_is_asked_for() {
+        let (mut app, _store, pages) = app_after_a_crash();
+        let (blank, _) = pages.borrow().opened[1].clone();
+        press_enter(&mut app);
+        assert_eq!(pages.borrow().closed, [blank]);
+        let columns = app.strip().len();
+        app.handle(AppEvent::PageClosed { pane: blank });
+        assert_eq!(app.strip().len(), columns);
+        assert_eq!(told_of_page(&app), None);
+    }
+
+    #[test]
+    fn a_page_held_back_that_cannot_be_opened_stays_so() {
+        let (mut app, _store, pages) = app_after_a_crash();
+        let refuse = || pages.borrow_mut().refuse_next_open = true;
+        let held_back = told_of_page(&app);
+        refuse();
+        let failed = app.key(None, &stroke(enter()));
+        assert_eq!(failed, Err(KeyFailed::Page(NoPage)));
+        hold_enter(&mut app);
+        assert_eq!(told_of_page(&app), held_back);
+        press(&mut app, Modifiers::default(), "o");
+        *app.prompt_mut().unwrap() = "https://other.test/".to_owned();
+        refuse();
+        app.submit_prompt();
+        app.notice_mut().keep_up(Instant::now());
+        assert_eq!(
+            app.notice().text(),
+            Some("the page could not be opened: no page")
+        );
+        assert_eq!(told_of_page(&app), held_back);
+        assert_eq!(pages.borrow().opened.len(), 2);
+        assert_eq!(pages.borrow().closed, []);
     }
 
     #[test]
@@ -530,10 +572,12 @@ mod tests {
         let (mut app, _store, pages) = app_after_a_crash();
         press(&mut app, Modifiers::default(), "r");
         hold(&mut app, Modifiers::default(), "r");
-        assert_eq!(pages.borrow().calls, [Call::Load(home())]);
+        assert_eq!(pages.borrow().opened.len(), 3);
+        assert_eq!(pages.borrow().opened[2].1, home());
+        assert_eq!(pages.borrow().calls, []);
         assert_eq!(told_of_page(&app), None);
         press(&mut app, Modifiers::default(), "r");
-        assert_eq!(pages.borrow().calls, [Call::Load(home()), Call::Reload]);
+        assert_eq!(pages.borrow().calls, [Call::Reload]);
     }
 
     #[test]
@@ -546,7 +590,7 @@ mod tests {
         app.keep_columns().unwrap();
         assert_eq!(kept_page(&store), (home().to_string(), false));
         press_enter(&mut app);
-        *page_states(&pages)[1].url.borrow_mut() = Some(home());
+        *page_states(&pages)[2].url.borrow_mut() = Some(home());
         app.settle_pages(start);
         app.keep_columns().unwrap();
         assert_eq!(kept_page(&store), (home().to_string(), false));
@@ -555,7 +599,17 @@ mod tests {
         assert_eq!(kept_page(&store), (home().to_string(), true));
         close_window(&store);
         let _ = app_that_recalls(&store, &[1], &pages);
-        assert_eq!(pages.borrow().opened[2].1, home());
+        assert_eq!(pages.borrow().opened[3].1, home());
+    }
+
+    #[test]
+    fn a_page_asked_for_is_settled_when_omotty_ends_in_good_order_before_it_arrives() {
+        let (mut app, store, pages) = app_after_a_crash();
+        press_enter(&mut app);
+        *page_states(&pages)[2].url.borrow_mut() = Some(home());
+        app.settle_all_pages();
+        app.keep_columns().unwrap();
+        assert_eq!(kept_page(&store), (home().to_string(), true));
     }
 
     #[test]
@@ -567,11 +621,9 @@ mod tests {
         *prompt = "https://other.test/".to_owned();
         app.submit_prompt();
         assert_eq!(told_of_page(&app), None);
-        app.settle_pages(Instant::now());
-        app.keep_columns().unwrap();
-        assert_eq!(kept_page(&store), ("https://other.test/".to_owned(), false));
-        let there = Url::parse("https://moved.test/").unwrap();
-        *page_states(&pages)[1].url.borrow_mut() = Some(there.clone());
+        let there = Url::parse("https://other.test/").unwrap();
+        assert_eq!(pages.borrow().opened[2].1, there);
+        *page_states(&pages)[2].url.borrow_mut() = Some(there.clone());
         app.settle_pages(Instant::now());
         app.keep_columns().unwrap();
         assert_eq!(kept_page(&store), (there.to_string(), false));
@@ -592,8 +644,8 @@ mod tests {
         }];
         let pages = Rc::default();
         let (mut app, _, _) = app_that_recalls(&store, &[], &pages);
-        *page_states(&pages)[0].url.borrow_mut() = Some(blank());
         press_enter(&mut app);
+        *page_states(&pages)[1].url.borrow_mut() = Some(blank());
         app.settle_pages(Instant::now());
         assert!(app.pages_settle_at().is_some());
     }
@@ -613,11 +665,10 @@ mod tests {
         let (mut app, _store, pages) = app_after_a_crash();
         app.settings.bring_back_within = MINUTE;
         press_enter(&mut app);
-        *page_states(&pages)[1].url.borrow_mut() = Some(home());
-        app.settle_pages(Instant::now());
+        *page_states(&pages)[2].url.borrow_mut() = Some(home());
         press(&mut app, CMD, "w");
         press(&mut app, CMD_SHIFT, "t");
-        assert_eq!(pages.borrow().opened[2].1, home());
+        assert_eq!(pages.borrow().opened[3].1, home());
         assert_eq!(told_of_page(&app), None);
     }
 
