@@ -4,7 +4,9 @@ use super::StripApp;
 use crate::app::page_control::Overlay;
 use crate::app::pane::Pane;
 use crate::app::terminal_control::{Reading, TerminalControl};
+use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::PaneId;
+use crate::domain::strip_keys::Chord;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Pages;
 use crate::port::terminals::Terminals;
@@ -12,6 +14,8 @@ use crate::port::terminals::Terminals;
 /// What a key goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Listener {
+    /// The strip, which answers to a chord of its own.
+    Strip,
     /// What finds a column by its name.
     Finder,
     /// A pane, or what is open over it.
@@ -28,6 +32,8 @@ pub(super) enum Over {
     Prompt,
     Labels,
     CopyMode,
+    /// The notice that the terminal lost its session, which Enter and Escape answer.
+    Loss,
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
@@ -40,6 +46,30 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         Listener::Pane {
             pane: focused.and_then(Pane::id),
             over: focused.and_then(over),
+        }
+    }
+
+    /// Whether `stroke`, whose chord is `chord`, is only a key still held from a press that went to something else than the keys go to now.
+    ///
+    /// The user meant the key for what it went to, and may not have seen yet that this is gone.
+    pub(super) fn is_left_over(&self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> bool {
+        stroke.repeat && self.pressed.get(&stroke.code) != Some(&self.listener_to(chord))
+    }
+
+    /// Notes what the press `stroke`, whose chord is `chord`, goes to, for as long as its key is held.
+    pub(super) fn note_press(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) {
+        let listener = self.listener_to(chord);
+        self.pressed.insert(stroke.code, listener);
+    }
+
+    /// What a press of `chord` goes to now.
+    fn listener_to(&self, chord: Option<Chord<'_>>) -> Listener {
+        let listener = self.listener();
+        let for_strip = chord.is_some_and(|chord| self.settings.keys.strip.action(chord).is_some());
+        if for_strip && listener != Listener::Finder {
+            Listener::Strip
+        } else {
+            listener
         }
     }
 }
@@ -57,9 +87,173 @@ fn over<V, W>(pane: &Pane<V, W>) -> Option<Over> {
 }
 
 fn over_terminal(control: &TerminalControl) -> Option<Over> {
-    match control.reading()? {
-        Reading::CopyMode(copying) if copying.is_asking() => Some(Over::Prompt),
-        Reading::CopyMode(_) => Some(Over::CopyMode),
-        Reading::Links(_) => Some(Over::Labels),
+    match control.reading() {
+        Some(Reading::CopyMode(copying)) if copying.is_asking() => Some(Over::Prompt),
+        Some(Reading::CopyMode(_)) => Some(Over::CopyMode),
+        Some(Reading::Links(_)) => Some(Over::Labels),
+        None => control.lost().map(|_| Over::Loss),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use crate::app::strip_app::rig::{
+        ALT, App, Log, app_running_a_command, app_with, app_with_pages, end_session,
+        focus_dashboard, focused_hints_open, held, hold, hold_enter, hold_escape, lost, open_hints,
+        open_page, press, press_enter, press_escape, stroke, typed,
+    };
+    use crate::domain::key_input::{Key, KeyInput};
+    use crate::domain::key_stroke::{KeyCode, KeyStroke};
+    use crate::domain::screen_text::tests::{hard, screen};
+    use crate::domain::strip_keys::Modifiers;
+
+    const PLAIN: Modifiers = Modifiers {
+        control: false,
+        alt: false,
+        shift: false,
+        platform: false,
+        function: false,
+    };
+
+    fn opened(log: &RefCell<Log>) -> usize {
+        log.borrow().opened.len()
+    }
+
+    #[test]
+    fn a_key_held_on_in_a_terminal_goes_on_typing_though_shift_goes_down_meanwhile() {
+        let (mut app, log) = app_with(&[]);
+        let shift = KeyInput {
+            key: Key::Shift,
+            text: None,
+            modifiers: PLAIN,
+        };
+        press(&mut app, PLAIN, "a");
+        hold(&mut app, PLAIN, "a");
+        let shift = KeyStroke {
+            code: KeyCode(2),
+            ..stroke(shift)
+        };
+        app.key(None, &shift).unwrap();
+        hold(&mut app, PLAIN, "a");
+        let typed_into = log
+            .borrow()
+            .keys
+            .iter()
+            .filter(|key| **key == typed("a"))
+            .count();
+        assert_eq!(typed_into, 3);
+    }
+
+    #[test]
+    fn escape_held_on_after_it_closed_the_finder_leaves_the_terminal_under_it_alone() {
+        let (mut app, log, pane) = app_running_a_command();
+        end_session(&mut app, pane, lost(false));
+        press(&mut app, ALT, "g");
+        press_escape(&mut app);
+        hold_escape(&mut app);
+        assert_eq!(opened(&log), 2);
+        press_escape(&mut app);
+        assert_eq!(opened(&log), 3);
+    }
+
+    #[test]
+    fn enter_held_on_after_it_picked_a_column_types_nothing_there() {
+        let (mut app, log) = app_with(&[1, 2]);
+        press(&mut app, ALT, "g");
+        press_enter(&mut app);
+        app.submit_finder();
+        hold_enter(&mut app);
+        assert!(log.borrow().keys.is_empty());
+    }
+
+    /// Focuses the column of the terminal opened last by its row on the dashboard.
+    fn pick_the_last_row(app: &mut App) {
+        focus_dashboard(app);
+        app.list_columns_on_the_dashboard();
+        press(app, PLAIN, "j");
+        press_enter(app);
+        assert_eq!(app.strip().focused_index(), 2);
+    }
+
+    #[test]
+    fn enter_held_on_after_it_picked_a_lost_command_does_not_run_that_again() {
+        let (mut app, log, pane) = app_running_a_command();
+        end_session(&mut app, pane, lost(false));
+        pick_the_last_row(&mut app);
+        hold_enter(&mut app);
+        assert_eq!(opened(&log), 2);
+    }
+
+    #[test]
+    fn enter_held_on_after_it_got_a_terminal_a_session_types_nothing_into_it() {
+        let (mut app, log) = app_with(&[]);
+        let (pane, _) = log.borrow().opened[0];
+        end_session(&mut app, pane, lost(true));
+        press_enter(&mut app);
+        hold_enter(&mut app);
+        assert_eq!(opened(&log), 2);
+        assert!(log.borrow().keys.is_empty());
+    }
+
+    #[test]
+    fn enter_held_on_answers_no_loss_that_comes_after_its_press() {
+        let (mut app, log) = app_with(&[]);
+        let (pane, _) = log.borrow().opened[0];
+        press_enter(&mut app);
+        end_session(&mut app, pane, lost(false));
+        hold_enter(&mut app);
+        assert_eq!(opened(&log), 1);
+        press_enter(&mut app);
+        end_session(&mut app, pane, lost(false));
+        hold_enter(&mut app);
+        assert_eq!(opened(&log), 2);
+    }
+
+    #[test]
+    fn the_chord_that_labels_the_links_leaves_the_labels_up_while_it_is_held() {
+        let (mut app, log) = app_with(&[]);
+        log.borrow_mut().screen = screen(20, &[hard("https://a.example/")]);
+        press(&mut app, ALT, "o");
+        let labelled = app.listener();
+        hold(&mut app, ALT, "o");
+        assert_eq!(app.listener(), labelled);
+        press(&mut app, PLAIN, "z");
+        assert_ne!(app.listener(), labelled);
+    }
+
+    #[test]
+    fn the_key_that_labels_a_page_leaves_the_labels_up_while_it_is_held() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        open_hints(&mut app, &pages);
+        hold(&mut app, PLAIN, "f");
+        assert!(focused_hints_open(&app));
+    }
+
+    #[test]
+    fn a_strip_chord_held_on_walks_over_the_columns_and_types_nothing_once_alt_is_up() {
+        let (mut app, log) = app_with(&[1, 2, 3]);
+        focus_dashboard(&mut app);
+        press(&mut app, ALT, "l");
+        hold(&mut app, ALT, "l");
+        assert_eq!(app.strip().focused_index(), 2);
+        hold(&mut app, PLAIN, "l");
+        assert!(log.borrow().keys.is_empty());
+    }
+
+    #[test]
+    fn a_key_whose_press_nobody_saw_goes_nowhere_while_it_is_held() {
+        let (mut app, log) = app_with(&[]);
+        let a = stroke(typed("a"));
+        app.key(None, &held(&a)).unwrap();
+        app.key(None, &a).unwrap();
+        app.key_released(&KeyStroke {
+            pressed: false,
+            ..a.clone()
+        });
+        app.key(None, &held(&a)).unwrap();
+        assert_eq!(log.borrow().keys, vec![typed("a")]);
     }
 }

@@ -126,12 +126,11 @@ mod tests {
     use crate::app::strip_app::rig::{
         ALT, App, FakeTerminals, Log, Refused, app_running_a_command, app_with, app_with_drop_down,
         app_with_pages, app_with_two_terminals, ask, chord, create_in, desktop, end_session,
-        focus_dashboard, here, home, last_start, lost, open_page, press, press_enter, report_cwd,
-        run_make, settings, stroke, typed,
+        focus_dashboard, here, hold_escape, home, last_start, lost, open_page, press, press_enter,
+        press_escape, report_cwd, run_make, settings, stroke, typed,
     };
     use crate::app::strip_app::{Flow, KeyFailed, StripApp};
     use crate::domain::key_input::{Key, KeyInput};
-    use crate::domain::key_stroke::KeyStroke;
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::{CwdChange, Locality};
     use crate::port::column_request::Wanted;
@@ -173,23 +172,6 @@ mod tests {
         end_session(&mut app, pane, lost(false));
         press_enter(&mut app);
         assert_eq!(last_start(&log), Some(create_in("/srv/work")));
-    }
-
-    fn press_escape(app: &mut App) {
-        escape(app, false);
-    }
-
-    fn escape(app: &mut App, repeat: bool) {
-        let escape = KeyStroke {
-            repeat,
-            ..stroke(KeyInput {
-                key: Key::Escape,
-                text: None,
-                modifiers: Modifiers::default(),
-            })
-        };
-        app.key(Some(chord(Modifiers::default(), "escape")), &escape)
-            .unwrap();
     }
 
     /// What the user is told over the focused terminal.
@@ -239,7 +221,7 @@ mod tests {
         end_session(&mut app, pane, lost(false));
         press(&mut app, ALT, "q");
         press_escape(&mut app);
-        escape(&mut app, true);
+        hold_escape(&mut app);
         assert_eq!(log.borrow().opened.len(), 2);
         press_escape(&mut app);
         assert_eq!(log.borrow().opened.len(), 3);
