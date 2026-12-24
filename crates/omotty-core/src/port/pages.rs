@@ -18,6 +18,9 @@ pub trait Page {
     /// The address the page is at or on its way to, once one is known.
     fn url(&self) -> Option<Url>;
 
+    /// Whether nothing of what the page loads is there yet, also when it is loaded again.
+    fn waits_for_document(&self) -> bool;
+
     /// Loads `url` in place of the page.
     fn load(&self, url: Url);
 
