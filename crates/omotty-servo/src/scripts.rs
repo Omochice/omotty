@@ -218,7 +218,7 @@ const WRITE_FIELD: &str = r#"(text) => {
   selection.selectAllChildren(field);
   selection.collapseToEnd();
   field.dispatchEvent(new view.InputEvent("input", change));
-  return true;
+  return field.innerHTML !== before;
 }"#;
 
 /// Puts `text` in the field [`READ_FIELD`] kept and gives it the focus, telling the page of the change as if the user had made it.
