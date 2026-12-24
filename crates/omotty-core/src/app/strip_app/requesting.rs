@@ -35,7 +35,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
     }
 
-    /// Opens the page that the page named `opener` asks for in a column right of it, focused only when `opener` is.
+    /// Opens the page that the page named `opener` asks for in a column after it, focused only when `opener` is.
     ///
     /// A page no longer in the strip, such as one the user closed meanwhile, asks for nothing.
     pub(super) fn open_requested_page(&mut self, opener: PaneId) {
@@ -66,7 +66,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         if index == strip.focused_index() {
             strip.open(opened);
         } else {
-            strip.open_right_of(index, opened);
+            strip.open_after(index, opened);
         }
         self.follow_focus();
     }
@@ -144,7 +144,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             .map(|lost| Answer::Failed(lost.reason.clone()))
     }
 
-    /// Opens what a program in the terminal showing `asker` wants in a column right of that terminal, leaving the focus where it is.
+    /// Opens what a program in the terminal showing `asker` wants in a column after that terminal, leaving the focus where it is.
     ///
     /// Names the column, or hands back what to tell the program when there is none.
     fn open_for_program(&mut self, asker: u128, wanted: Wanted) -> Result<PaneId, Answer>
@@ -191,7 +191,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             }
         };
         self.requested.push(id);
-        self.workspace.strip_mut().open_right_of(index, opened);
+        self.workspace.strip_mut().open_after(index, opened);
         Ok(id)
     }
 
@@ -236,7 +236,7 @@ mod tests {
     use crate::port::terminals::{SessionEnd, Start, Terminal};
 
     #[test]
-    fn a_page_the_focused_page_asks_for_opens_right_of_it_and_takes_the_focus() {
+    fn a_page_the_focused_page_asks_for_opens_after_it_and_takes_the_focus() {
         let (mut app, _log, pages) = app_with_pages(&[]);
         open_page(&mut app);
         open_page(&mut app);
@@ -256,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_asked_for_out_of_focus_opens_right_of_the_one_that_asked_and_leaves_the_focus() {
+    fn a_page_asked_for_out_of_focus_opens_after_the_one_that_asked_and_leaves_the_focus() {
         let (mut app, _log, pages) = app_with_pages(&[]);
         open_page(&mut app);
         press(&mut app, ALT, "c");
@@ -342,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_a_program_asks_for_opens_right_of_its_terminal_without_the_focus() {
+    fn a_page_a_program_asks_for_opens_after_its_terminal_without_the_focus() {
         for (asker, page) in [(4, 2), (5, 3)] {
             let (mut app, _log, pages) = app_with_two_terminals();
             assert_eq!(
@@ -359,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_a_program_asks_for_opens_right_of_its_own_without_the_focus() {
+    fn a_terminal_a_program_asks_for_opens_after_its_own_without_the_focus() {
         let (mut app, log, _pages) = app_with_two_terminals();
         let run = run_make();
         ask(&mut app, 4, Wanted::Terminal(run.clone()));

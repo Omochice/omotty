@@ -434,7 +434,7 @@ pub(super) fn page_states(pages: &RefCell<PageLog>) -> Vec<Rc<PageState>> {
 
 pub(super) const MINUTE: Duration = Duration::from_secs(60);
 
-/// The sessions of the terminals in their columns, from left to right.
+/// The sessions of the terminals in their columns, in strip order.
 pub(super) fn shown_sessions(app: &App) -> Vec<Option<u128>> {
     let terminals = app
         .strip()
@@ -443,7 +443,7 @@ pub(super) fn shown_sessions(app: &App) -> Vec<Option<u128>> {
     terminals.map(Pane::session).collect()
 }
 
-/// The panes in their columns, from left to right, without the dashboard.
+/// The panes in their columns, in strip order, without the dashboard.
 pub(super) fn pane_ids(app: &App) -> Vec<PaneId> {
     app.strip().items().filter_map(Pane::id).collect()
 }

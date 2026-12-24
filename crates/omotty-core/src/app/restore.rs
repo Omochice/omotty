@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::domain::parked_sessions::{ListedSession, sessions_to_reattach};
-use crate::domain::strip::{Column, Strip, Width};
+use crate::domain::strip::{Column, Share, Strip};
 use crate::port::pages::Url;
 use crate::port::strip_store::{Recalled, SavedPane, SavedTerminal};
 
@@ -39,7 +39,7 @@ enum Fate {
     LeftOut,
 }
 
-/// What to start with: the columns of the strips recalled, as they were, and right of them the sessions an earlier window left behind without a place.
+/// What to start with: the columns of the strips recalled, as they were, and after them the sessions an earlier window left behind without a place.
 ///
 /// `sessions` is everything the daemon has, or `None` when it could not be asked.
 /// A shell the daemon no longer has is replaced by a new one in the same directory, while a command is left for the user to run again.
@@ -68,7 +68,7 @@ pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Be
     let mut focused = None;
     let mut over = Vec::new();
     for (nth, strip) in recalled.strips.into_iter().enumerate() {
-        for (index, Column { item, width }) in strip.columns.into_iter().enumerate() {
+        for (index, Column { item, share }) in strip.columns.into_iter().enumerate() {
             let item = match item {
                 SavedPane::Dashboard if has_dashboard(&columns) => continue,
                 SavedPane::Dashboard => Opening::Dashboard,
@@ -80,8 +80,8 @@ pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Be
                 },
                 SavedPane::Page(url) => Opening::Page(url),
             };
-            columns.push(Column { item, width });
-            // The nearest one left of it when the focused column itself does not come back.
+            columns.push(Column { item, share });
+            // The nearest one before it when the focused column itself does not come back.
             if nth == 0 && (index <= strip.focused || focused.is_none()) {
                 focused = Some(columns.len() - 1);
             }
@@ -122,7 +122,7 @@ fn has_dashboard(columns: &[Column<Opening>]) -> bool {
 fn half<T>(item: T) -> Column<T> {
     Column {
         item,
-        width: Width::Half,
+        share: Share::Half,
     }
 }
 
@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_saved_the_sessions_left_behind_stand_right_of_the_dashboard() {
+    fn with_nothing_saved_the_sessions_left_behind_stand_after_the_dashboard() {
         let columns = columns(Recalled::default(), parked(&[1, 2]));
         assert_eq!(
             items(&columns),
@@ -212,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn columns_come_back_in_their_order_with_their_width_and_the_focus() {
+    fn columns_come_back_in_their_order_with_their_share_and_the_focus() {
         let mut saved = strip(
             vec![
                 terminal(2),
@@ -222,8 +222,8 @@ mod tests {
             ],
             2,
         );
-        saved.columns[1].width = Width::OneThird;
-        saved.columns[3].width = Width::Full;
+        saved.columns[1].share = Share::OneThird;
+        saved.columns[3].share = Share::Full;
         let columns = columns(recalled(vec![saved.clone()]), parked(&[1, 2]));
         assert_eq!(
             items(&columns),
@@ -237,9 +237,9 @@ mod tests {
             columns
                 .columns()
                 .iter()
-                .map(|column| column.width)
+                .map(|column| column.share)
                 .collect::<Vec<_>>(),
-            [Width::Half, Width::OneThird, Width::Half, Width::Full]
+            [Share::Half, Share::OneThird, Share::Half, Share::Full]
         );
         assert_eq!(columns.focused_index(), 2);
     }
