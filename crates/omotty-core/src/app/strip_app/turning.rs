@@ -8,14 +8,14 @@ use crate::port::pages::Pages;
 use crate::port::terminals::Terminals;
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
-    /// The axis the strip runs along, which is horizontal until [`Self::window_resized`] says otherwise.
+    /// The axis the strip runs along, which the shape of the window decides unless the user wants it one way.
     pub fn axis(&self) -> Axis {
-        self.axis
+        self.settings.columns.axis(self.window_axis)
     }
 
-    /// Turns the strip to where a window of this size in pixels has more room for the columns.
+    /// Notes the size of the window in pixels, which is taken to be a wide one until then.
     pub fn window_resized(&mut self, width: u32, height: u32) {
-        self.axis = self.axis.in_window(width, height);
+        self.window_axis = self.window_axis.in_window(width, height);
     }
 
     /// Has the columns `take` the step that leads to `side`, or leaves them as they are when that lies across the strip.
@@ -37,7 +37,24 @@ mod tests {
         in_copy_mode, pane_ids, press, shown_sessions,
     };
     use crate::domain::axis::Axis;
+    use crate::domain::settings::Columns;
     use crate::domain::strip::Share;
+
+    #[test]
+    fn columns_the_user_wants_one_way_are_placed_so_from_the_start_and_in_every_window() {
+        for (columns, axis) in [
+            (Columns::SideBySide, Axis::Horizontal),
+            (Columns::Stacked, Axis::Vertical),
+        ] {
+            let (mut app, _log) = app_with(&[]);
+            app.settings.columns = columns;
+            assert_eq!(app.axis(), axis, "{columns:?}");
+            for (width, height) in [(1080, 1920), (1920, 1080), (0, 0)] {
+                app.window_resized(width, height);
+                assert_eq!(app.axis(), axis, "{columns:?} in {width} x {height}");
+            }
+        }
+    }
 
     #[test]
     fn a_strip_runs_down_in_a_tall_window_and_to_the_right_in_any_other() {

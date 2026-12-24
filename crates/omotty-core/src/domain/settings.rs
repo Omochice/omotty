@@ -6,6 +6,7 @@ use std::time::Duration;
 use url::Url;
 
 use crate::domain::action_name::NamedAction;
+use crate::domain::axis::Axis;
 use crate::domain::bindings::Bindings;
 use crate::domain::copy_mode_keys::CopyKeys;
 use crate::domain::font_size::FontSize;
@@ -20,11 +21,36 @@ const BRING_BACK_WITHIN: Duration = Duration::from_secs(60);
 
 const DEFAULT_HOME: &str = "https://duckduckgo.com/";
 
+/// How the columns are placed in the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Columns {
+    /// Below one another in a tall window, and side by side in any other.
+    #[default]
+    FollowWindow,
+    /// Side by side whatever the shape of the window.
+    SideBySide,
+    /// Below one another whatever the shape of the window.
+    Stacked,
+}
+
+impl Columns {
+    /// The axis the strip runs along where the shape of the window asks for `window`.
+    pub fn axis(self, window: Axis) -> Axis {
+        match self {
+            Self::FollowWindow => window,
+            Self::SideBySide => Axis::Horizontal,
+            Self::Stacked => Axis::Vertical,
+        }
+    }
+}
+
 /// What the user chose, or omotty's own choice where they chose nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// The page a new page column opens on.
     pub home: Url,
+    /// How the columns are placed.
+    pub columns: Columns,
     /// Which keys ask for what.
     pub keys: Keys,
     /// How large the text of the terminals is at the start.
@@ -39,6 +65,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             home: Url::parse(DEFAULT_HOME).expect("the default home is a valid URL"),
+            columns: Columns::default(),
             keys: Keys::default(),
             font_size: FontSize::default(),
             programs_copy: false,
