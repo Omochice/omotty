@@ -120,6 +120,63 @@ macro_rules! keeps_spaces {
     };
 }
 
+/// A function that answers the text an input, a text area or an editable element holds.
+macro_rules! text_of {
+    () => {
+        concat!(
+            r#"((field) => {
+  if (field.localName === "input" || field.localName === "textarea") return field.value;
+  const keepsSpaces = "#,
+            keeps_spaces!(),
+            r#";
+  // Asking for innerText would be simpler, but Servo runs the items of a list together there and makes two lines of an empty one.
+  let text = "";
+  let owesBreak = false;
+  const add = (more) => {
+    text += (owesBreak ? "\n" : "") + more;
+    owesBreak = false;
+  };
+  const edge = () => {
+    owesBreak ||= text !== "" && !text.endsWith("\n");
+  };
+  const styleOf = (element) => element.ownerDocument.defaultView.getComputedStyle(element);
+  const whiteSpaceOf = (element) => styleOf(element).getPropertyValue("white-space");
+  const walk = (parent) => {
+    const whiteSpace = whiteSpaceOf(parent);
+    for (const node of parent.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        let data = node.data;
+        if (!keepsSpaces(whiteSpace)) {
+          data = data.replace(whiteSpace === "pre-line" ? /[ \t\r\f]+/g : /[ \t\n\r\f]+/g, " ").replace(/ ?\n ?/g, "\n");
+          if (owesBreak || text === "" || /[ \n]$/.test(text)) data = data.replace(/^ /, "");
+        }
+        if (data !== "") add(data);
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        const display = styleOf(node).getPropertyValue("display");
+        if (display === "none") continue;
+        if (node.localName === "br") {
+          add("\n");
+          continue;
+        }
+        const block = !/^(inline|contents|ruby)/.test(display);
+        if (block) edge();
+        walk(node);
+        if (block) edge();
+      }
+    }
+  };
+  walk(field);
+  // A no-break space where a space would not show stands for that space, and one between two words was meant to be one.
+  if (!keepsSpaces(whiteSpaceOf(field))) {
+    text = text.replace(/[ \u00a0]{2,}|(?<=^|\t)\u00a0|\u00a0(?=\t|$)/gm, (spaces) => " ".repeat(spaces.length));
+  }
+  // The last break only ends the line before it, as the one that editors keep in an empty field does.
+  return text.replace(/\n$/, "");
+})"#
+        )
+    };
+}
+
 /// Answers the text of the field that holds the focus and keeps the field for [`write_field`], or answers `null` when nothing that can be edited as text holds it.
 ///
 /// Without a field to answer for, the one kept before stays kept, since the text for it may still be on its way.
@@ -129,68 +186,21 @@ pub const READ_FIELD: &str = concat!(
     focused_element!(),
     r#"();
   if (!field) return null;
-  const keepsSpaces = "#,
-    keeps_spaces!(),
-    r#";
-  // Asking for innerText would be simpler, but Servo runs the items of a list together there and makes two lines of an empty one.
-  const lines = (host) => {
-    let text = "";
-    let owesBreak = false;
-    const add = (more) => {
-      text += (owesBreak ? "\n" : "") + more;
-      owesBreak = false;
-    };
-    const edge = () => {
-      owesBreak ||= text !== "" && !text.endsWith("\n");
-    };
-    const styleOf = (element) => element.ownerDocument.defaultView.getComputedStyle(element);
-    const whiteSpaceOf = (element) => styleOf(element).getPropertyValue("white-space");
-    const walk = (parent) => {
-      const whiteSpace = whiteSpaceOf(parent);
-      for (const node of parent.childNodes) {
-        if (node.nodeType === Node.TEXT_NODE) {
-          let data = node.data;
-          if (!keepsSpaces(whiteSpace)) {
-            data = data.replace(whiteSpace === "pre-line" ? /[ \t\r\f]+/g : /[ \t\n\r\f]+/g, " ").replace(/ ?\n ?/g, "\n");
-            if (owesBreak || text === "" || /[ \n]$/.test(text)) data = data.replace(/^ /, "");
-          }
-          if (data !== "") add(data);
-        } else if (node.nodeType === Node.ELEMENT_NODE) {
-          const display = styleOf(node).getPropertyValue("display");
-          if (display === "none") continue;
-          if (node.localName === "br") {
-            add("\n");
-            continue;
-          }
-          const block = !/^(inline|contents|ruby)/.test(display);
-          if (block) edge();
-          walk(node);
-          if (block) edge();
-        }
-      }
-    };
-    walk(host);
-    // A no-break space where a space would not show stands for that space, and one between two words was meant to be one.
-    if (!keepsSpaces(whiteSpaceOf(host))) {
-      text = text.replace(/[ \u00a0]{2,}|(?<=^|\t)\u00a0|\u00a0(?=\t|$)/gm, (spaces) => " ".repeat(spaces.length));
-    }
-    // The last break only ends the line before it, as the one that editors keep in an empty field does.
-    return text.replace(/\n$/, "");
-  };
-  let text = null;
   if (field.localName === "input" || field.localName === "textarea") {
     // The types to accept are listed rather than those to refuse, because an input such as a number drops text that is no value for it.
     // A password must never be among them, since the text read ends up in a file.
     const types = ["text", "search", "url", "tel", "email", "textarea"];
-    if (types.includes(field.type) && !field.readOnly && !field.matches(":disabled")) {
-      text = field.value;
-    }
+    if (!types.includes(field.type) || field.readOnly || field.matches(":disabled")) return null;
   } else if (field.isContentEditable) {
     // What holds the focus can be a part of the text, such as a link in it.
     while (field.parentElement && field.parentElement.isContentEditable) field = field.parentElement;
-    text = lines(field);
+  } else {
+    return null;
   }
-  if (text !== null) window.__omottyField = field;
+  const text = "#,
+    text_of!(),
+    r#"(field);
+  window.__omottyField = field;
   return text;
 })()"#
 );
