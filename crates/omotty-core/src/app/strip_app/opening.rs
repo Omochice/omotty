@@ -20,7 +20,7 @@ pub(super) enum InPlace {
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
-    /// Opens `url` in a new page column right of the focused one.
+    /// Opens `url` in a new page column after the focused one.
     ///
     /// # Errors
     /// Fails when the page cannot be opened, leaving the strip as it was.

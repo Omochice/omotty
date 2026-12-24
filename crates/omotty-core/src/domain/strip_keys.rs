@@ -31,20 +31,20 @@ pub struct Chord<'a> {
 /// A change to the column strip, or to all terminals in it, that a keystroke asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StripAction {
-    /// Asks for [`crate::domain::strip::Strip::focus_left`].
+    /// Asks for [`crate::domain::strip::Strip::focus_neighbour`] a step back.
     FocusLeft,
-    /// Asks for [`crate::domain::strip::Strip::focus_right`].
+    /// Asks for [`crate::domain::strip::Strip::focus_neighbour`] a step forward.
     FocusRight,
-    /// Asks for [`crate::domain::strip::Strip::move_left`].
+    /// Asks for [`crate::domain::strip::Strip::move_focused`] a step back.
     MoveLeft,
-    /// Asks for [`crate::domain::strip::Strip::move_right`].
+    /// Asks for [`crate::domain::strip::Strip::move_focused`] a step forward.
     MoveRight,
     /// Asks for a new pane to be opened with [`crate::domain::strip::Strip::open`].
     Open,
     /// Asks for [`crate::domain::strip::Strip::close_focused`].
     Close,
-    /// Asks for [`crate::domain::strip::Strip::cycle_width`].
-    CycleWidth,
+    /// Asks for [`crate::domain::strip::Strip::cycle_share`].
+    CycleShare,
     /// Asks for a page to be opened with [`crate::domain::strip::Strip::open`].
     OpenPage,
     /// Asks for the text of every terminal in another size.
@@ -63,7 +63,7 @@ pub enum StripAction {
     DropDown,
 }
 
-/// The place of a column counted from the left, with the dashboard left out.
+/// The place of a column counted from the start of the strip, with the dashboard left out.
 // An enum rather than a number, so that the compiler can tell that every one of them has a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnNumber {
@@ -79,7 +79,7 @@ pub enum ColumnNumber {
 }
 
 impl ColumnNumber {
-    /// How many columns are left of this one, the dashboard not counted.
+    /// How many columns are before this one, the dashboard not counted.
     pub fn index(self) -> usize {
         self as usize
     }
@@ -93,7 +93,7 @@ name_actions!(StripAction {
     Open => "open-terminal",
     OpenPage => "open-page",
     Close => "close",
-    CycleWidth => "cycle-width",
+    CycleShare => "cycle-width",
     FontSize(FontSizeChange::Larger) => "font-larger",
     FontSize(FontSizeChange::Smaller) => "font-smaller",
     FontSize(FontSizeChange::Reset) => "font-reset",
@@ -121,7 +121,7 @@ pub fn strip_bindings() -> Bindings<StripAction> {
         bound(ALT, "l", StripAction::FocusRight),
         bound(ALT_SHIFT, "h", StripAction::MoveLeft),
         bound(ALT_SHIFT, "l", StripAction::MoveRight),
-        bound(ALT, "f", StripAction::CycleWidth),
+        bound(ALT, "f", StripAction::CycleShare),
         bound(ALT, "c", StripAction::Open),
         bound(ALT, "b", StripAction::OpenPage),
         bound(CMD, "w", StripAction::Close),
@@ -230,8 +230,8 @@ mod tests {
     }
 
     #[test]
-    fn alt_f_cycles_the_column_width() {
-        assert_eq!(asked(keystroke("f", ALT)), Some(StripAction::CycleWidth));
+    fn alt_f_cycles_the_share_of_the_column() {
+        assert_eq!(asked(keystroke("f", ALT)), Some(StripAction::CycleShare));
     }
 
     #[test]
@@ -255,11 +255,11 @@ mod tests {
 
     #[test]
     fn alt_with_a_digit_jumps_to_the_column_of_that_number_and_with_zero_to_the_dashboard() {
-        for (key, left_of_it) in [("1", 0), ("5", 4), ("9", 8)] {
+        for (key, before_it) in [("1", 0), ("5", 4), ("9", 8)] {
             let Some(StripAction::FocusNumber(number)) = asked(keystroke(key, ALT)) else {
                 panic!("{key} jumps to no column");
             };
-            assert_eq!(number.index(), left_of_it);
+            assert_eq!(number.index(), before_it);
         }
         assert_eq!(
             asked(keystroke("0", ALT)),

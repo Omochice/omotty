@@ -6,6 +6,7 @@ pub mod action_name;
 pub mod ad_hosts;
 pub mod address;
 pub mod attention;
+pub mod axis;
 pub mod bindings;
 pub mod cell_grid;
 pub mod click_streak;

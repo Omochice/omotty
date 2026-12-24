@@ -1,6 +1,8 @@
-/// How much of the viewport a column takes, kept as a preset rather than in points.
+use crate::domain::axis::{Axis, Step};
+
+/// How much of the viewport a column takes along the strip, kept as a preset rather than in points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Width {
+pub enum Share {
     OneThird,
     Half,
     TwoThirds,
@@ -8,34 +10,42 @@ pub enum Width {
 }
 
 /// The space between neighbouring columns and around the edges of the viewport, in logical points.
-pub const GAP: f32 = 6.0;
+const GAP: f32 = 6.0;
 
-/// The narrowest a column gets however small the viewport is, in logical points.
-pub const MIN_WIDTH: f32 = 450.0;
+/// The narrowest a column gets in a strip that runs to the right, however small the viewport is, in logical points.
+const MIN_WIDTH: f32 = 450.0;
 
-impl Width {
-    /// The column width in logical points for a viewport `viewport` points wide.
-    pub fn points(self, viewport: f32) -> f32 {
+/// The shortest a column gets in a strip that runs down, however small the viewport is, in logical points.
+// Fifteen rows of the default font, and less than `MIN_WIDTH`, as a terminal is of use with few rows sooner than with few characters to a row.
+const MIN_HEIGHT: f32 = 240.0;
+
+impl Share {
+    /// The length of the column along `axis` for a viewport that is `viewport` long along it, both in logical points.
+    pub fn points(self, axis: Axis, viewport: f32) -> f32 {
         let (numerator, denominator) = self.fraction();
-        ((viewport - GAP) * numerator / denominator - GAP).max(MIN_WIDTH)
+        let shortest = match axis {
+            Axis::Horizontal => MIN_WIDTH,
+            Axis::Vertical => MIN_HEIGHT,
+        };
+        ((viewport - GAP) * numerator / denominator - GAP).max(shortest)
     }
 
     // Multiplying before dividing keeps the presets exact in f32, which a stored 1.0 / 3.0 would not.
     fn fraction(self) -> (f32, f32) {
         match self {
-            Width::OneThird => (1.0, 3.0),
-            Width::Half => (1.0, 2.0),
-            Width::TwoThirds => (2.0, 3.0),
-            Width::Full => (1.0, 1.0),
+            Share::OneThird => (1.0, 3.0),
+            Share::Half => (1.0, 2.0),
+            Share::TwoThirds => (2.0, 3.0),
+            Share::Full => (1.0, 1.0),
         }
     }
 
     fn next(self) -> Self {
         match self {
-            Width::OneThird => Width::Half,
-            Width::Half => Width::TwoThirds,
-            Width::TwoThirds => Width::Full,
-            Width::Full => Width::OneThird,
+            Share::OneThird => Share::Half,
+            Share::Half => Share::TwoThirds,
+            Share::TwoThirds => Share::Full,
+            Share::Full => Share::OneThird,
         }
     }
 }
@@ -46,28 +56,73 @@ pub struct Column<T> {
     /// The pane content shown in the column.
     pub item: T,
     /// The preset the column is sized from.
-    pub width: Width,
+    pub share: Share,
 }
 
-/// Where a column sits in the strip's content, in logical points from the content's left edge.
+/// The size of the part of the window that shows the strip, in logical points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Viewport {
+    fn along(self, axis: Axis) -> f32 {
+        match axis {
+            Axis::Horizontal => self.width,
+            Axis::Vertical => self.height,
+        }
+    }
+
+    fn across(self, axis: Axis) -> f32 {
+        match axis {
+            Axis::Horizontal => self.height,
+            Axis::Vertical => self.width,
+        }
+    }
+}
+
+/// Where a column sits in the strip's content, in logical points from the content's top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement {
     /// The left edge of the column.
-    pub x: f32,
-    /// The width of the column with any minimum applied.
+    pub left: f32,
+    /// The top edge of the column.
+    pub top: f32,
+    /// How far the column extends right of `left`.
     pub width: f32,
+    /// How far the column extends below `top`.
+    pub height: f32,
 }
 
-/// The placement of every column for one viewport width.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Layout {
-    /// The placements from left to right, one per column.
-    pub columns: Vec<Placement>,
-    /// The width of the content including the gap after the last column, in logical points.
-    pub content_width: f32,
+/// What a column takes up along the strip, in logical points.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    start: f32,
+    length: f32,
 }
 
-/// A row of columns that scrolls horizontally, with one column focused.
+impl Span {
+    /// The place of the column in a strip along `axis` that is `breadth` across.
+    fn placed(self, axis: Axis, breadth: f32) -> Placement {
+        match axis {
+            Axis::Horizontal => Placement {
+                left: self.start,
+                top: GAP,
+                width: self.length,
+                height: breadth,
+            },
+            Axis::Vertical => Placement {
+                left: GAP,
+                top: self.start,
+                width: breadth,
+                height: self.length,
+            },
+        }
+    }
+}
+
+/// Columns one after another that scroll along the line they are on, with one column focused.
 #[derive(Debug, Clone)]
 pub struct Strip<T> {
     columns: Vec<Column<T>>,
@@ -80,7 +135,7 @@ impl<T> Strip<T> {
         Self {
             columns: vec![Column {
                 item,
-                width: Width::Half,
+                share: Share::Half,
             }],
             focused: 0,
         }
@@ -92,7 +147,7 @@ impl<T> Strip<T> {
         Self { columns, focused }
     }
 
-    /// Takes the strip apart into its columns, from left to right.
+    /// Takes the strip apart into its columns, in strip order.
     pub fn into_columns(self) -> Vec<Column<T>> {
         self.columns
     }
@@ -107,7 +162,7 @@ impl<T> Strip<T> {
         self.columns.is_empty()
     }
 
-    /// The position of the focused column, counted from the left.
+    /// The position of the focused column, counted from the start of the strip.
     pub fn focused_index(&self) -> usize {
         self.focused
     }
@@ -124,44 +179,44 @@ impl<T> Strip<T> {
             .map(|column| &mut column.item)
     }
 
-    /// The columns from left to right.
+    /// The columns in strip order.
     pub fn columns(&self) -> &[Column<T>] {
         &self.columns
     }
 
-    /// The items from left to right.
+    /// The items in strip order.
     pub fn items(&self) -> impl Iterator<Item = &T> {
         self.columns.iter().map(|column| &column.item)
     }
 
-    /// The items from left to right, for changing them in place.
+    /// The items in strip order, for changing them in place.
     pub fn items_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.columns.iter_mut().map(|column| &mut column.item)
     }
 
-    /// Adds `item` in a half-width column right of the focused one and focuses it.
+    /// Adds `item` in a column of half the viewport after the focused one and focuses it.
     pub fn open(&mut self, item: T) {
         let column = Column {
             item,
-            width: Width::Half,
+            share: Share::Half,
         };
         self.focused = self.insert(self.focused + 1, column);
     }
 
-    /// Adds `item` in a half-width column right of the one at `index`, keeping focus on the item that had it.
+    /// Adds `item` in a column of half the viewport after the one at `index`, keeping focus on the item that had it.
     ///
-    /// An `index` past the last column adds `item` at the right end.
-    pub fn open_right_of(&mut self, index: usize, item: T) {
+    /// An `index` past the last column adds `item` at the end.
+    pub fn open_after(&mut self, index: usize, item: T) {
         let column = Column {
             item,
-            width: Width::Half,
+            share: Share::Half,
         };
         self.insert(index.saturating_add(1), column);
     }
 
     /// Puts `column` at `index`, keeping focus on the item that had it, and tells where it went.
     ///
-    /// An `index` past the last column puts it at the right end.
+    /// An `index` past the last column puts it at the end.
     pub fn insert(&mut self, index: usize, column: Column<T>) -> usize {
         let index = index.min(self.columns.len());
         // An empty strip has no item to keep the focus on, so the new one takes it.
@@ -172,14 +227,9 @@ impl<T> Strip<T> {
         index
     }
 
-    /// Focuses the column on the left, staying put at the first column.
-    pub fn focus_left(&mut self) {
-        self.focused = self.focused.saturating_sub(1);
-    }
-
-    /// Focuses the column on the right, staying put at the last column.
-    pub fn focus_right(&mut self) {
-        self.focused = (self.focused + 1).min(self.columns.len().saturating_sub(1));
+    /// Focuses the column one `step` away, staying put at the ends of the strip.
+    pub fn focus_neighbour(&mut self, step: Step) {
+        self.focused = self.neighbour(step).unwrap_or(self.focused);
     }
 
     /// Focuses the column at `index`, staying put when there is no such column.
@@ -206,76 +256,82 @@ impl<T> Strip<T> {
         closed
     }
 
-    /// Swaps the focused column with its left neighbour, keeping it focused.
-    pub fn move_left(&mut self) {
-        if self.focused > 0 {
-            self.columns.swap(self.focused, self.focused - 1);
-            self.focused -= 1;
+    /// Swaps the focused column with the one a `step` away, keeping it focused and staying put at the ends of the strip.
+    pub fn move_focused(&mut self, step: Step) {
+        if let Some(neighbour) = self.neighbour(step) {
+            self.columns.swap(self.focused, neighbour);
+            self.focused = neighbour;
         }
     }
 
-    /// Swaps the focused column with its right neighbour, keeping it focused.
-    pub fn move_right(&mut self) {
-        if self.focused + 1 < self.columns.len() {
-            self.columns.swap(self.focused, self.focused + 1);
-            self.focused += 1;
+    /// The position of the column one `step` away from the focused one, unless the strip ends there.
+    fn neighbour(&self, step: Step) -> Option<usize> {
+        match step {
+            Step::Back => self.focused.checked_sub(1),
+            Step::Forward => Some(self.focused + 1).filter(|&next| next < self.columns.len()),
         }
     }
 
-    /// Gives the focused column the next width preset, wrapping from full width back to a third.
-    pub fn cycle_width(&mut self) {
+    /// Gives the focused column the next preset, wrapping from the full viewport back to a third.
+    pub fn cycle_share(&mut self) {
         if let Some(column) = self.columns.get_mut(self.focused) {
-            column.width = column.width.next();
+            column.share = column.share.next();
         }
     }
 
-    /// Places the columns side by side for a viewport `viewport` points wide.
-    pub fn layout(&self, viewport: f32) -> Layout {
-        let mut x = GAP;
-        let columns = self
+    /// Places the columns one after another along `axis`, each filling `viewport` across it, in strip order.
+    pub fn layout(&self, axis: Axis, viewport: Viewport) -> Vec<Placement> {
+        let breadth = (viewport.across(axis) - 2.0 * GAP).max(0.0);
+        let (spans, _) = self.spans(axis, viewport.along(axis));
+        spans
+            .into_iter()
+            .map(|span| span.placed(axis, breadth))
+            .collect()
+    }
+
+    /// What each column takes up along `axis` in a viewport that is `viewport` long, and the length of the content.
+    fn spans(&self, axis: Axis, viewport: f32) -> (Vec<Span>, f32) {
+        let mut start = GAP;
+        let spans = self
             .columns
             .iter()
             .map(|column| {
-                let placement = Placement {
-                    x,
-                    width: column.width.points(viewport),
-                };
-                x += placement.width + GAP;
-                placement
+                let length = column.share.points(axis, viewport);
+                let span = Span { start, length };
+                start += length + GAP;
+                span
             })
             .collect();
-        Layout {
-            columns,
-            content_width: x,
-        }
+        (spans, start)
     }
 
-    /// How far the content is scrolled left so that the focused column is in view, in logical points.
+    /// How far the content is scrolled along `axis` so that the focused column is in view, in logical points.
     ///
     /// `previous` is the offset currently shown, which is kept whenever it already shows the focused column so that the view does not jump.
-    pub fn view_offset(&self, previous: f32, viewport: f32) -> f32 {
-        let layout = self.layout(viewport);
-        if layout.content_width <= viewport {
+    pub fn view_offset(&self, previous: f32, axis: Axis, viewport: Viewport) -> f32 {
+        let viewport = viewport.along(axis);
+        let (spans, content_length) = self.spans(axis, viewport);
+        if content_length <= viewport {
             return 0.0;
         }
-        let Some(column) = layout.columns.get(self.focused) else {
+        let Some(&Span { start, length }) = spans.get(self.focused) else {
             return 0.0;
         };
-        let offset = if column.width > viewport - 2.0 * GAP {
-            column.x - GAP
+        let offset = if length > viewport - 2.0 * GAP {
+            start - GAP
         } else {
-            let padding = ((viewport - column.width) / 2.0).clamp(0.0, GAP);
-            let left_aligned = column.x - padding;
-            let right_aligned = column.x + column.width + padding - viewport;
-            if left_aligned >= previous && right_aligned <= previous {
+            let padding = ((viewport - length) / 2.0).clamp(0.0, GAP);
+            let at_the_start = start - padding;
+            let at_the_end = start + length + padding - viewport;
+            if at_the_start >= previous && at_the_end <= previous {
                 previous
-            } else if (left_aligned - previous).abs() <= (right_aligned - previous).abs() {
-                left_aligned
+            } else if (at_the_start - previous).abs() <= (at_the_end - previous).abs() {
+                at_the_start
             } else {
-                right_aligned
+                at_the_end
             }
         };
-        offset.min(layout.content_width - viewport).max(0.0)
+        offset.min(content_length - viewport).max(0.0)
     }
 }
 
@@ -284,12 +340,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_strip_has_one_focused_half_width_column() {
+    fn a_new_strip_has_one_focused_column_of_half_the_viewport() {
         let strip = Strip::new("shell");
         assert_eq!(strip.len(), 1);
         assert_eq!(strip.focused_index(), 0);
         assert_eq!(strip.focused(), Some(&"shell"));
-        assert_eq!(strip.columns()[0].width, Width::Half);
+        assert_eq!(strip.columns()[0].share, Share::Half);
     }
 
     #[test]
@@ -307,7 +363,7 @@ mod tests {
         let mut strip = Strip::new(1);
         strip.open(2);
         strip.open(3);
-        strip.focus_left();
+        strip.focus_neighbour(Step::Back);
         for item in strip.items_mut() {
             *item *= 10;
         }
@@ -316,16 +372,16 @@ mod tests {
     }
 
     #[test]
-    fn opening_focuses_a_new_half_width_column_on_the_right() {
+    fn opening_focuses_a_new_column_of_half_the_viewport_after_the_focused_one() {
         let mut strip = Strip::new("a");
         strip.open("b");
         assert_eq!(strip.items().copied().collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(strip.focused(), Some(&"b"));
-        assert_eq!(strip.columns()[1].width, Width::Half);
+        assert_eq!(strip.columns()[1].share, Share::Half);
     }
 
     #[test]
-    fn opening_right_of_a_column_keeps_focus_on_the_same_item() {
+    fn opening_after_a_column_keeps_focus_on_the_same_item() {
         for (index, items) in [
             (0, ["a", "new", "b", "c"]),
             (1, ["a", "b", "new", "c"]),
@@ -334,9 +390,9 @@ mod tests {
         ] {
             let mut strip = strip_of(&["a", "b", "c"]);
             strip.focus(1);
-            strip.open_right_of(index, "new");
+            strip.open_after(index, "new");
             assert_eq!(items_of(&strip), items);
-            assert_eq!(strip.focused(), Some(&"b"), "right of {index}");
+            assert_eq!(strip.focused(), Some(&"b"), "after {index}");
         }
     }
 
@@ -351,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn a_column_goes_where_it_is_put_with_its_width_and_keeps_focus_on_the_same_item() {
+    fn a_column_goes_where_it_is_put_with_its_share_and_keeps_focus_on_the_same_item() {
         for (index, at, items) in [
             (0, 0, ["new", "a", "b"]),
             (1, 1, ["a", "new", "b"]),
@@ -361,11 +417,11 @@ mod tests {
             let mut strip = strip_of(&["a", "b"]);
             let column = Column {
                 item: "new",
-                width: Width::Full,
+                share: Share::Full,
             };
             assert_eq!(strip.insert(index, column), at);
             assert_eq!(items_of(&strip), items);
-            assert_eq!(strip.columns()[at].width, Width::Full);
+            assert_eq!(strip.columns()[at].share, Share::Full);
             assert_eq!(strip.focused(), Some(&"b"), "at {index}");
         }
     }
@@ -381,15 +437,15 @@ mod tests {
     #[test]
     fn focus_moves_between_neighbours_and_stops_at_the_edges() {
         let mut strip = strip_of(&["a", "b", "c"]);
-        strip.focus_left();
+        strip.focus_neighbour(Step::Back);
         assert_eq!(strip.focused(), Some(&"b"));
-        strip.focus_left();
-        strip.focus_left();
+        strip.focus_neighbour(Step::Back);
+        strip.focus_neighbour(Step::Back);
         assert_eq!(strip.focused(), Some(&"a"));
-        strip.focus_right();
+        strip.focus_neighbour(Step::Forward);
         assert_eq!(strip.focused(), Some(&"b"));
-        strip.focus_right();
-        strip.focus_right();
+        strip.focus_neighbour(Step::Forward);
+        strip.focus_neighbour(Step::Forward);
         assert_eq!(strip.focused(), Some(&"c"));
     }
 
@@ -407,18 +463,18 @@ mod tests {
     }
 
     #[test]
-    fn opening_inserts_right_of_the_focused_column_not_at_the_end() {
+    fn opening_inserts_after_the_focused_column_not_at_the_end() {
         let mut strip = strip_of(&["a", "b"]);
-        strip.focus_left();
+        strip.focus_neighbour(Step::Back);
         strip.open("c");
         assert_eq!(items_of(&strip), ["a", "c", "b"]);
         assert_eq!(strip.focused(), Some(&"c"));
     }
 
     #[test]
-    fn closing_the_focused_column_focuses_its_right_neighbour_or_else_the_last() {
+    fn closing_the_focused_column_focuses_the_one_after_it_or_else_the_last() {
         let mut strip = strip_of(&["a", "b", "c"]);
-        strip.focus_left();
+        strip.focus_neighbour(Step::Back);
         assert_eq!(strip.close_focused(), Some("b"));
         assert_eq!(items_of(&strip), ["a", "c"]);
         assert_eq!(strip.focused(), Some(&"c"));
@@ -442,7 +498,7 @@ mod tests {
         assert_eq!(strip.close(0), Some("a"));
         assert_eq!(items_of(&strip), ["b", "c"]);
         assert_eq!(strip.focused(), Some(&"c"));
-        strip.focus_left();
+        strip.focus_neighbour(Step::Back);
         assert_eq!(strip.close(1), Some("c"));
         assert_eq!(items_of(&strip), ["b"]);
         assert_eq!(strip.focused(), Some(&"b"));
@@ -455,114 +511,187 @@ mod tests {
     #[test]
     fn moving_swaps_the_focused_column_with_its_neighbour_and_stops_at_the_edges() {
         let mut strip = strip_of(&["a", "b", "c"]);
-        strip.move_left();
+        strip.move_focused(Step::Back);
         assert_eq!(items_of(&strip), ["a", "c", "b"]);
         assert_eq!(strip.focused(), Some(&"c"));
-        strip.move_left();
-        strip.move_left();
+        strip.move_focused(Step::Back);
+        strip.move_focused(Step::Back);
         assert_eq!(items_of(&strip), ["c", "a", "b"]);
         assert_eq!(strip.focused(), Some(&"c"));
-        strip.move_right();
+        strip.move_focused(Step::Forward);
         assert_eq!(items_of(&strip), ["a", "c", "b"]);
-        strip.move_right();
-        strip.move_right();
+        strip.move_focused(Step::Forward);
+        strip.move_focused(Step::Forward);
         assert_eq!(items_of(&strip), ["a", "b", "c"]);
         assert_eq!(strip.focused(), Some(&"c"));
     }
 
     #[test]
-    fn cycling_steps_the_focused_column_through_the_width_presets() {
+    fn cycling_steps_the_focused_column_through_the_presets() {
         let mut strip = strip_of(&["a", "b"]);
-        let mut widths = Vec::new();
+        let mut shares = Vec::new();
         for _ in 0..4 {
-            strip.cycle_width();
-            widths.push(strip.columns()[1].width);
+            strip.cycle_share();
+            shares.push(strip.columns()[1].share);
         }
         assert_eq!(
-            widths,
-            [Width::TwoThirds, Width::Full, Width::OneThird, Width::Half]
+            shares,
+            [Share::TwoThirds, Share::Full, Share::OneThird, Share::Half]
         );
-        assert_eq!(strip.columns()[0].width, Width::Half);
+        assert_eq!(strip.columns()[0].share, Share::Half);
     }
 
     #[test]
     fn presets_leave_a_gap_between_columns_and_at_the_edges() {
-        assert_eq!(Width::OneThird.points(1806.0), 594.0);
-        assert_eq!(Width::Half.points(1806.0), 894.0);
-        assert_eq!(Width::TwoThirds.points(1806.0), 1194.0);
-        assert_eq!(Width::Full.points(1806.0), 1794.0);
+        assert_eq!(Share::OneThird.points(Axis::Horizontal, 1806.0), 594.0);
+        assert_eq!(Share::Half.points(Axis::Horizontal, 1806.0), 894.0);
+        assert_eq!(Share::TwoThirds.points(Axis::Horizontal, 1806.0), 1194.0);
+        assert_eq!(Share::Full.points(Axis::Horizontal, 1806.0), 1794.0);
     }
 
     #[test]
     fn a_narrow_viewport_does_not_shrink_columns_below_the_minimum() {
-        assert_eq!(Width::OneThird.points(900.0), MIN_WIDTH);
-        assert_eq!(Width::Half.points(900.0), MIN_WIDTH);
-        assert_eq!(Width::TwoThirds.points(900.0), 590.0);
+        assert_eq!(Share::OneThird.points(Axis::Horizontal, 900.0), MIN_WIDTH);
+        assert_eq!(Share::Half.points(Axis::Horizontal, 900.0), MIN_WIDTH);
+        assert_eq!(Share::TwoThirds.points(Axis::Horizontal, 900.0), 590.0);
     }
 
     #[test]
-    fn columns_are_laid_out_left_to_right_with_a_gap_around_each() {
-        let mut strip = strip_of(&["a", "b"]);
-        assert_eq!(strip.layout(1806.0).content_width, 1806.0);
-        strip.open("c");
+    fn a_low_viewport_does_not_shrink_columns_below_the_minimum() {
+        assert_eq!(Share::OneThird.points(Axis::Vertical, 480.0), MIN_HEIGHT);
+        assert_eq!(Share::Half.points(Axis::Vertical, 480.0), MIN_HEIGHT);
+        assert_eq!(Share::TwoThirds.points(Axis::Vertical, 480.0), 310.0);
+    }
+
+    /// A viewport `width` points wide, with 800 points of height for the columns.
+    fn wide(width: f32) -> Viewport {
+        Viewport {
+            width,
+            height: 812.0,
+        }
+    }
+
+    /// A viewport `height` points high, with 800 points of width for the columns.
+    fn tall(height: f32) -> Viewport {
+        Viewport {
+            width: 812.0,
+            height,
+        }
+    }
+
+    #[test]
+    fn columns_along_a_horizontal_strip_stand_side_by_side_with_a_gap_around_each() {
+        let strip = strip_of(&["a", "b", "c"]);
+        let at = |left| Placement {
+            left,
+            top: 6.0,
+            width: 894.0,
+            height: 800.0,
+        };
         assert_eq!(
-            strip.layout(1806.0),
-            Layout {
-                columns: vec![
-                    Placement {
-                        x: 6.0,
-                        width: 894.0
-                    },
-                    Placement {
-                        x: 906.0,
-                        width: 894.0
-                    },
-                    Placement {
-                        x: 1806.0,
-                        width: 894.0
-                    },
-                ],
-                content_width: 2706.0,
-            }
+            strip.layout(Axis::Horizontal, wide(1806.0)),
+            [at(6.0), at(906.0), at(1806.0)]
         );
+    }
+
+    #[test]
+    fn columns_along_a_vertical_strip_lie_below_one_another_with_a_gap_around_each() {
+        let mut strip = strip_of(&["a", "b", "c"]);
+        strip.cycle_share();
+        let at = |top, height| Placement {
+            left: 6.0,
+            top,
+            width: 800.0,
+            height,
+        };
+        assert_eq!(
+            strip.layout(Axis::Vertical, tall(1806.0)),
+            [at(6.0, 894.0), at(906.0, 894.0), at(1806.0, 1194.0)]
+        );
+    }
+
+    #[test]
+    fn a_viewport_smaller_than_the_gaps_leaves_nothing_of_the_columns_across_the_strip() {
+        let strip = strip_of(&["a"]);
+        let flat = Viewport {
+            width: 1806.0,
+            height: 10.0,
+        };
+        let layout = strip.layout(Axis::Horizontal, flat);
+        assert_eq!(layout[0].height, 0.0);
+    }
+
+    #[test]
+    fn a_vertical_strip_scrolls_by_the_height_of_the_viewport() {
+        let mut strip = strip_of(&["a", "b", "c"]);
+        let offset =
+            |strip: &Strip<_>, previous| strip.view_offset(previous, Axis::Vertical, tall(1806.0));
+        assert_eq!(offset(&strip, 0.0), 900.0);
+        assert_eq!(offset(&strip, 900.0), 900.0);
+        strip.focus(0);
+        assert_eq!(offset(&strip, 900.0), 0.0);
     }
 
     #[test]
     fn content_that_fits_the_viewport_is_not_scrolled() {
         let strip = strip_of(&["a", "b"]);
-        assert_eq!(strip.view_offset(100.0, 1806.0), 0.0);
+        assert_eq!(
+            strip.view_offset(100.0, Axis::Horizontal, wide(1806.0)),
+            0.0
+        );
     }
 
     #[test]
     fn a_hidden_focused_column_is_scrolled_to_the_nearer_edge_of_the_viewport() {
         let mut strip = strip_of(&["a", "b", "c"]);
-        assert_eq!(strip.view_offset(0.0, 1806.0), 900.0);
-        strip.focus_left();
-        strip.focus_left();
-        assert_eq!(strip.view_offset(900.0, 1806.0), 0.0);
+        assert_eq!(
+            strip.view_offset(0.0, Axis::Horizontal, wide(1806.0)),
+            900.0
+        );
+        strip.focus_neighbour(Step::Back);
+        strip.focus_neighbour(Step::Back);
+        assert_eq!(
+            strip.view_offset(900.0, Axis::Horizontal, wide(1806.0)),
+            0.0
+        );
     }
 
     #[test]
     fn a_focused_column_already_in_view_keeps_the_offset() {
         let mut strip = strip_of(&["a", "b", "c", "d"]);
-        strip.focus_left();
-        strip.focus_left();
-        assert_eq!(strip.view_offset(600.0, 1806.0), 600.0);
+        strip.focus_neighbour(Step::Back);
+        strip.focus_neighbour(Step::Back);
+        assert_eq!(
+            strip.view_offset(600.0, Axis::Horizontal, wide(1806.0)),
+            600.0
+        );
     }
 
     #[test]
-    fn a_focused_column_wider_than_the_viewport_shows_its_left_edge() {
+    fn a_focused_column_longer_than_the_viewport_shows_its_start() {
         let strip = strip_of(&["a", "b"]);
-        assert_eq!(strip.view_offset(518.0, 400.0), 456.0);
+        assert_eq!(
+            strip.view_offset(518.0, Axis::Horizontal, wide(400.0)),
+            456.0
+        );
     }
 
     #[test]
     fn a_stale_offset_never_scrolls_past_the_content() {
         let mut strip = strip_of(&["a", "b", "c"]);
-        assert_eq!(strip.view_offset(5000.0, 1806.0), 900.0);
-        assert_eq!(strip.view_offset(1000.0, 1806.0), 900.0);
-        strip.focus_left();
-        strip.focus_left();
-        assert_eq!(strip.view_offset(-100.0, 1806.0), 0.0);
+        assert_eq!(
+            strip.view_offset(5000.0, Axis::Horizontal, wide(1806.0)),
+            900.0
+        );
+        assert_eq!(
+            strip.view_offset(1000.0, Axis::Horizontal, wide(1806.0)),
+            900.0
+        );
+        strip.focus_neighbour(Step::Back);
+        strip.focus_neighbour(Step::Back);
+        assert_eq!(
+            strip.view_offset(-100.0, Axis::Horizontal, wide(1806.0)),
+            0.0
+        );
     }
 }

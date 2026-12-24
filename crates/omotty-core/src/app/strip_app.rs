@@ -30,6 +30,7 @@ use crate::app::restore::{self, Beginning};
 use crate::app::terminal_control::{Pressed, TerminalKeyFailed};
 use crate::app::workspace::Workspace;
 use crate::domain::attention::Attention;
+use crate::domain::axis::Step;
 use crate::domain::focus_trail::FocusTrail;
 use crate::domain::font_size::{FontSize, FontSizeChange};
 use crate::domain::key_input::{Key, reaches_program};
@@ -105,7 +106,7 @@ fn is_among_columns(action: StripAction) -> bool {
         | StripAction::FocusRight
         | StripAction::MoveLeft
         | StripAction::MoveRight
-        | StripAction::CycleWidth
+        | StripAction::CycleShare
         | StripAction::Open
         | StripAction::OpenPage
         | StripAction::FocusNumber(_)
@@ -447,7 +448,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.workspace.panes().any(|item| item.id() == Some(pane))
     }
 
-    /// The panes from left to right for painting, with the dashboard state the dashboard column shows.
+    /// The panes in strip order for painting, with the dashboard state the dashboard column shows.
     pub fn panes_mut(
         &mut self,
     ) -> (
@@ -601,11 +602,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.workspace.drop_down_mut().put_away();
         }
         match action {
-            StripAction::FocusLeft => self.workspace.strip_mut().focus_left(),
-            StripAction::FocusRight => self.workspace.strip_mut().focus_right(),
-            StripAction::MoveLeft => self.workspace.strip_mut().move_left(),
-            StripAction::MoveRight => self.workspace.strip_mut().move_right(),
-            StripAction::CycleWidth => self.workspace.strip_mut().cycle_width(),
+            StripAction::FocusLeft => self.workspace.strip_mut().focus_neighbour(Step::Back),
+            StripAction::FocusRight => self.workspace.strip_mut().focus_neighbour(Step::Forward),
+            StripAction::MoveLeft => self.workspace.strip_mut().move_focused(Step::Back),
+            StripAction::MoveRight => self.workspace.strip_mut().move_focused(Step::Forward),
+            StripAction::CycleShare => self.workspace.strip_mut().cycle_share(),
             StripAction::Open => self
                 .open_new_terminal(directory)
                 .map_err(KeyFailed::Terminal)?,
