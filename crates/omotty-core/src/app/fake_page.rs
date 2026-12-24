@@ -25,7 +25,7 @@ pub(crate) enum Call {
     PreviousMatch,
     LeaveEditing,
     ReadField,
-    WriteField(String),
+    WriteField { text: String, focus: bool },
 }
 
 /// What a fake page answers, set by the test as the engine would.
@@ -151,8 +151,11 @@ impl Page for FakePage {
         self.record(Call::ReadField);
     }
 
-    fn write_field(&self, text: &str) {
-        self.record(Call::WriteField(text.to_owned()));
+    fn write_field(&self, text: &str, focus: bool) {
+        self.record(Call::WriteField {
+            text: text.to_owned(),
+            focus,
+        });
     }
 }
 

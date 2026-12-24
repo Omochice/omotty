@@ -60,8 +60,10 @@ pub trait Page {
     /// Asks the page for the text of the field that holds the focus; the answer arrives as [`crate::port::event::AppEvent::FieldRead`].
     fn read_field(&self);
 
-    /// Puts `text` in the field read last, unless that holds another text by now, and gives it the focus back; the page answers with [`crate::port::event::AppEvent::FieldWritten`], or never when it does not answer any more.
-    fn write_field(&self, text: &str);
+    /// Puts `text` in the field read last, unless that holds another text by now; the page answers with [`crate::port::event::AppEvent::FieldWritten`], or never when it does not answer any more.
+    ///
+    /// The field gains the focus when `focus` is set, and whatever on the page has it keeps it otherwise.
+    fn write_field(&self, text: &str, focus: bool);
 }
 
 /// What became of a text a page was given for one of its fields.

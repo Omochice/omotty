@@ -380,13 +380,15 @@ impl Page for WebPage {
         });
     }
 
-    fn write_field(&self, text: &str) {
+    fn write_field(&self, text: &str, focus: bool) {
         let pane = self.pane;
         let events = Arc::clone(&self.events);
-        self.evaluate(scripts::NOTE_FIELD, |_| {});
-        // Before the text goes in, because the field is told of the focus once more when the page gains it, and may empty itself at that.
-        self.set_focused(true);
-        self.evaluate(scripts::write_field(text), move |value| {
+        if focus {
+            self.evaluate(scripts::NOTE_FIELD, |_| {});
+            // Before the text goes in, because the field is told of the focus once more when the page gains it, and may empty itself at that.
+            self.set_focused(true);
+        }
+        self.evaluate(scripts::write_field(text, focus), move |value| {
             let outcome = value.map_or(FieldOutcome::Refused, scripts::field_outcome);
             let _ = events.send(AppEvent::FieldWritten { pane, outcome });
         });

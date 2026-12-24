@@ -99,7 +99,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             return;
         };
         // The user may have gone elsewhere since the text was saved.
-        if self.workspace.drop_down().shown_slot() == Some(Slot::Editor) {
+        let in_sight = self.workspace.drop_down().shown_slot() == Some(Slot::Editor);
+        if in_sight {
             self.focus_pane(edit.page);
         }
         let text = match self.desktop.editor.read(&edit.draft) {
@@ -142,7 +143,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         });
         match view {
             Some(view) => {
-                view.write_field(&written.text);
+                view.write_field(&written.text, in_sight);
                 self.written.push(written);
             }
             None => self.leave_on_clipboard(written, PAGE_GONE),
@@ -318,7 +319,10 @@ mod tests {
         editing.end("new\n", false);
         assert_eq!(
             editing.pages.borrow().calls,
-            [Call::WriteField("new".to_owned())]
+            [Call::WriteField {
+                text: "new".to_owned(),
+                focus: true,
+            }]
         );
         assert_eq!(editing.focused(), Some(editing.page));
         editing.answer(FieldOutcome::Taken);
@@ -335,7 +339,10 @@ mod tests {
         editing.end("new", false);
         assert_eq!(
             editing.pages.borrow().calls,
-            [Call::WriteField("new".to_owned())]
+            [Call::WriteField {
+                text: "new".to_owned(),
+                focus: false,
+            }]
         );
         assert_eq!(editing.focused(), Some(terminal));
     }
