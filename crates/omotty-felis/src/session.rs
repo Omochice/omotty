@@ -22,7 +22,7 @@ use tokio::sync::{SetOnce, mpsc};
 
 use crate::dial::Dial;
 use crate::history::History;
-use crate::kept::Kept;
+use crate::kept::{Kept, beyond};
 use crate::key_event::{AltKey, key_event};
 use crate::link::{self, Mirror};
 use crate::mouse_event::mouse_event;
@@ -262,15 +262,23 @@ impl Session {
 
     /// Reads everything the session showed, announcing it with an event once [`Self::take_history`] has it.
     ///
-    /// A history that cannot be read is logged and never announced, and neither is one asked for while [`Self::keep_history`] is at it.
+    /// A terminal that goes on without the session reads what it kept when the daemon has no more than that.
+    /// Any other history that cannot be read is logged and never announced, and one asked for while [`Self::keep_history`] is at it is not announced either.
     pub fn read_history(&self) {
         if self.awaited {
             return;
         }
         let (slot, events, pane) = (self.history.clone(), Arc::clone(&self.events), self.pane);
         if let Some(kept) = &self.kept {
-            let rows = Arc::clone(kept.rows());
-            self.runtime.spawn_blocking(move || {
+            let mut rows = Arc::clone(kept.rows());
+            let asked = self.id().zip(kept.asks_for());
+            self.runtime.spawn(async move {
+                // The session may go on in the daemon, and a failure is no more than the answer that it does not.
+                if let Some((session, cols)) = asked
+                    && let Ok(history) = History::read(session, cols).await
+                {
+                    rows = beyond(&rows, &history);
+                }
                 slot.put((rows.text(), rows));
                 let _ = events.send(AppEvent::HistoryRead { pane });
             });
