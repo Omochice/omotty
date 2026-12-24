@@ -236,9 +236,9 @@ pub const NOTE_FIELD: &str = concat!(
 })()"#
 );
 
-/// Puts the text it is called with in the field [`READ_FIELD`] kept, and answers whether that worked, or `"changed"` when the field holds another text than the one that was read.
+/// Puts the text it is called with in the field [`READ_FIELD`] kept, which gains the focus when the second argument says so, and answers whether that worked, or `"changed"` when the field holds another text than the one that was read.
 const WRITE_FIELD: &str = concat!(
-    r#"(text) => {
+    r#"(text, focus) => {
   const kept = window.__omottyField;
   if (!kept) return false;
   const { field } = kept;
@@ -250,9 +250,11 @@ const WRITE_FIELD: &str = concat!(
   if (!kept.unchanged && "#,
     text_of!(),
     r#"(field) !== kept.text) return "changed";
-  // Focused before the text goes in rather than after, because a page may empty or replace a field that gains the focus.
-  field.focus();
-  if (!onPage(field)) return false;
+  if (focus) {
+    // Focused before the text goes in rather than after, because a page may empty or replace a field that gains the focus.
+    field.focus();
+    if (!onPage(field)) return false;
+  }
   const view = field.ownerDocument.defaultView;
   const inputType = "insertReplacementText";
   if (field.localName === "input" || field.localName === "textarea") {
@@ -268,12 +270,25 @@ const WRITE_FIELD: &str = concat!(
     return field.value !== before;
   }
   const selection = view.getSelection();
+  const elsewhere = !focus && selection.rangeCount > 0 ? selection.getRangeAt(0).cloneRange() : null;
+  const leaveSelection = () => {
+    if (elsewhere && !field.contains(elsewhere.commonAncestorContainer)) {
+      selection.removeAllRanges();
+      selection.addRange(elsewhere);
+    } else {
+      selection.selectAllChildren(field);
+      selection.collapseToEnd();
+    }
+  };
   selection.selectAllChildren(field);
   // The text goes as data rather than as the dataTransfer that is due for this kind of change, which Servo leaves out of the event.
   const change = { bubbles: true, composed: true, inputType, data: text };
   const before = field.innerHTML;
   // An editor that keeps the text itself cancels this and makes the change from what the event carries, but so does one that wants no change.
-  if (!field.dispatchEvent(new view.InputEvent("beforeinput", { ...change, cancelable: true }))) return field.innerHTML !== before;
+  if (!field.dispatchEvent(new view.InputEvent("beforeinput", { ...change, cancelable: true }))) {
+    if (elsewhere) leaveSelection();
+    return field.innerHTML !== before;
+  }
   // A break at the very end shows no line of its own, so a last empty line takes one more.
   const lines = text.replace(/\n$/, "\n\n");
   if ("#,
@@ -294,18 +309,17 @@ const WRITE_FIELD: &str = concat!(
       }));
     }
   }
-  selection.selectAllChildren(field);
-  selection.collapseToEnd();
+  leaveSelection();
   field.dispatchEvent(new view.InputEvent("input", change));
   return field.innerHTML !== before;
 }"#
 );
 
-/// Puts `text` in the field [`READ_FIELD`] kept and gives it the focus, telling the page of the change as if the user had made it.
+/// Puts `text` in the field [`READ_FIELD`] kept, telling the page of the change as if the user had made it, and gives the field the focus when `focus` is set.
 ///
 /// The answer is for [`field_outcome`].
-pub fn write_field(text: &str) -> String {
-    format!("({WRITE_FIELD})({})", string_literal(text))
+pub fn write_field(text: &str, focus: bool) -> String {
+    format!("({WRITE_FIELD})({}, {focus})", string_literal(text))
 }
 
 /// The text [`READ_FIELD`] answered with, or `None` when there is no field to edit.
@@ -445,7 +459,7 @@ mod tests {
 
     #[test]
     fn the_text_to_write_reaches_the_script_as_a_literal() {
-        assert!(write_field("a\"b").ends_with("(\"a\\u0022b\")"));
+        assert!(write_field("a\"b", true).ends_with("(\"a\\u0022b\", true)"));
     }
 
     #[test]
