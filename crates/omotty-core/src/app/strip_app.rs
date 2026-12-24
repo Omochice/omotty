@@ -30,7 +30,6 @@ use crate::app::restore::{self, Beginning};
 use crate::app::terminal_control::{Pressed, TerminalKeyFailed};
 use crate::app::workspace::Workspace;
 use crate::domain::attention::Attention;
-use crate::domain::axis::Step;
 use crate::domain::focus_trail::FocusTrail;
 use crate::domain::font_size::{FontSize, FontSizeChange};
 use crate::domain::key_input::{Key, reaches_program};
@@ -102,10 +101,8 @@ type PaneOf<T, P> = Pane<<T as Terminals>::Terminal, <P as Pages>::Page>;
 /// Whether what `action` does is seen in the columns.
 fn is_among_columns(action: StripAction) -> bool {
     match action {
-        StripAction::FocusLeft
-        | StripAction::FocusRight
-        | StripAction::MoveLeft
-        | StripAction::MoveRight
+        StripAction::Focus(_)
+        | StripAction::Move(_)
         | StripAction::CycleShare
         | StripAction::Open
         | StripAction::OpenPage
@@ -602,10 +599,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.workspace.drop_down_mut().put_away();
         }
         match action {
-            StripAction::FocusLeft => self.workspace.strip_mut().focus_neighbour(Step::Back),
-            StripAction::FocusRight => self.workspace.strip_mut().focus_neighbour(Step::Forward),
-            StripAction::MoveLeft => self.workspace.strip_mut().move_focused(Step::Back),
-            StripAction::MoveRight => self.workspace.strip_mut().move_focused(Step::Forward),
+            StripAction::Focus(side) => self.workspace.strip_mut().focus_neighbour(side.step()),
+            StripAction::Move(side) => self.workspace.strip_mut().move_focused(side.step()),
             StripAction::CycleShare => self.workspace.strip_mut().cycle_share(),
             StripAction::Open => self
                 .open_new_terminal(directory)

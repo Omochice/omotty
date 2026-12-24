@@ -1,6 +1,7 @@
 //! The chords that change the strip of columns.
 
 use crate::domain::action_name::name_actions;
+use crate::domain::axis::Side;
 use crate::domain::bindings::Bindings;
 use crate::domain::font_size::FontSizeChange;
 
@@ -31,14 +32,10 @@ pub struct Chord<'a> {
 /// A change to the column strip, or to all terminals in it, that a keystroke asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StripAction {
-    /// Asks for [`crate::domain::strip::Strip::focus_neighbour`] a step back.
-    FocusLeft,
-    /// Asks for [`crate::domain::strip::Strip::focus_neighbour`] a step forward.
-    FocusRight,
-    /// Asks for [`crate::domain::strip::Strip::move_focused`] a step back.
-    MoveLeft,
-    /// Asks for [`crate::domain::strip::Strip::move_focused`] a step forward.
-    MoveRight,
+    /// Asks for [`crate::domain::strip::Strip::focus_neighbour`] towards a side.
+    Focus(Side),
+    /// Asks for [`crate::domain::strip::Strip::move_focused`] towards a side.
+    Move(Side),
     /// Asks for a new pane to be opened with [`crate::domain::strip::Strip::open`].
     Open,
     /// Asks for [`crate::domain::strip::Strip::close_focused`].
@@ -86,10 +83,10 @@ impl ColumnNumber {
 }
 
 name_actions!(StripAction {
-    FocusLeft => "focus-left",
-    FocusRight => "focus-right",
-    MoveLeft => "move-left",
-    MoveRight => "move-right",
+    Focus(Side::Left) => "focus-left",
+    Focus(Side::Right) => "focus-right",
+    Move(Side::Left) => "move-left",
+    Move(Side::Right) => "move-right",
     Open => "open-terminal",
     OpenPage => "open-page",
     Close => "close",
@@ -117,10 +114,10 @@ name_actions!(StripAction {
 pub fn strip_bindings() -> Bindings<StripAction> {
     let bound = |modifiers, key, action| (Chord { modifiers, key }, action);
     Bindings::new(&[
-        bound(ALT, "h", StripAction::FocusLeft),
-        bound(ALT, "l", StripAction::FocusRight),
-        bound(ALT_SHIFT, "h", StripAction::MoveLeft),
-        bound(ALT_SHIFT, "l", StripAction::MoveRight),
+        bound(ALT, "h", StripAction::Focus(Side::Left)),
+        bound(ALT, "l", StripAction::Focus(Side::Right)),
+        bound(ALT_SHIFT, "h", StripAction::Move(Side::Left)),
+        bound(ALT_SHIFT, "l", StripAction::Move(Side::Right)),
         bound(ALT, "f", StripAction::CycleShare),
         bound(ALT, "c", StripAction::Open),
         bound(ALT, "b", StripAction::OpenPage),
@@ -196,19 +193,25 @@ mod tests {
 
     #[test]
     fn alt_h_and_l_move_focus() {
-        assert_eq!(asked(keystroke("h", ALT)), Some(StripAction::FocusLeft));
-        assert_eq!(asked(keystroke("l", ALT)), Some(StripAction::FocusRight));
+        assert_eq!(
+            asked(keystroke("h", ALT)),
+            Some(StripAction::Focus(Side::Left))
+        );
+        assert_eq!(
+            asked(keystroke("l", ALT)),
+            Some(StripAction::Focus(Side::Right))
+        );
     }
 
     #[test]
     fn adding_shift_moves_the_column_instead_of_focus() {
         assert_eq!(
             asked(keystroke("h", ALT_SHIFT)),
-            Some(StripAction::MoveLeft)
+            Some(StripAction::Move(Side::Left))
         );
         assert_eq!(
             asked(keystroke("l", ALT_SHIFT)),
-            Some(StripAction::MoveRight)
+            Some(StripAction::Move(Side::Right))
         );
     }
 
