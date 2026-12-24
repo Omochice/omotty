@@ -28,6 +28,14 @@ pub fn places(directory: &Path) -> impl Iterator<Item = PathBuf> {
     (0..MOST).map(move |number| directory.join(format!("{number}.sock")))
 }
 
+/// Whether connecting to a place failed with `err` because no window listens there.
+pub fn nobody_listens(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
 /// The file of a window's socket, removed when this is dropped.
 pub struct SocketFile(PathBuf);
 
