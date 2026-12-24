@@ -14,7 +14,12 @@ pub(crate) struct Observer {
 }
 
 impl Observer {
-    /// Has the daemon tell of `kind` from now on, with `feed` naming that in errors.
+    /// Has the daemon tell of `kind`, with `feed` naming that in errors.
+    ///
+    /// Whatever happens once this has returned is told.
+    ///
+    /// # Errors
+    /// Fails when the daemon cannot be reached or does not take the subscription.
     pub(crate) async fn subscribe(
         dial: Dial,
         kind: ObserverKind,
@@ -24,7 +29,12 @@ impl Observer {
         conn.subscribe_observer(None, vec![kind])
             .await
             .with_context(|| format!("subscribe to the {feed}"))?;
-        Ok(Self { conn, feed })
+        let mut observer = Self { conn, feed };
+        // Not taken for granted once it is written, because the daemon may answer what is asked over another connection before it gets to it.
+        match observer.next().await? {
+            NotifyToClientMsg::Subscribed { .. } => Ok(observer),
+            _ => anyhow::bail!("the daemon did not confirm the {feed}"),
+        }
     }
 
     /// Waits for what the daemon tells next.
