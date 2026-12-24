@@ -102,6 +102,8 @@ impl Terminal for FakeTerminal {
         self.log.borrow().history.clone()
     }
 
+    fn keep_screen(&mut self) {}
+
     fn set_font_size(&mut self, _: FontSize) {}
 }
 

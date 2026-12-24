@@ -95,7 +95,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 if !lost.may_go_on {
                     self.forget_status_of(pane);
                 }
-                if let Some(Pane::Terminal { control, .. }) = self.pane_mut(pane) {
+                if let Some(Pane::Terminal { view, control, .. }) = self.pane_mut(pane) {
+                    view.keep_screen();
                     control.lose(lost);
                 }
                 return Flow::Continue;
@@ -124,6 +125,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         {
             let session = view.session();
             *ended = true;
+            view.keep_screen();
             control.lose(Lost {
                 reason: "its command ended".to_owned(),
                 may_go_on: false,
@@ -539,6 +541,17 @@ mod tests {
         press(&mut app, CMD, "w");
         assert_eq!(app.strip().len(), 3);
         assert_eq!(log.borrow().destroyed.len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_that_tells_nothing_more_goes_on_with_its_last_screen() {
+        for end in [lost(true), lost(false), SessionEnd::Exited { failed: true }] {
+            let (mut app, log, _pages) = app_with_two_terminals();
+            ask(&mut app, 5, Wanted::Terminal(run_make()));
+            let (pane, _) = log.borrow().opened[2].clone();
+            end_session(&mut app, pane, end);
+            assert_eq!(log.borrow().kept_screens, 1);
+        }
     }
 
     #[test]

@@ -159,6 +159,10 @@ impl TerminalControl {
                     LinkHints::over(&screen, terminal.marked_links()).map(Reading::Links);
                 Pressed::Links
             }
+            Some(TerminalAction::Scroll(scroll)) => {
+                terminal.scroll(scroll);
+                Pressed::Scrolled
+            }
             _ if self.lost.is_some() => {
                 if stroke.input.key == Key::Enter {
                     Pressed::Reopen
@@ -174,10 +178,6 @@ impl TerminalControl {
                         .map_err(|PasteTooLong| TerminalKeyFailed::PasteTooLong)?;
                 }
                 Pressed::Pasted
-            }
-            Some(TerminalAction::Scroll(scroll)) => {
-                terminal.scroll(scroll);
-                Pressed::Scrolled
             }
             Some(TerminalAction::JumpToPrompt(jump)) => {
                 terminal.jump_to_prompt(jump);
@@ -235,7 +235,7 @@ impl TerminalControl {
     }
 
     /// What to tell the user over the terminal: what became of a search in it, or once nothing is read any more that it lost its session.
-    // The loss waits although it is the graver of the two, because it would cover the last rows of a screen that cannot be scrolled out from under it, and the keys it names do something else meanwhile.
+    // The loss waits although it is the graver of the two, because it would cover the last rows of the text being read, and the keys it names do something else meanwhile.
     pub fn notice(&self) -> Option<String> {
         match &self.reading {
             Some(Reading::CopyMode(copying)) => return copying.notice().map(str::to_owned),
@@ -349,6 +349,8 @@ mod tests {
         fn take_history(&mut self) -> Option<History> {
             self.history.take()
         }
+
+        fn keep_screen(&mut self) {}
 
         fn set_font_size(&mut self, _: FontSize) {}
     }
@@ -846,11 +848,20 @@ mod tests {
             rig.press(Some(TerminalAction::Paste), &typed("v", CMD)),
             Ok(Pressed::Nowhere)
         );
-        let up = Some(TerminalAction::Scroll(Scroll::StepUp));
-        assert_eq!(rig.press(up, &typed("y", ALT)), Ok(Pressed::Nowhere));
+        let prompt = Some(TerminalAction::JumpToPrompt(PromptJump::Previous));
+        assert_eq!(rig.press(prompt, &typed("p", ALT)), Ok(Pressed::Nowhere));
         assert_eq!(rig.press(None, &enter_key()), Ok(Pressed::Reopen));
         assert!(rig.terminal.keys.borrow().is_empty());
         assert!(rig.terminal.pasted.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_terminal_without_its_session_still_scrolls() {
+        let mut rig = rig(two_rows());
+        rig.control.lose(lost(false));
+        let up = Some(TerminalAction::Scroll(Scroll::StepUp));
+        assert_eq!(rig.press(up, &typed("y", ALT)), Ok(Pressed::Scrolled));
+        assert_eq!(*rig.terminal.scrolled.borrow(), [Scroll::StepUp]);
     }
 
     #[test]

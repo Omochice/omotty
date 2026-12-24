@@ -150,6 +150,11 @@ pub trait Terminal {
     /// From here on the picture under a copy mode is that of the rows the copy mode has on screen, counted from the top of this history.
     fn take_history(&mut self) -> Option<History>;
 
+    /// Goes on with the screen as it is now, as the session tells nothing more.
+    ///
+    /// From here on the size of the terminal takes nothing away of what it shows, and what no longer fits can be scrolled to and read like what a session showed before.
+    fn keep_screen(&mut self);
+
     /// Draws the text in `font_size` from now on, with as many rows and columns as then fit.
     ///
     /// A picture kept for a copy mode is lost.

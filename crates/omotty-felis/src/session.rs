@@ -22,6 +22,7 @@ use tokio::sync::{SetOnce, mpsc};
 
 use crate::dial::Dial;
 use crate::history::History;
+use crate::kept::Kept;
 use crate::key_event::{AltKey, key_event};
 use crate::link::{self, Mirror};
 use crate::mouse_event::mouse_event;
@@ -43,6 +44,8 @@ pub struct Session {
     events: Arc<dyn EventSink>,
     pane: PaneId,
     history: HistorySlot,
+    /// What the terminal goes on with, once it goes on without the session.
+    kept: Option<Kept>,
     /// Where the scrolling asked for so far leads, which the shadow screen shows only once the daemon has answered.
     intent: Cell<ViewportIntent>,
 }
@@ -95,6 +98,7 @@ impl Session {
             events,
             pane,
             history: HistorySlot::default(),
+            kept: None,
             intent: Cell::default(),
         }
     }
@@ -159,8 +163,23 @@ impl Session {
         Ok(())
     }
 
+    /// Goes on with the screen as it is now, without the session.
+    pub fn keep_screen(&mut self) {
+        let kept = Kept::last_screen(self.shadow().screen());
+        self.kept = Some(kept);
+    }
+
+    /// What the terminal goes on with, or `None` while it follows its session.
+    pub fn kept(&self) -> Option<&Kept> {
+        self.kept.as_ref()
+    }
+
     /// Has the daemon show another part of the session's history, or the live screen at its bottom.
     pub fn scroll(&self, scroll: Scroll) {
+        if let Some(kept) = &self.kept {
+            kept.scroll(scroll);
+            return;
+        }
         let (rows, shown) = {
             let shadow = self.shadow();
             (shadow.screen().rows(), shadow.viewport())
@@ -174,6 +193,10 @@ impl Session {
 
     /// Has the daemon show the history from `lines` further up, or further down when negative.
     pub fn scroll_lines(&self, lines: i32) {
+        if let Some(kept) = &self.kept {
+            kept.scroll_lines(lines);
+            return;
+        }
         // A swipe goes on sending long after the bottom is reached.
         if lines < 0 && self.intent.get().is_live(self.shadow().viewport()) {
             return;
@@ -202,11 +225,19 @@ impl Session {
     ///
     /// A history that cannot be read is logged and never announced.
     pub fn read_history(&self) {
+        let (slot, events, pane) = (self.history.clone(), Arc::clone(&self.events), self.pane);
+        if let Some(kept) = &self.kept {
+            let rows = Arc::clone(kept.rows());
+            self.runtime.spawn_blocking(move || {
+                slot.put(rows.text(), rows);
+                let _ = events.send(AppEvent::HistoryRead { pane });
+            });
+            return;
+        }
         let Some(&session) = self.id.get() else {
             return;
         };
         let cols = self.shadow().screen().cols();
-        let (slot, events, pane) = (self.history.clone(), Arc::clone(&self.events), self.pane);
         self.runtime.spawn(async move {
             match History::read(session, cols).await {
                 Ok(history) => {
@@ -214,7 +245,7 @@ impl Session {
                     let history = history.laid_out(cols);
                     // Read here rather than when it is taken, because laying out thousands of rows would hold up a frame.
                     let text = history.text();
-                    slot.put(text, history);
+                    slot.put(text, Arc::new(history));
                     let _ = events.send(AppEvent::HistoryRead { pane });
                 }
                 Err(err) => eprintln!("omotty: {err:#}"),
@@ -223,12 +254,17 @@ impl Session {
     }
 
     /// The history read last with its text, unless it was taken before.
-    pub fn take_history(&self) -> Option<(ScreenText, History)> {
+    pub fn take_history(&self) -> Option<ReadHistory> {
         self.history.take()
     }
 
     /// Asks the daemon to resize the session to the given cell grid.
-    pub fn resize(&self, rows: u16, cols: u16, pixel_w: u32, pixel_h: u32) {
+    pub fn resize(&mut self, rows: u16, cols: u16, pixel_w: u32, pixel_h: u32) {
+        // The last screen itself keeps its size, as the cells it would give up are to be had nowhere else.
+        if let Some(kept) = &mut self.kept {
+            kept.resize(rows, cols);
+            return;
+        }
         self.mirror.screen().local_resize(rows, cols);
         let _ = self.input.send(InputMsg::Resize {
             dims: RequestedDims {
@@ -241,9 +277,12 @@ impl Session {
     }
 }
 
+/// A history and its text.
+pub type ReadHistory = (ScreenText, Arc<History>);
+
 /// Where the history read last and its text wait to be taken, shared between the read that puts them there and the pane that takes them.
 #[derive(Clone, Default)]
-struct HistorySlot(Arc<Mutex<Option<(ScreenText, History)>>>);
+struct HistorySlot(Arc<Mutex<Option<ReadHistory>>>);
 
 impl HistorySlot {
     /// Leaves the reads under way to write into a slot nobody takes from.
@@ -251,15 +290,15 @@ impl HistorySlot {
         *self = Self::default();
     }
 
-    fn put(&self, text: ScreenText, history: History) {
+    fn put(&self, text: ScreenText, history: Arc<History>) {
         *self.lock() = Some((text, history));
     }
 
-    fn take(&self) -> Option<(ScreenText, History)> {
+    fn take(&self) -> Option<ReadHistory> {
         self.lock().take()
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<(ScreenText, History)>> {
+    fn lock(&self) -> MutexGuard<'_, Option<ReadHistory>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -312,9 +351,9 @@ mod tests {
         let mut slot = HistorySlot::default();
         let reading = slot.clone();
         slot.renew();
-        reading.put(ScreenText::default(), History::default());
+        reading.put(ScreenText::default(), Arc::default());
         assert!(slot.take().is_none());
-        slot.clone().put(ScreenText::default(), History::default());
+        slot.clone().put(ScreenText::default(), Arc::default());
         assert!(slot.take().is_some());
     }
 }

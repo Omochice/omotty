@@ -54,6 +54,8 @@ pub(super) struct Log {
     pub(super) pasted: Vec<String>,
     pub(super) scrolled: Vec<Scroll>,
     pub(super) history: Option<History>,
+    /// How many terminals went on with their last screen.
+    pub(super) kept_screens: usize,
     pub(super) refuse_next_open: bool,
     /// What every terminal has on screen when its snapshot is taken.
     pub(super) screen: ScreenText,
@@ -111,6 +113,10 @@ impl Terminal for FakeTerminal {
 
     fn take_history(&mut self) -> Option<History> {
         self.log.borrow_mut().history.take()
+    }
+
+    fn keep_screen(&mut self) {
+        self.log.borrow_mut().kept_screens += 1;
     }
 
     fn set_font_size(&mut self, font_size: FontSize) {

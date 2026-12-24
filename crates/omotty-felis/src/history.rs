@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use anyhow::Context as _;
 use felis_client_core::Offer;
-use felis_grid::{AltScreenRows, Grid, row_ansi};
+use felis_grid::{AltScreenRows, Cell, Grid, ScreenBuffer, row_ansi};
 use felis_protocol::MessageKind;
 use felis_protocol::messages::{
     ConnToClientMsg, RegionSource, RegionToClientMsg, RegionToDaemonMsg,
@@ -18,18 +18,36 @@ use crate::screen_text::screen_text;
 
 /// The rows a session showed, from the oldest the daemon kept to the bottom of the screen, with their colors.
 // Kept as the escape sequences they came in, because laying them out takes a grid of cells many times their size, and only a screenful is ever on screen.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct History {
     cols: u16,
     rows: Vec<Row>,
 }
 
-#[derive(Debug, Clone)]
+/// Where a row is among the lines of a history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Place {
+    line: usize,
+    offset: usize,
+}
+
+#[derive(Debug, Clone, Default)]
 struct Row {
     /// The text with the escape sequences that color it.
     styled: String,
     /// Whether the row goes on from the one above because the text ran past the edge.
     continued: bool,
+}
+
+impl Row {
+    /// The row of `cells`, whose styles and longer characters `screen` holds.
+    fn of(cells: &[Cell], continued: bool, screen: &ScreenBuffer) -> Self {
+        let styled = row_ansi(cells, screen.cluster_table(), screen.style_table());
+        Self {
+            styled: String::from_utf8_lossy(&styled).into_owned(),
+            continued,
+        }
+    }
 }
 
 /// How many rows are laid out at a time when the text of all of them is read, as a grid has room for no more than 65535.
@@ -79,6 +97,21 @@ impl History {
         anyhow::bail!("the daemon hung up in the middle of the history")
     }
 
+    /// The rows of `screen` alone.
+    pub(crate) fn of_screen(screen: &ScreenBuffer) -> Self {
+        let rows = (0..screen.rows())
+            .map(|row| {
+                let cells = screen.row_content(row).unwrap_or_default();
+                let continued = screen.row_soft_wrap_continued(row);
+                Row::of(cells, continued, screen)
+            })
+            .collect();
+        Self {
+            cols: screen.cols(),
+            rows,
+        }
+    }
+
     /// The same lines on a screen `cols` cells wide, over as many rows as each of them takes there.
     ///
     /// To be asked of the history as it was read, because rows once broken anew do not come back as they were.
@@ -119,6 +152,36 @@ impl History {
         self.rows.is_empty()
     }
 
+    /// How many rows there are down to the last one with anything in it.
+    pub(crate) fn written(&self) -> usize {
+        let last = self.rows.iter().rposition(|row| !row.styled.is_empty());
+        last.map_or(0, |last| last + 1)
+    }
+
+    /// Takes away the rows past the first `len`, or adds empty ones up to there.
+    pub(crate) fn set_len(&mut self, len: usize) {
+        self.rows.resize_with(len, Row::default);
+    }
+
+    /// Which line `row` belongs to and how far into it the row is, which names the row whatever width the lines are laid out for.
+    pub(crate) fn place_of(&self, row: usize) -> Place {
+        let up_to = &self.rows[..self.rows.len().min(row + 1)];
+        let begins = |row: &Row| !row.continued;
+        let first = up_to.iter().rposition(begins).unwrap_or(0);
+        Place {
+            line: up_to.iter().skip(1).filter(|row| begins(row)).count(),
+            offset: up_to.len().saturating_sub(first + 1),
+        }
+    }
+
+    /// The row at `place`, or the last one of its line when that takes fewer rows here.
+    pub(crate) fn row_at(&self, place: Place) -> usize {
+        let mut lines = self.rows.chunk_by(|_, next| next.continued);
+        let above: usize = lines.by_ref().take(place.line).map(<[Row]>::len).sum();
+        let rows = lines.next().map_or(0, <[Row]>::len);
+        above + place.offset.min(rows.saturating_sub(1))
+    }
+
     /// How many cells wide the rows are.
     pub fn cols(&self) -> u16 {
         self.cols
@@ -126,8 +189,21 @@ impl History {
 
     /// The text of every row, with the cursor at its top-left cell.
     pub fn text(&self) -> ScreenText {
-        let mut rows = Vec::with_capacity(self.rows.len());
-        for chunk in self.rows.chunks(CHUNK) {
+        self.text_of(&self.rows)
+    }
+
+    /// The text of the `height` rows from `top` on, with the cursor at the start of the last one with anything in it.
+    pub(crate) fn screen_text(&self, top: usize, height: u16) -> ScreenText {
+        let below = self.rows.get(top..).unwrap_or_default();
+        let mut text = self.text_of(&below[..below.len().min(usize::from(height))]);
+        let last = text.rows.iter().rposition(|row| !row.cells.is_empty());
+        text.cursor.row = last.unwrap_or(0);
+        text
+    }
+
+    fn text_of(&self, rows_read: &[Row]) -> ScreenText {
+        let mut rows = Vec::with_capacity(rows_read.len());
+        for chunk in rows_read.chunks(CHUNK) {
             let laid_out = screen_text(self.lay_out(chunk, chunk.len()).screen());
             let continued = chunk.iter().map(|row| row.continued);
             rows.extend(
@@ -199,21 +275,15 @@ fn break_lines(lines: &mut Vec<&[Row]>, cols: u16, rows: &mut Vec<Row>) {
     let mut grid = Grid::with_scrollback(1, cols, room);
     Parser::new().advance(&mut grid, texts.join("\r\n").as_bytes());
     let broken = grid.rows_with_wrap(AltScreenRows::Include);
-    rows.extend(broken.map(|(cells, continued)| {
-        let styled = row_ansi(cells, grid.cluster_table(), grid.style_table());
-        Row {
-            styled: String::from_utf8_lossy(&styled).into_owned(),
-            continued,
-        }
-    }));
+    rows.extend(broken.map(|(cells, continued)| Row::of(cells, continued, grid.screen())));
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use omotty_core::domain::screen_text::TextCell;
 
-    fn history(cols: u16, rows: &[(&str, bool)]) -> History {
+    pub(crate) fn history(cols: u16, rows: &[(&str, bool)]) -> History {
         History {
             cols,
             rows: rows
@@ -226,7 +296,7 @@ mod tests {
         }
     }
 
-    fn read(text: &ScreenText) -> Vec<String> {
+    pub(crate) fn read(text: &ScreenText) -> Vec<String> {
         text.rows
             .iter()
             .map(|row| {
