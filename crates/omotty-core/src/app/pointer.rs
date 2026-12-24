@@ -131,19 +131,19 @@ enum Target {
     Row {
         /// Names the column.
         pane: PaneId,
-        /// How high the row is.
-        height: f64,
+        /// Where the row was then.
+        rect: Rect,
     },
     /// The dashboard beside its rows.
     Dashboard,
 }
 
 impl Target {
-    /// How far the next click may be from one on this to go on from it, which is nowhere on what tells no double clicks.
-    fn tremble(self) -> f64 {
+    /// How far the next click has to stay from one on this to go on from it, which is nowhere on what tells no double clicks.
+    fn click_reach(self) -> f64 {
         match self {
-            Self::Terminal(on) => on.grid.tremble(),
-            Self::Row { height, .. } => height / 2.0,
+            Self::Terminal(on) => on.grid.click_reach(),
+            Self::Row { rect, .. } => rect.height / 2.0,
             Self::Page(_) | Self::Dashboard => 0.0,
         }
     }
@@ -296,7 +296,7 @@ impl Pointer {
             self.clicks.note(Click {
                 on,
                 at: self.at,
-                tremble: on.tremble(),
+                reach: on.click_reach(),
                 when: now,
                 count,
             });
@@ -344,10 +344,19 @@ impl Pointer {
         if self.is_on_prompt() {
             return None;
         }
-        let last = self.clicks.before(self.at, now)?;
+        let last = self.clicks.before(now)?;
         let on = match last.on {
-            Target::Terminal(on) => Target::Terminal(on.carried_to(self.grid(on.pane)?)?),
-            on => on,
+            Target::Terminal(on) if last.is_near(self.at) => {
+                Target::Terminal(on.carried_to(self.grid(on.pane)?)?)
+            }
+            Target::Row { pane, rect } => {
+                let row = self.row(pane);
+                // While the row is where it was, a pointer beside it is on another one, however near.
+                let carried_off = row != Some(rect) && last.is_near(self.at);
+                let is_on_it = row.is_some_and(|row| row.contains(self.at));
+                (is_on_it || carried_off).then_some(last.on)?
+            }
+            _ => return None,
         };
         Some((on, last.count + 1))
     }
@@ -477,13 +486,22 @@ impl Pointer {
         Some(match &self.area()?.shows {
             &Shows::Terminal { pane, grid } => Target::Terminal(OnTerminal::new(pane, grid)),
             &Shows::Page { pane, .. } => Target::Page(pane),
-            Shows::Dashboard { rows } => rows
-                .iter()
-                .find(|(_, row)| row.contains(self.at))
-                .map_or(Target::Dashboard, |&(pane, Rect { height, .. })| {
-                    Target::Row { pane, height }
-                }),
+            Shows::Dashboard { rows } => rows.iter().find(|(_, row)| row.contains(self.at)).map_or(
+                Target::Dashboard,
+                |&(pane, rect)| Target::Row { pane, rect },
+            ),
         })
+    }
+
+    /// Where the row of the dashboard is that stands for the column `pane`, or nothing while that is out of view.
+    fn row(&self, pane: PaneId) -> Option<Rect> {
+        self.areas
+            .iter()
+            .find_map(|area| match &area.shows {
+                Shows::Dashboard { rows } => rows.iter().find(|&&(id, _)| id == pane),
+                _ => None,
+            })
+            .map(|&(_, rect)| rect)
     }
 
     /// The page under the pointer.
@@ -1332,6 +1350,43 @@ mod tests {
         assert_eq!(selected_text(&rig).as_deref(), Some("two"));
         rig.click_at(170.0, 10.0);
         assert_eq!(selected_text(&rig), None);
+    }
+
+    #[test]
+    fn a_double_click_may_slip_by_up_to_half_the_height_of_a_cell() {
+        for ((x, y), selected) in [
+            ((151.0, 13.0), Some("two")),
+            ((158.0, 4.0), Some("two")),
+            ((151.0, 15.0), None),
+        ] {
+            let mut rig = rig_of_text();
+            rig.click_at(151.0, 4.0);
+            rig.click_at(x, y);
+            assert_eq!(selected_text(&rig).as_deref(), selected, "{x} {y}");
+        }
+    }
+
+    #[test]
+    fn clicks_on_two_rows_of_the_dashboard_are_no_double_click_however_near_they_are() {
+        let mut rig = rig();
+        rig.click_at(DASHBOARD, 42.0);
+        rig.click_at(DASHBOARD, 38.0);
+        assert_eq!(rig.focused(), 0);
+        assert_eq!(rig.selected(), Some(rig.terminals[0]));
+    }
+
+    #[test]
+    fn a_double_click_on_a_row_of_the_dashboard_may_be_anywhere_on_the_row() {
+        let mut rig = rig();
+        rig.click_at(5.0, 41.0);
+        rig.click_at(95.0, 59.0);
+        assert_eq!(rig.focused(), 2);
+
+        let mut rig = self::rig();
+        rig.click_at(5.0, 41.0);
+        scroll_strip(&mut rig, 5.0);
+        rig.click_at(90.0, 59.0);
+        assert_eq!(rig.focused(), 2);
     }
 
     /// Paints the strip `by` pixels further left, as after it was scrolled.

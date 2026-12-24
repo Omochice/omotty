@@ -37,6 +37,12 @@ impl CellGrid {
         self.cell_width / 2.0
     }
 
+    /// How far from one click the next one has to stay to go on from it, in pixels.
+    // Further than the hand trembles with a button held, as nothing is dragged between two clicks and a click meant for the next row is still told apart.
+    pub fn click_reach(&self) -> f64 {
+        self.cell_height / 2.0
+    }
+
     /// How many rows `at` lies above the cells, or below them when negative, where a part of a row counts as one.
     pub fn rows_beyond(&self, at: Point) -> i32 {
         let from_top = at.y - self.origin.y;
