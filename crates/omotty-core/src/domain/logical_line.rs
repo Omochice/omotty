@@ -63,7 +63,14 @@ impl LogicalLine {
 
     /// The cells in `screen`, which the line was read from, that hold the characters in `bytes` of [`Self::text`], row by row.
     pub fn spans(&self, screen: &ScreenText, bytes: Range<usize>) -> Vec<RowSpan> {
-        let from = self.cells.partition_point(|&(byte, _)| byte < bytes.start);
+        if bytes.is_empty() {
+            return Vec::new();
+        }
+        // The cell the first byte is in may start before it, as a character and the marks on it share one.
+        let from = self
+            .cells
+            .partition_point(|&(byte, _)| byte <= bytes.start)
+            .saturating_sub(1);
         let to = self.cells.partition_point(|&(byte, _)| byte < bytes.end);
         let mut spans: Vec<RowSpan> = Vec::new();
         for &(_, at) in self.cells.get(from..to).unwrap_or_default() {
@@ -100,6 +107,7 @@ fn line_end(text: &ScreenText, mut row: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::screen_text::TextRow;
     use crate::domain::screen_text::tests::{hard, screen, soft};
 
     fn texts(screen: &ScreenText, rows: Range<usize>) -> Vec<String> {
@@ -165,5 +173,25 @@ mod tests {
             [span(0, 1, 3), span(1, 0, 1)]
         );
         assert_eq!(line.spans(&screen, 1..1), []);
+    }
+
+    #[test]
+    fn a_character_from_the_middle_of_a_cell_is_in_that_cell() {
+        let screen = ScreenText {
+            cols: 2,
+            rows: vec![TextRow {
+                cells: vec![
+                    TextCell::Char("e\u{301}".to_owned()),
+                    TextCell::Char("x".to_owned()),
+                ],
+                continued: false,
+            }],
+            cursor: Position::default(),
+        };
+        let line = LogicalLine::over(&screen, 0..1).next().unwrap();
+        assert_eq!(line.spans(&screen, 1..3), [span(0, 0, 0)]);
+        assert_eq!(line.spans(&screen, 1..4), [span(0, 0, 1)]);
+        assert_eq!(line.spans(&screen, 3..4), [span(0, 1, 1)]);
+        assert_eq!(line.spans(&screen, 4..4), []);
     }
 }
