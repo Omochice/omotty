@@ -260,10 +260,7 @@ mod tests {
     }
 
     fn plain(key: &str) -> Chord<'_> {
-        Chord {
-            modifiers: Modifiers::default(),
-            key,
-        }
+        Chord::new(Modifiers::default(), key)
     }
 
     fn row_in(key: PaneId, state: Option<State>) -> Row {
@@ -399,13 +396,13 @@ mod tests {
     fn a_modified_key_or_an_empty_list_picks_nothing() {
         let mut ids = PaneIds::default();
         let mut dashboard = dashboard_of(&[ids.allocate()]);
-        let shifted = Chord {
-            modifiers: Modifiers {
+        let shifted = Chord::new(
+            Modifiers {
                 shift: true,
                 ..Modifiers::default()
             },
-            key: "enter",
-        };
+            "enter",
+        );
         assert_eq!(dashboard.key(shifted), None);
         assert_eq!(Dashboard::default().key(plain("enter")), None);
     }

@@ -97,10 +97,7 @@ impl WrittenChord {
 
     /// The chord that was read.
     pub fn chord(&self) -> Chord<'_> {
-        Chord {
-            modifiers: self.modifiers,
-            key: &self.key,
-        }
+        Chord::new(self.modifiers, &self.key)
     }
 }
 

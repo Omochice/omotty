@@ -44,10 +44,9 @@ impl<A: Copy> Bindings<A> {
     /// Every chord that asks for something.
     #[cfg(test)]
     pub(crate) fn chords(&self) -> impl Iterator<Item = Chord<'_>> {
-        self.bound.iter().map(|(modifiers, key, _)| Chord {
-            modifiers: *modifiers,
-            key,
-        })
+        self.bound
+            .iter()
+            .map(|(modifiers, key, _)| Chord::new(*modifiers, key))
     }
 }
 
@@ -56,15 +55,9 @@ mod tests {
     use super::*;
     use crate::domain::strip_keys::ALT;
 
-    const ALT_H: Chord<'static> = Chord {
-        modifiers: ALT,
-        key: "h",
-    };
+    const ALT_H: Chord<'static> = Chord::new(ALT, "h");
 
-    const PLAIN_H: Chord<'static> = Chord {
-        modifiers: Modifiers { alt: false, ..ALT },
-        key: "h",
-    };
+    const PLAIN_H: Chord<'static> = Chord::new(Modifiers { alt: false, ..ALT }, "h");
 
     #[test]
     fn a_chord_asks_for_what_it_is_bound_to() {

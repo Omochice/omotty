@@ -42,7 +42,7 @@ name_actions!(TerminalAction {
 
 /// The chords bound to terminal actions unless the user says otherwise.
 pub fn terminal_bindings() -> Bindings<TerminalAction> {
-    let bound = |modifiers, key, action| (Chord { modifiers, key }, action);
+    let bound = |modifiers, key, action| (Chord::new(modifiers, key), action);
     Bindings::new(&[
         // Far from Ctrl+C on purpose: a chord a slip away from it would interrupt the program whose output was about to be copied.
         bound(ALT, "q", TerminalAction::CopyMode),
@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn alt_q_starts_copy_mode_cmd_c_copies_cmd_v_pastes_and_alt_o_labels_links() {
-        let asked = |modifiers, key| terminal_bindings().action(Chord { modifiers, key });
+        let asked = |modifiers, key| terminal_bindings().action(Chord::new(modifiers, key));
         assert_eq!(asked(ALT, "q"), Some(TerminalAction::CopyMode));
         assert_eq!(asked(CMD, "c"), Some(TerminalAction::Copy));
         assert_eq!(asked(CMD, "v"), Some(TerminalAction::Paste));
@@ -88,13 +88,13 @@ mod tests {
 
     #[test]
     fn ctrl_c_is_left_to_the_program() {
-        let chord = Chord {
-            modifiers: Modifiers {
+        let chord = Chord::new(
+            Modifiers {
                 control: true,
                 ..Modifiers::default()
             },
-            key: "c",
-        };
+            "c",
+        );
         assert_eq!(terminal_bindings().action(chord), None);
     }
 
@@ -106,10 +106,7 @@ mod tests {
             ("u", Scroll::HalfPageUp),
             ("d", Scroll::HalfPageDown),
         ] {
-            let chord = Chord {
-                modifiers: ALT,
-                key,
-            };
+            let chord = Chord::new(ALT, key);
             assert_eq!(
                 terminal_bindings().action(chord),
                 Some(TerminalAction::Scroll(scroll))
@@ -119,12 +116,7 @@ mod tests {
 
     #[test]
     fn cmd_with_the_vertical_arrows_jumps_between_prompts() {
-        let asked = |key| {
-            terminal_bindings().action(Chord {
-                modifiers: CMD,
-                key,
-            })
-        };
+        let asked = |key| terminal_bindings().action(Chord::new(CMD, key));
         assert_eq!(
             asked("up"),
             Some(TerminalAction::JumpToPrompt(PromptJump::Previous))
@@ -137,10 +129,7 @@ mod tests {
 
     #[test]
     fn the_paging_keys_alone_are_left_to_the_program() {
-        let chord = Chord {
-            modifiers: Modifiers::default(),
-            key: "page_up",
-        };
+        let chord = Chord::new(Modifiers::default(), "page_up");
         assert_eq!(terminal_bindings().action(chord), None);
     }
 }

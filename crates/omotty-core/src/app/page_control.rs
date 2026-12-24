@@ -305,10 +305,7 @@ mod tests {
                 Key::Character(text) => Some(text.as_str()),
                 key => key.name(),
             }
-            .map(|key| Chord {
-                modifiers: input.modifiers,
-                key,
-            });
+            .map(|key| Chord::new(input.modifiers, key));
             self.control
                 .key(&self.page, &self.browser, &self.keys, chord, stroke)
         }
@@ -498,10 +495,7 @@ mod tests {
     #[test]
     fn a_key_held_with_a_modifier_asks_for_what_the_user_bound_to_it() {
         let mut rig = rig();
-        let chord = Chord {
-            modifiers: CONTROL,
-            key: "u",
-        };
+        let chord = Chord::new(CONTROL, "u");
         rig.keys
             .pressed
             .bind(chord, PageCommand::Scroll(Scroll::HalfPageUp));
