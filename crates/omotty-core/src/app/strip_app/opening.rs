@@ -41,6 +41,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Opens a terminal on a new session whose shell starts where the shell of the focused terminal is.
     pub(super) fn open_new_terminal(&mut self, cwd: Option<PathBuf>) -> Result<(), T::Error> {
         let terminal = self.terminal(Start::Create { cwd })?;
+        self.workspace.drop_down_mut().put_away();
         self.workspace.strip_mut().open(terminal);
         Ok(())
     }

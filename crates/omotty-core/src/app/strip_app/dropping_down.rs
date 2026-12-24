@@ -50,8 +50,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 mod tests {
     use crate::app::pane::Pane;
     use crate::app::strip_app::rig::{
-        ALT, CMD, Refused, app_with, app_with_drop_down, app_with_pages, ask, chord, create_in,
-        end_session, font_sizes, home, last_start, open_page, press, report_cwd, stroke, typed,
+        ALT, ALT_SHIFT, CMD, Refused, app_with, app_with_drop_down, app_with_pages, ask, chord,
+        create_in, end_session, font_sizes, home, last_start, open_page, press, report_cwd, stroke,
+        typed,
     };
     use crate::app::strip_app::{Flow, KeyFailed};
     use crate::domain::key_input::{Key, KeyInput};
@@ -133,7 +134,7 @@ mod tests {
 
     #[test]
     fn asking_for_something_among_the_columns_puts_the_terminal_over_them_away() {
-        for key in ["h", "f", "c", "b"] {
+        for key in ["h", "f", "c", "b", "0", "1"] {
             let (mut app, _log) = app_with_drop_down();
             press(&mut app, ALT, key);
             assert!(app.drop_down().is_none(), "{key}");
@@ -141,6 +142,31 @@ mod tests {
         let (mut app, _log) = app_with_drop_down();
         app.open_page(home()).unwrap();
         assert!(app.drop_down().is_none());
+    }
+
+    #[test]
+    fn a_chord_that_finds_nothing_to_do_among_the_columns_leaves_the_terminal_over_them_in_sight() {
+        let cmd_shift = Modifiers { shift: true, ..CMD };
+        for (modifiers, key) in [
+            (ALT, "9"),
+            (ALT, "l"),
+            (ALT_SHIFT, "l"),
+            (ALT, "a"),
+            (cmd_shift, "t"),
+        ] {
+            let (mut app, _log) = app_with_drop_down();
+            press(&mut app, modifiers, key);
+            assert!(app.drop_down().is_some(), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_column_that_cannot_be_opened_leaves_the_terminal_over_the_columns_in_sight() {
+        let (mut app, log) = app_with_drop_down();
+        log.borrow_mut().refuse_next_open = true;
+        let outcome = app.key(Some(chord(ALT, "c")), &stroke(typed("c")));
+        assert_eq!(outcome, Err(KeyFailed::Terminal(Refused)));
+        assert!(app.drop_down().is_some());
     }
 
     #[test]

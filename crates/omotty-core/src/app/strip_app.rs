@@ -103,25 +103,6 @@ type KeyResult<T, P, C> =
 /// What the strip of a window shows in one column.
 type PaneOf<T, P> = Pane<<T as Terminals>::Terminal, <P as Pages>::Page>;
 
-/// Whether what `action` does is seen in the columns of a strip along `axis`.
-fn is_among_columns(action: StripAction, axis: Axis) -> bool {
-    match action {
-        StripAction::Focus(side) | StripAction::Move(side) => axis.step(side).is_some(),
-        StripAction::CycleShare
-        | StripAction::Open
-        | StripAction::OpenPage
-        | StripAction::FocusNumber(_)
-        | StripAction::FocusDashboard
-        | StripAction::FocusPrevious
-        | StripAction::BringBack => true,
-        // What the finder is asked for puts the terminal away, and not before anything is.
-        StripAction::FindColumn
-        | StripAction::Close
-        | StripAction::FontSize(_)
-        | StripAction::DropDown => false,
-    }
-}
-
 /// What a window can start from.
 pub struct Past {
     /// Where the columns of earlier windows are kept, and those of this one from now on.
@@ -613,18 +594,19 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
     }
 
+    /// Does what a chord of the strip asks for.
+    ///
+    /// The terminal over the columns goes out of the way of what happens among them, which it would hide, but stays when nothing does.
     fn apply(&mut self, action: StripAction) -> KeyResult<T, P, C> {
-        let directory = self.new_shell_directory();
-        // Out of the way of what happens among the columns, which it would hide.
-        if is_among_columns(action, self.axis()) {
-            self.workspace.drop_down_mut().put_away();
-        }
         match action {
             StripAction::Focus(side) => self.step_towards(side, Strip::focus_neighbour),
             StripAction::Move(side) => self.step_towards(side, Strip::move_focused),
-            StripAction::CycleShare => self.workspace.strip_mut().cycle_share(),
+            StripAction::CycleShare => {
+                self.workspace.strip_mut().cycle_share();
+                self.workspace.drop_down_mut().put_away();
+            }
             StripAction::Open => self
-                .open_new_terminal(directory)
+                .open_new_terminal(self.new_shell_directory())
                 .map_err(KeyFailed::Terminal)?,
             StripAction::OpenPage => self
                 .open_page(self.settings.home.clone())
@@ -655,15 +637,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Focuses the column numbered `number`, staying put when there are fewer.
     fn focus_number(&mut self, number: ColumnNumber) {
-        let numbered = self
-            .workspace
-            .strip()
-            .items()
-            .enumerate()
-            .filter(|(_, pane)| pane.id().is_some())
-            .nth(number.index());
-        if let Some((index, _)) = numbered {
-            self.workspace.strip_mut().focus(index);
+        let columns = self.workspace.strip().items();
+        let numbered = columns.filter_map(Pane::id).nth(number.index());
+        if let Some(numbered) = numbered {
+            self.workspace
+                .focus_where(|pane| pane.id() == Some(numbered));
         }
     }
 

@@ -227,9 +227,11 @@ impl<T> Strip<T> {
         index
     }
 
-    /// Focuses the column one `step` away, staying put at the ends of the strip.
-    pub fn focus_neighbour(&mut self, step: Step) {
-        self.focused = self.neighbour(step).unwrap_or(self.focused);
+    /// Focuses the column one `step` away, staying put at the ends of the strip, and tells whether there was one.
+    pub fn focus_neighbour(&mut self, step: Step) -> bool {
+        let neighbour = self.neighbour(step);
+        self.focused = neighbour.unwrap_or(self.focused);
+        neighbour.is_some()
     }
 
     /// Focuses the column at `index`, staying put when there is no such column.
@@ -256,12 +258,14 @@ impl<T> Strip<T> {
         closed
     }
 
-    /// Swaps the focused column with the one a `step` away, keeping it focused and staying put at the ends of the strip.
-    pub fn move_focused(&mut self, step: Step) {
-        if let Some(neighbour) = self.neighbour(step) {
+    /// Swaps the focused column with the one a `step` away, keeping it focused and staying put at the ends of the strip, and tells whether there was one.
+    pub fn move_focused(&mut self, step: Step) -> bool {
+        let neighbour = self.neighbour(step);
+        if let Some(neighbour) = neighbour {
             self.columns.swap(self.focused, neighbour);
             self.focused = neighbour;
         }
+        neighbour.is_some()
     }
 
     /// The position of the column one `step` away from the focused one, unless the strip ends there.
