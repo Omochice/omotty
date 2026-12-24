@@ -50,8 +50,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use omotty_core::domain::action_name::NamedAction as _;
+use omotty_core::domain::address;
 use omotty_core::domain::settings::{Columns, KeyPlace, Keys, Settings, UNBIND};
-use omotty_core::port::pages::Url;
 use toml::de::{DeTable, DeValue};
 
 use self::mend::{Mended, mend};
@@ -254,9 +254,9 @@ impl Reader<'_> {
     }
 
     fn home(&mut self, entry: &Entry<'_>, settings: &mut Settings) {
-        match entry.value.as_str().map(Url::parse) {
-            Some(Ok(home)) => settings.home = home,
-            _ => self.report(
+        match entry.value.as_str().and_then(address::read) {
+            Some(home) => settings.home = home,
+            None => self.report(
                 entry.line,
                 "home is not an address such as \"https://example.com/\"".to_owned(),
             ),
@@ -352,8 +352,22 @@ mod tests {
     }
 
     #[test]
+    fn the_home_page_is_read_as_an_address_typed_at_the_prompt_is() {
+        for (written, home) in [
+            ("localhost:3000", "http://localhost:3000/"),
+            ("example.test:8080", "https://example.test:8080/"),
+            ("example.test", "https://example.test/"),
+            ("about:blank", "about:blank"),
+        ] {
+            let loaded = parse(&format!("home = \"{written}\""));
+            assert_eq!(loaded.settings.home.as_str(), home);
+            assert_eq!(loaded.problems, Vec::<String>::new());
+        }
+    }
+
+    #[test]
     fn a_home_that_is_no_address_is_a_problem_and_changes_nothing() {
-        for home in ["\"example.test\"", "3"] {
+        for home in ["\"example\"", "\"two words\"", "\"\"", "3"] {
             let loaded = parse(&format!("home = {home}"));
             assert_eq!(loaded.settings, Settings::default());
             assert_eq!(
