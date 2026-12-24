@@ -96,31 +96,37 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
     }
 
-    /// Closes the column of the page named `pane`, which closed itself, and hands the focus back to the column that had it before when the page has it.
+    /// Closes the column of the page named `pane`, which closed itself, and hands the focus, when the page has it, to the page that opened it, or to the column that had it before when there is none.
     ///
     /// A pane no longer in the strip, such as one already closed by the user, is ignored.
     pub(super) fn page_closed(&mut self, pane: PaneId) -> Flow {
         // Whoever opened it, because the engine has ended the page already and a column kept for it could only show its last picture.
-        let closed = self
-            .workspace
-            .strip()
-            .items()
-            .position(|item| matches!(item, Pane::Page { id, .. } if *id == pane));
-        let Some(index) = closed else {
+        let closed =
+            self.workspace
+                .strip()
+                .items()
+                .enumerate()
+                .find_map(|(index, item)| match item {
+                    Pane::Page { id, opener, .. } if *id == pane => Some((index, *opener)),
+                    _ => None,
+                });
+        let Some((index, opener)) = closed else {
             return Flow::Continue;
         };
         if index == self.workspace.strip().focused_index() {
-            self.focus_previous_under_the_drop_down();
+            self.focus_opener_or_previous(opener);
         }
         self.close_column(index)
     }
 
-    /// Focuses the column that had the focus before, if there is one, without putting away the terminal over the columns.
+    /// Focuses the page named `opener`, or else the column that had the focus before, if there is either, without putting away the terminal over the columns.
     // The neighbour that would take the place of a closed column may be a shell, which would run what the user goes on typing for the page.
-    fn focus_previous_under_the_drop_down(&mut self) {
+    // So may the column that had the focus before, when the user only looked something up there.
+    fn focus_opener_or_previous(&mut self, opener: Option<PaneId>) {
         let strip = self.workspace.strip_mut();
-        let previous = self.trail.previous();
-        let index = strip.items().position(|pane| Some(&pane.id()) == previous);
+        let place_of = |name: Option<PaneId>| strip.items().position(|pane| pane.id() == name);
+        let opener = opener.and_then(|opener| place_of(Some(opener)));
+        let index = opener.or_else(|| place_of(*self.trail.previous()?));
         if let Some(index) = index {
             strip.focus(index);
         }
@@ -674,6 +680,30 @@ mod tests {
         assert_eq!(app.strip().focused().and_then(Pane::id), Some(opener));
         press(&mut app, ALT, "a");
         assert_eq!(app.strip().focused_index(), 0);
+    }
+
+    #[test]
+    fn a_page_that_closes_itself_hands_the_focus_to_its_opener_whatever_had_it_in_between() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let (opener, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        let terminal = pane_ids(&app)[0];
+        app.focus_pane(terminal);
+        app.focus_pane(requested);
+        app.handle(AppEvent::PageClosed { pane: requested });
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(opener));
+    }
+
+    #[test]
+    fn a_page_that_closes_itself_after_its_opener_hands_the_focus_to_the_column_that_had_it() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let (opener, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        open_page(&mut app);
+        let terminal = pane_ids(&app)[0];
+        app.handle(AppEvent::PageClosed { pane: opener });
+        app.focus_pane(terminal);
+        app.focus_pane(requested);
+        app.handle(AppEvent::PageClosed { pane: requested });
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(terminal));
     }
 
     #[test]

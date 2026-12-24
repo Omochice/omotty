@@ -38,6 +38,8 @@ pub enum Pane<V, W> {
         control: Box<PageControl>,
         /// Which terminal's program asked for the page, for the user to read until they press a key on it.
         asked_by: Option<String>,
+        /// The page that opened it, which may be gone by now.
+        opener: Option<PaneId>,
         /// Whether it has come through loading.
         settling: Settling,
     },
@@ -53,6 +55,7 @@ impl<V, W> Pane<V, W> {
             view: Box::new(view),
             control: Box::default(),
             asked_by,
+            opener: None,
             settling: Settling::default(),
         }
     }
