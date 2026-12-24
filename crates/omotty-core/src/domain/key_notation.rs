@@ -50,9 +50,9 @@ impl WrittenChord {
     /// Fails when `text` names an unknown modifier or key.
     pub fn pressed(text: &str) -> Result<Self, BadKeys> {
         let mut chord = Self::read(text)?;
-        if chord.key.len() == 1 && chord.key.chars().all(|key| key.is_ascii_uppercase()) {
+        if chord.key.chars().all(char::is_uppercase) {
             chord.modifiers.shift = true;
-            chord.key.make_ascii_lowercase();
+            chord.key = chord.key.to_lowercase();
         }
         Ok(chord)
     }
@@ -156,6 +156,7 @@ mod tests {
     #[test]
     fn a_capital_letter_is_the_letter_with_shift() {
         assert_eq!(pressed("alt+H"), (ALT_SHIFT, "h".to_owned()));
+        assert_eq!(pressed("alt+Ж"), (ALT_SHIFT, "ж".to_owned()));
     }
 
     #[test]
