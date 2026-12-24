@@ -318,6 +318,10 @@ mod tests {
             Modes::default()
         }
 
+        fn scrolled_back(&self) -> bool {
+            false
+        }
+
         fn press_pager_key(&self, _: PagerKey, _: u32) {}
 
         fn report_mouse(&self, _: MouseReport) {}

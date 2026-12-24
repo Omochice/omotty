@@ -1063,6 +1063,45 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_selects_while_the_terminal_of_a_mouse_program_is_scrolled_back() {
+        let mut rig = rig_of_text();
+        rig.log.borrow_mut().modes.mouse = true;
+        rig.log.borrow_mut().scrolled_back = true;
+        rig.click_at(151.0, 10.0);
+        rig.click_at(151.0, 10.0);
+        assert_eq!(selected_text(&rig).as_deref(), Some("two"));
+        assert_eq!(reported(&rig), []);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_terminal_of_a_mouse_program_down_to_the_bottom_first() {
+        let mut rig = rig_of_mouse_programs();
+        rig.log.borrow_mut().scrolled_back = true;
+        rig.wheel_at(FIRST, Turn::Notches(-1.0));
+        assert_eq!(rig.calls(), [Call::ScrollLines(-3)]);
+        rig.log.borrow_mut().scrolled_back = false;
+        rig.wheel_at(FIRST, Turn::Notches(-1.0));
+        let first = rig.terminals[0];
+        assert_eq!(
+            reported(&rig).last(),
+            Some(&(first, MouseAction::WheelDown, (2, 4)))
+        );
+    }
+
+    #[test]
+    fn a_program_still_hears_of_the_release_when_its_terminal_was_scrolled_back_meanwhile() {
+        let mut rig = rig_of_mouse_programs();
+        let first = rig.terminals[0];
+        rig.press_at(FIRST, 50.0, Left);
+        rig.log.borrow_mut().scrolled_back = true;
+        rig.release(Left);
+        assert_eq!(
+            reported(&rig).last(),
+            Some(&(first, MouseAction::Release(Left), (2, 4)))
+        );
+    }
+
+    #[test]
     fn a_program_hears_of_a_move_once_for_every_cell() {
         let mut rig = rig_of_mouse_programs();
         let first = rig.terminals[0];

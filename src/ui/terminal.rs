@@ -114,6 +114,11 @@ impl Terminal for TerminalPane {
         }
     }
 
+    // Not asked of the intent to scroll, which goes on saying so after the bottom was reached line by line.
+    fn scrolled_back(&self) -> bool {
+        self.session.shadow().viewport() != 0
+    }
+
     fn press_pager_key(&self, key: PagerKey, times: u32) {
         self.session.press_pager_key(key, times);
     }
