@@ -33,7 +33,8 @@ pub enum Pane<V, W> {
         // Boxed for the same reason.
         view: Box<W>,
         /// The keys of the page and what they have open over it.
-        control: PageControl,
+        // Boxed for the same reason.
+        control: Box<PageControl>,
         /// Which terminal's program asked for the page, for the user to read until they press a key on it.
         asked_by: Option<String>,
     },
@@ -47,7 +48,7 @@ impl<V, W> Pane<V, W> {
         Self::Page {
             id,
             view: Box::new(view),
-            control: PageControl::default(),
+            control: Box::default(),
             asked_by,
         }
     }
