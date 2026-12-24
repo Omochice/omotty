@@ -218,10 +218,6 @@ impl TerminalControl {
 
     /// Has copy mode go on over the history `terminal` read for it.
     pub fn history_read(&mut self, terminal: &mut impl Terminal) {
-        // The one read for an earlier copy mode may arrive first and serves as well, and the one after it is left alone, as the cursor would have to be found in it all over again.
-        if self.copy_mode().is_some_and(CopyMode::is_whole) {
-            return;
-        }
         // Taken even when copy mode was left meanwhile, as the terminal would hold on to it otherwise.
         let history = terminal.take_history();
         if let (Some(Reading::CopyMode(copying)), Some(History { text, below })) =
@@ -548,18 +544,6 @@ mod tests {
         assert_eq!(rig.cursor(), cursor_at(1, 1));
         assert!(rig.copied().is_empty());
         assert!(rig.terminal.keys.borrow().is_empty());
-    }
-
-    #[test]
-    fn a_history_read_for_an_earlier_copy_mode_is_not_followed_by_another() {
-        let mut rig = rig(two_rows());
-        rig.enter();
-        rig.terminal.history = Some(history());
-        rig.control.history_read(&mut rig.terminal);
-        rig.terminal.history = Some(history());
-        rig.control.history_read(&mut rig.terminal);
-        assert!(rig.terminal.history.is_some());
-        assert_eq!(rig.control.copy_mode().map(CopyMode::top), Some(1));
     }
 
     #[test]
