@@ -156,7 +156,7 @@ impl Pages for Browser {
         let context = new_context(self.new_page)
             .inspect_err(|err| eprintln!("omotty: open a page another asked for: {err:#}"))
             .ok()?;
-        // Built from the request rather than from the address, which Servo does not tell, and so that the new page knows its opener.
+        // Built from the request rather than from the address, which Servo tells only once the page loads it, and so that the new page knows its opener.
         let builder = request
             .builder(Rc::clone(&context) as Rc<dyn RenderingContext>)
             .user_content_manager(Rc::clone(&engine.content));

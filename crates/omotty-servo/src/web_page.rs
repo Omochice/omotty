@@ -71,8 +71,8 @@ pub struct WebPage {
 pub(crate) struct Shared {
     pub frame_ready: Rc<Cell<bool>>,
     pub title: Rc<RefCell<Option<String>>>,
-    /// The address the page was opened with, or nothing when another page opened it.
-    pub opened_with: Rc<RefCell<Option<Url>>>,
+    /// The address the page is on its way to, or was last, once it was sent to one.
+    pub sent_to: Rc<RefCell<Option<Url>>>,
     /// The text input that holds the focus, while one does.
     pub editing: Rc<Cell<Option<EmbedderControlId>>>,
     /// Whether an element the page made editable holds the focus, as last asked of the page.
@@ -107,7 +107,7 @@ impl WebPage {
 
     /// The page as opened with `url`, which it is on its way to until Servo has an address for it.
     pub(crate) fn opened_with(self, url: Url) -> Self {
-        *self.shared.opened_with.borrow_mut() = Some(url);
+        *self.shared.sent_to.borrow_mut() = Some(url);
         self
     }
 
@@ -272,7 +272,7 @@ impl Page for WebPage {
     fn url(&self) -> Option<Url> {
         self.webview
             .url()
-            .or_else(|| self.shared.opened_with.borrow().clone())
+            .or_else(|| self.shared.sent_to.borrow().clone())
     }
 
     fn load(&self, url: Url) {
@@ -518,6 +518,11 @@ impl WebViewDelegate for Delegate {
 
     fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
         let request = &load.request;
+        // Servo has no address for a page before the server has answered, and does not name one when another page opens it.
+        // Where the server sends it on to is left out, since that may be good for once only.
+        if request.is_for_main_frame && !request.is_redirect {
+            *self.shared.sent_to.borrow_mut() = Some(request.url.as_url().clone());
+        }
         // The top-level document is loaded whatever its host, because opening its address or following a link to it is asking for it.
         if request.is_for_main_frame || !request.url.host_str().is_some_and(is_ad_host) {
             return;
