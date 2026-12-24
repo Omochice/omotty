@@ -353,8 +353,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.history_kept(pane, session, read);
                 Flow::Continue
             }
-            AppEvent::ProgramCopied { text, .. } => {
-                self.copy_for_program(&text);
+            AppEvent::ProgramCopied { pane, text } => {
+                self.copy_for_program(pane, &text);
                 Flow::Continue
             }
             AppEvent::Status(StatusEvent::Changed {

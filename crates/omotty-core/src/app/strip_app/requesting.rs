@@ -26,10 +26,12 @@ pub(super) struct Waiting {
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
-    /// Puts `text` on the clipboard for the program that asked, where programs may do so.
-    pub(super) fn copy_for_program(&mut self, text: &str) {
+    /// Puts `text` on the clipboard for the program in the terminal `pane`, where programs may do so.
+    ///
+    /// A terminal whose column is closed puts nothing there, though its program goes on for as long as it can be brought back.
+    pub(super) fn copy_for_program(&mut self, pane: PaneId, text: &str) {
         // Without text there is only what the clipboard holds to lose.
-        if self.settings.programs_copy && !text.is_empty() {
+        if self.settings.programs_copy && self.has_pane(pane) && !text.is_empty() {
             // A refusal is not told, as the user pressed no key for it and the program hears of nothing either way.
             let _ = self.clipboard.copy(text);
         }
@@ -224,7 +226,7 @@ mod tests {
     use crate::app::pane::Pane;
     use crate::app::strip_app::Flow;
     use crate::app::strip_app::rig::{
-        ALT, App, CMD, Log, MINUTE, Shared, app_with_clipboard, app_with_pages,
+        ALT, App, CMD, CMD_SHIFT, Log, MINUTE, Shared, app_with_clipboard, app_with_pages,
         app_with_two_terminals, ask, ask_until, end_session, focused_hints_open, home, last_start,
         lost, open_hints, open_page, pane_ids, press, run_make,
     };
@@ -356,21 +358,40 @@ mod tests {
         }
     }
 
+    /// Has the program in the terminal `pane` ask for `text` to be on the clipboard.
+    fn copy_in(app: &mut App, pane: PaneId, text: &str) {
+        app.handle(AppEvent::ProgramCopied {
+            pane,
+            text: text.to_owned(),
+        });
+    }
+
     #[test]
     fn a_program_puts_text_on_the_clipboard_only_where_the_user_lets_it() {
         let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
         let (pane, _) = log.borrow().opened[0];
-        let copy = |app: &mut App, text: &str| {
-            app.handle(AppEvent::ProgramCopied {
-                pane,
-                text: text.to_owned(),
-            })
-        };
-        copy(&mut app, "unasked");
+        copy_in(&mut app, pane, "unasked");
         app.settings.programs_copy = true;
-        copy(&mut app, "");
-        copy(&mut app, "asked");
+        copy_in(&mut app, pane, "");
+        copy_in(&mut app, pane, "asked");
         assert_eq!(clipboard.borrow().copied, vec!["asked".to_owned()]);
+    }
+
+    #[test]
+    fn a_program_puts_text_on_the_clipboard_only_while_its_terminal_is_not_closed() {
+        let (mut app, log, _pages, clipboard) = app_with_clipboard(&[4]);
+        app.settings.programs_copy = true;
+        app.settings.bring_back_within = MINUTE;
+        press(&mut app, ALT, "t");
+        press(&mut app, ALT, "t");
+        assert!(app.drop_down().is_none());
+        let [column, put_away] = [0, 1].map(|at| log.borrow().opened[at].0);
+        copy_in(&mut app, put_away, "put away");
+        press(&mut app, CMD, "w");
+        copy_in(&mut app, column, "closed");
+        press(&mut app, CMD_SHIFT, "t");
+        copy_in(&mut app, column, "back");
+        assert_eq!(clipboard.borrow().copied, ["put away", "back"]);
     }
 
     #[test]
