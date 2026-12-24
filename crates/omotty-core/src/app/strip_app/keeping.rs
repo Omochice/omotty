@@ -114,7 +114,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             columns,
             focused,
             drop_down: over.and_then(|pane| self.saved_terminal(pane)),
-            closing: self.closed_sessions(),
+            closing: self.saved_closed_terminals(),
         }
     }
 
@@ -149,7 +149,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// What it takes to show the terminal in `pane` again, or `None` as for [`Self::saved`] and for any other pane.
-    fn saved_terminal(&self, pane: &PaneOf<T, P>) -> Option<SavedTerminal> {
+    pub(super) fn saved_terminal(&self, pane: &PaneOf<T, P>) -> Option<SavedTerminal> {
         let Pane::Terminal { origin, .. } = pane else {
             return None;
         };
@@ -339,12 +339,44 @@ mod tests {
         app.settings.bring_back_within = MINUTE;
         press(&mut app, CMD, "w");
         app.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept[0].closing, [2]);
+        assert_eq!(store.borrow().kept[0].closing, [SavedTerminal::of(2)]);
         let start = Instant::now();
         app.end_closed(start);
         app.end_closed(start + MINUTE);
         app.keep_columns().unwrap();
         assert_eq!(store.borrow().kept[1].closing, []);
+    }
+
+    #[test]
+    fn a_command_closed_just_before_a_crash_comes_back_as_that_command() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, log, _) = app_that_recalls(&store, &[4], &Rc::default());
+        app.settings.bring_back_within = MINUTE;
+        ask(&mut app, 4, Wanted::Terminal(run_make()));
+        log.borrow().sessions[1].set(Some(5));
+        press(&mut app, ALT, "l");
+        press(&mut app, CMD, "w");
+        app.keep_columns().unwrap();
+        close_window(&store);
+        let (mut app, log, _) = app_that_recalls(&store, &[4, 5], &Rc::default());
+        assert_eq!(starts(&log), [Start::Attach(4), Start::Attach(5)]);
+        let (pane, _) = log.borrow().opened[1];
+        end_session(&mut app, pane, lost(false));
+        press(&mut app, ALT, "l");
+        press_enter(&mut app);
+        assert_eq!(log.borrow().opened[2], (pane, run_make()));
+    }
+
+    #[test]
+    fn a_terminal_closed_after_it_lost_its_session_is_not_kept_as_about_to_end() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, log, _) = app_that_recalls(&store, &[1, 2], &Rc::default());
+        app.settings.bring_back_within = MINUTE;
+        let (pane, _) = log.borrow().opened[1];
+        end_session(&mut app, pane, lost(true));
+        press(&mut app, CMD, "w");
+        app.keep_columns().unwrap();
+        assert_eq!(store.borrow().kept[0].closing, []);
     }
 
     #[test]
