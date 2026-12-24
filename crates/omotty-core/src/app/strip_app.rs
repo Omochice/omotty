@@ -526,7 +526,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                         .then_some(InPlace::Shell);
                         None
                     }
-                    Pressed::CopyMode | Pressed::LeftOver => None,
+                    Pressed::CopyMode => None,
                     Pressed::Reopen => {
                         reopen = Some(InPlace::Same);
                         None

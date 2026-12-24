@@ -109,8 +109,8 @@ mod tests {
 
     use crate::app::strip_app::rig::{
         ALT, App, Log, app_running_a_command, app_with, app_with_pages, chord, end_session,
-        focus_dashboard, focused_hints_open, held, hold, hold_enter, hold_escape, lost, open_hints,
-        open_page, press, press_enter, press_escape, stroke, typed,
+        enter_copy_mode, focus_dashboard, focused_hints_open, held, hold, hold_enter, hold_escape,
+        in_copy_mode, lost, open_hints, open_page, press, press_enter, press_escape, stroke, typed,
     };
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{KeyCode, KeyStroke};
@@ -287,6 +287,36 @@ mod tests {
         open_hints(&mut app, &pages);
         hold(&mut app, PLAIN, "f");
         assert!(focused_hints_open(&app));
+    }
+
+    #[test]
+    fn a_key_held_on_after_it_left_copy_mode_types_nothing_until_it_is_pressed_again() {
+        for key in ["q", "y"] {
+            let (mut app, log) = app_with(&[]);
+            enter_copy_mode(&mut app, &log);
+            press(&mut app, PLAIN, "v");
+            press(&mut app, PLAIN, key);
+            assert_eq!(in_copy_mode(&app), 0, "{key}");
+            hold(&mut app, PLAIN, key);
+            assert!(log.borrow().keys.is_empty(), "{key}");
+            press(&mut app, PLAIN, key);
+            hold(&mut app, PLAIN, key);
+            assert_eq!(log.borrow().keys, vec![typed(key); 2]);
+        }
+    }
+
+    #[test]
+    fn a_key_held_on_after_it_closed_the_labels_or_picked_a_link_types_nothing() {
+        for (key, columns) in [("z", 2), ("a", 3)] {
+            let (mut app, log, pages) = app_with_pages(&[]);
+            log.borrow_mut().screen = screen(20, &[hard("https://a.example/")]);
+            press(&mut app, ALT, "o");
+            press(&mut app, PLAIN, key);
+            hold(&mut app, PLAIN, key);
+            assert_eq!(app.strip().len(), columns, "{key}");
+            assert!(log.borrow().keys.is_empty(), "{key}");
+            assert!(pages.borrow().keys.is_empty(), "{key}");
+        }
     }
 
     #[test]
