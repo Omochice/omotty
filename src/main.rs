@@ -195,7 +195,9 @@ impl App {
         );
         // Before the app starts, as it opens the pages of earlier windows at once.
         let size = window.inner_size();
-        let axis = Axis::Horizontal.in_window(size.width, size.height);
+        let axis = settings
+            .columns
+            .axis(Axis::Horizontal.in_window(size.width, size.height));
         let scale_factor = window.scale_factor();
         browser.set_new_page(strip_view::new_page(size, scale_factor, axis), scale_factor);
         // Written before anything that can keep the window, and so the notice over it, from opening.

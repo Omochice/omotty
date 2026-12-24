@@ -146,7 +146,8 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     desktop: Desktop,
     attention: Attention,
     window_focused: bool,
-    axis: Axis,
+    /// The axis the shape of the window asks for, whatever the user wants.
+    window_axis: Axis,
     here: Locality,
     /// The columns by the names of their panes, of which the dashboard has none.
     trail: FocusTrail<Option<PaneId>>,
@@ -191,6 +192,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             workspace: Workspace::new(Pane::Dashboard),
             pages,
             font_size: settings.font_size,
+            window_axis: Axis::Horizontal,
             settings,
             dashboard: Dashboard::default(),
             notice: Notice::default(),
@@ -202,7 +204,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             desktop,
             attention: Attention::default(),
             window_focused: false,
-            axis: Axis::Horizontal,
             here,
             trail: FocusTrail::default(),
             finder: None,

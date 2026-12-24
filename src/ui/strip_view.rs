@@ -1,4 +1,4 @@
-//! Terminals, pages and the dashboard in columns side by side, or below one another in a tall window, that scroll to keep the focused one in view.
+//! Terminals, pages and the dashboard in columns side by side or below one another that scroll to keep the focused one in view.
 
 use std::time::Instant;
 

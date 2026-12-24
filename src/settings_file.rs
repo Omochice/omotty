@@ -7,6 +7,10 @@
 //! ```toml
 //! home = "https://example.com/"
 //!
+//! # "side-by-side" or "stacked", one below the other.
+//! # Without it the columns are stacked in a window that is clearly taller than wide.
+//! columns = "stacked"
+//!
 //! # How many seconds a closed column can be brought back.
 //! # A closed terminal goes on unseen for as long, and with 0 it ends at once.
 //! bring-back-within = 60
@@ -46,7 +50,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use omotty_core::domain::action_name::NamedAction as _;
-use omotty_core::domain::settings::{KeyPlace, Keys, Settings, UNBIND};
+use omotty_core::domain::settings::{Columns, KeyPlace, Keys, Settings, UNBIND};
 use omotty_core::port::pages::Url;
 use toml::de::{DeTable, DeValue};
 
@@ -159,6 +163,7 @@ impl<'a> Reader<'a> {
         for entry in self.entries(document) {
             match entry.key {
                 "home" => self.home(&entry, &mut loaded.settings),
+                "columns" => self.columns(&entry, &mut loaded.settings),
                 "editor" => loaded.editor = self.editor(&entry),
                 "bring-back-within" => self.bring_back_within(&entry, &mut loaded.settings),
                 "keys" => {
@@ -271,6 +276,17 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn columns(&mut self, entry: &Entry<'_>, settings: &mut Settings) {
+        match entry.value.as_str() {
+            Some("side-by-side") => settings.columns = Columns::SideBySide,
+            Some("stacked") => settings.columns = Columns::Stacked,
+            _ => self.report(
+                entry.line,
+                "columns is not \"side-by-side\" or \"stacked\"".to_owned(),
+            ),
+        }
+    }
+
     fn editor(&mut self, entry: &Entry<'_>) -> Option<String> {
         let command = entry.value.as_str().filter(|text| !text.trim().is_empty());
         if command.is_none() {
@@ -374,6 +390,30 @@ mod tests {
             assert_eq!(
                 loaded.problems,
                 vec!["config.toml line 1: bring-back-within is not a whole number of seconds"]
+            );
+        }
+    }
+
+    #[test]
+    fn the_columns_are_placed_as_the_file_says() {
+        for (written, columns) in [
+            ("side-by-side", Columns::SideBySide),
+            ("stacked", Columns::Stacked),
+        ] {
+            let loaded = parse(&format!("columns = \"{written}\""));
+            assert_eq!(loaded.settings.columns, columns);
+            assert_eq!(loaded.problems, Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn columns_placed_in_no_known_way_are_a_problem_and_follow_the_window() {
+        for written in ["\"diagonal\"", "2"] {
+            let loaded = parse(&format!("columns = {written}"));
+            assert_eq!(loaded.settings.columns, Columns::FollowWindow);
+            assert_eq!(
+                loaded.problems,
+                vec!["config.toml line 1: columns is not \"side-by-side\" or \"stacked\""]
             );
         }
     }

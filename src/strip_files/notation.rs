@@ -44,7 +44,7 @@ struct StripText {
 
 #[derive(Serialize, Deserialize)]
 struct ColumnText {
-    /// The share of the window the column takes, which is one of its height in a tall window.
+    /// The share of the window the column takes, which is one of its height while the columns are stacked.
     // Not named after the share, as the files there are could then not be read.
     width: WidthText,
     shows: PaneText,
