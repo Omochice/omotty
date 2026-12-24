@@ -617,9 +617,13 @@ fn class(cell: Option<&TextCell>) -> Class {
     match first {
         '\u{3040}'..='\u{309f}' => Class::Hiragana,
         '\u{30a0}'..='\u{30ff}' => Class::Katakana,
-        '\u{3300}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}' => {
-            Class::Ideograph
-        }
+        // Not among the punctuation, where Vim has the first of these, as `々` and `〇` stand within words such as `佐々木`.
+        '\u{3005}'..='\u{3007}'
+        | '\u{3021}'..='\u{3029}'
+        | '\u{3038}'..='\u{303b}'
+        | '\u{3300}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{20000}'..='\u{3ffff}' => Class::Ideograph,
         '\u{ac00}'..='\u{d7a3}' => Class::Hangul,
         // Those of the older blocks are left with the punctuation, as they lie scattered among symbols that are none.
         '\u{1f000}'..='\u{1faff}' => Class::Emoji,
@@ -722,6 +726,15 @@ mod tests {
         assert_eq!(
             trail(&text, starts[0], WordEnd, 3),
             [at(0, 2), at(0, 10), at(0, 12)]
+        );
+    }
+
+    #[test]
+    fn marks_and_numerals_that_stand_for_ideographs_are_no_end_of_a_word() {
+        let text = screen(22, &[hard("佐々木と人々〇〆〡〸、")]);
+        assert_eq!(
+            trail(&text, at(0, 0), NextWord, 3),
+            [at(0, 6), at(0, 8), at(0, 20)]
         );
     }
 
