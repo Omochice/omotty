@@ -50,11 +50,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 settling,
                 ..
             } = pane
+                && control.held_back().is_none()
             {
-                control.arrive(view.as_ref());
-                if control.held_back().is_none() {
-                    settle(settling, view);
-                }
+                settle(settling, view);
             }
         }
     }

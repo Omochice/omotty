@@ -32,6 +32,22 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         Ok(())
     }
 
+    /// Opens `url` in place of the focused page, which is closed.
+    ///
+    /// # Errors
+    /// Fails when the page cannot be opened, leaving the focused one as it was.
+    // Under a name of its own, so that nothing the closed page still answers is taken for an answer of the new one.
+    pub(super) fn replace_focused_page(&mut self, url: Url) -> Result<(), P::Error> {
+        let id = self.ids.allocate();
+        let opened = Pane::page(id, self.pages.open(id, url)?, None);
+        if let Some(focused) = self.workspace.focused_mut() {
+            let replaced = std::mem::replace(focused, opened);
+            self.release(replaced);
+        }
+        self.follow_focus();
+        Ok(())
+    }
+
     /// Opens a terminal on a new session whose shell starts where the shell of the focused terminal is.
     pub(super) fn open_new_terminal(&mut self, cwd: Option<PathBuf>) -> Result<(), T::Error> {
         let terminal = self.terminal(Start::Create { cwd })?;

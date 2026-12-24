@@ -390,7 +390,7 @@ pub(super) fn hold_enter(app: &mut App) {
     press_named(app, &held(&stroke(enter())));
 }
 
-fn enter() -> KeyInput {
+pub(super) fn enter() -> KeyInput {
     KeyInput {
         key: Key::Enter,
         text: Some("\r".to_owned()),

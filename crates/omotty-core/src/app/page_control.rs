@@ -47,13 +47,15 @@ pub enum Overlay {
     },
 }
 
-/// What a key press on a page leaves for the app to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a key press on a page, or what was typed over it, leaves for the app to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageAsks {
     /// Nothing, as the press was the page's own or is done with.
     Nothing,
     /// To have the text of the field that holds the focus edited.
     EditField,
+    /// To have a new page at the address take the place of this one, which is blank.
+    Replace(Url),
 }
 
 /// The address of a page with nothing on it.
@@ -61,19 +63,11 @@ pub(super) fn blank() -> Url {
     Url::parse("about:blank").expect("it is an address")
 }
 
-/// An address the page is not at yet, because the app ended while a page was loading there.
-#[derive(Debug)]
-struct HeldBack {
-    url: Url,
-    /// Whether the page is on its way there by now.
-    asked: bool,
-}
-
 /// The keys of one page and whatever they have open over it.
 #[derive(Debug, Default)]
 pub struct PageControl {
-    /// Kept until the page is at an address of its own, so that it goes by this one until then.
-    held_back: Option<HeldBack>,
+    /// The address the page goes by while it is blank, because the app ended while a page was loading there.
+    held_back: Option<Url>,
     typing: Typing,
     /// Keys whose press reached the page, so that only their release follows it there.
     forwarded: HashSet<KeyCode>,
@@ -88,17 +82,17 @@ impl PageControl {
     /// The keys of a page that is blank until the user asks for `url`.
     pub fn holding_back(url: Url) -> Self {
         Self {
-            held_back: Some(HeldBack { url, asked: false }),
+            held_back: Some(url),
             ..Self::default()
         }
     }
 
-    /// The address that is held back, until the page has arrived there or anywhere else.
+    /// The address that is held back, if there is one.
     pub fn held_back(&self) -> Option<&Url> {
-        self.held_back.as_ref().map(|held| &held.url)
+        self.held_back.as_ref()
     }
 
-    /// Where `page` is, or is to be once the address held back is asked for.
+    /// Where `page` is, or the address held back.
     pub fn address(&self, page: &impl Page) -> Option<Url> {
         self.held_back().cloned().or_else(|| page.url())
     }
@@ -111,40 +105,27 @@ impl PageControl {
         }
     }
 
-    /// What to tell the user over the page: that it is held back, until they ask for it.
+    /// What to tell the user over the page: that it is held back.
     pub fn notice(&self) -> Option<String> {
-        let held = self.held_back.as_ref().filter(|held| !held.asked)?;
-        let url = display_text::line(held.url.as_str())?;
+        let url = display_text::line(self.held_back()?.as_str())?;
         Some(format!(
             "omotty ended while {url} was loading · Enter loads it"
         ))
     }
 
-    /// Lets go of the address held back once `page` has arrived at one that it was asked for.
-    pub fn arrive(&mut self, page: &impl Page) {
-        self.held_back.take_if(|held| {
-            let arrived = |url| url != blank() || held.url == url;
-            held.asked && page.url().is_some_and(arrived)
-        });
+    /// Asks for the address held back, if there is one.
+    fn ask_held_back(&self) -> Option<PageAsks> {
+        self.held_back.clone().map(PageAsks::Replace)
     }
 
-    /// Loads the address held back, telling whether there is one not asked for yet.
-    fn load_held_back(&mut self, page: &impl Page) -> bool {
-        let Some(HeldBack { url, asked: false }) = &self.held_back else {
-            return false;
-        };
-        self.load(page, url.clone());
-        true
-    }
-
-    fn load(&mut self, page: &impl Page, url: Url) {
-        if let Some(held) = &mut self.held_back {
-            *held = HeldBack {
-                url: url.clone(),
-                asked: true,
-            };
+    /// Goes to `url`, for which a blank `page` gives way to a new one.
+    // Not loaded in the blank page, which would stay the first entry of its history for the user to go back to.
+    fn load(&self, page: &impl Page, url: Url) -> PageAsks {
+        if self.held_back.is_some() {
+            return PageAsks::Replace(url);
         }
         page.load(url);
+        PageAsks::Nothing
     }
 
     /// Runs the command a key completes, or hands the key to `page` when it belongs there.
@@ -175,8 +156,10 @@ impl PageControl {
             }
             Overlay::None => {}
         }
-        if stroke.input.key == Key::Enter && self.load_held_back(page) {
-            return PageAsks::Nothing;
+        if stroke.input.key == Key::Enter
+            && let Some(asks) = self.ask_held_back()
+        {
+            return asks;
         }
         let escape = stroke.input.key == Key::Escape;
         let command = chord.and_then(|chord| bound.pressed.action(chord));
@@ -241,18 +224,19 @@ impl PageControl {
     /// Acts on the prompt's text and closes it: loads the address or search typed, or finds the text on `page`.
     ///
     /// Text that names nothing to load, such as blanks, closes the prompt and loads nothing.
-    pub fn submit(&mut self, page: &impl Page) {
+    pub fn submit(&mut self, page: &impl Page) -> PageAsks {
         let Overlay::Prompt { purpose, text } = std::mem::take(&mut self.overlay) else {
-            return;
+            return PageAsks::Nothing;
         };
         match purpose {
             Purpose::Address => {
                 if let Some(url) = address::resolve(&text) {
-                    self.load(page, url);
+                    return self.load(page, url);
                 }
             }
             Purpose::Search => page.find(&text),
         }
+        PageAsks::Nothing
     }
 
     /// The text of the open prompt, for the UI to edit in place.
@@ -283,11 +267,10 @@ impl PageControl {
             PageCommand::Scroll(by) => page.scroll(by),
             PageCommand::Back => page.back(),
             PageCommand::Forward => page.forward(),
-            PageCommand::Reload => {
-                if !self.load_held_back(page) {
-                    page.reload();
-                }
-            }
+            PageCommand::Reload => match self.ask_held_back() {
+                Some(asks) => return asks,
+                None => page.reload(),
+            },
             PageCommand::OpenAddress => {
                 self.overlay = Overlay::Prompt {
                     purpose: Purpose::Address,
