@@ -32,7 +32,7 @@ use omotty_felis::daemon::Daemon;
 use omotty_felis::{cwd_feed, notification_feed, status_feed};
 use omotty_servo::Browser;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::ModifiersState;
@@ -395,22 +395,14 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CloseRequested => self.shut_down(event_loop),
             WindowEvent::Resized(size) => {
                 running.gpu.resize(size);
-                running
-                    .app
-                    .pages_mut()
-                    .set_viewport(size, running.window.scale_factor());
-                running.window.request_redraw();
+                running.fit(size, running.window.scale_factor());
             }
             WindowEvent::Focused(focused) => running.app.set_window_focused(focused),
             WindowEvent::RedrawRequested => running.redraw(),
             WindowEvent::Occluded(false) => running.window.request_redraw(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                running
-                    .app
-                    .pages_mut()
-                    .set_viewport(running.window.inner_size(), scale_factor);
+                running.fit(running.window.inner_size(), scale_factor);
                 strip_view::set_scale_factor(&mut running.app, scale_factor);
-                running.window.request_redraw();
             }
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
@@ -461,6 +453,12 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 impl Running {
+    /// Has the pages fit a window of the inner `size` with `scale_factor`.
+    fn fit(&mut self, size: PhysicalSize<u32>, scale_factor: f64) {
+        self.app.pages_mut().set_viewport(size, scale_factor);
+        self.window.request_redraw();
+    }
+
     /// Shows `what` went wrong over the window, and writes it to stderr, where it stays.
     fn tell(&mut self, what: &str) {
         eprintln!("omotty: {what}");
