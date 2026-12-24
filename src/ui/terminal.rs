@@ -142,6 +142,8 @@ impl Terminal for TerminalPane {
     fn snapshot(&mut self) -> ScreenText {
         // Not left to the next frame that shows the terminal live, as copy mode may be left and started again before one is painted.
         self.thaw();
+        // One still being read for an earlier copy mode may lack what was printed since, and copy mode would go back to what it showed.
+        self.session.forget_history();
         let shadow = self.session.shadow();
         let text = screen_text(shadow.screen());
         self.marked = marked_links(&shadow);
@@ -255,12 +257,10 @@ impl TerminalPane {
 
     /// Lets go of the history a copy mode moved over.
     fn thaw(&mut self) {
-        if let Some(frozen) = self.frozen.take() {
-            // One read for a copy mode that was left before it came.
-            self.session.take_history();
-            if frozen.pictured.is_some() {
-                self.picture.forget_walk();
-            }
+        if let Some(frozen) = self.frozen.take()
+            && frozen.pictured.is_some()
+        {
+            self.picture.forget_walk();
         }
     }
 

@@ -193,6 +193,11 @@ impl Session {
         let _ = self.input.send(request);
     }
 
+    /// Lets go of every history read or asked for so far, so that [`Self::take_history`] hands over only one asked for from now on.
+    pub fn forget_history(&mut self) {
+        self.history.renew();
+    }
+
     /// Reads everything the session showed, announcing it with an event once [`Self::take_history`] has it.
     ///
     /// A history that cannot be read is logged and never announced.
@@ -239,6 +244,11 @@ impl Session {
 struct HistorySlot(Arc<Mutex<Option<(ScreenText, History)>>>);
 
 impl HistorySlot {
+    /// Leaves the reads under way to write into a slot nobody takes from.
+    fn renew(&mut self) {
+        *self = Self::default();
+    }
+
     fn put(&self, text: ScreenText, history: History) {
         *self.lock() = Some((text, history));
     }
@@ -289,4 +299,20 @@ pub(crate) async fn sessions() -> anyhow::Result<Vec<ListedSession>> {
             exited: info.exited,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_history_asked_for_before_the_slot_was_renewed_is_not_handed_over() {
+        let mut slot = HistorySlot::default();
+        let reading = slot.clone();
+        slot.renew();
+        reading.put(ScreenText::default(), History::default());
+        assert!(slot.take().is_none());
+        slot.clone().put(ScreenText::default(), History::default());
+        assert!(slot.take().is_some());
+    }
 }

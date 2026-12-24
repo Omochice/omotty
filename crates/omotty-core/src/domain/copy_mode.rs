@@ -194,11 +194,6 @@ impl CopyMode {
         }
     }
 
-    /// Whether the text holds everything the terminal showed already.
-    pub fn is_whole(&self) -> bool {
-        self.whole
-    }
-
     /// The row of `history` closest to `expected` from which on it reads as the text so far.
     // Looked for rather than trusted to be `expected`, because a program that goes on writing pushes rows up between the moment the screen was held and the moment the history was read.
     fn nearest_match(&self, history: &ScreenText, expected: usize) -> Option<usize> {

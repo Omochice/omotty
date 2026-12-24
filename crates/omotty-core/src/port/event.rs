@@ -22,7 +22,7 @@ pub enum AppEvent {
         /// How that came about.
         end: SessionEnd,
     },
-    /// The terminal in column `pane` read its history, which [`Terminal::take_history`](crate::port::terminals::Terminal::take_history) now hands over.
+    /// The terminal in column `pane` read its history, which [`Terminal::take_history`](crate::port::terminals::Terminal::take_history) now hands over unless a snapshot was taken since it was asked for.
     HistoryRead {
         /// The column of the terminal.
         pane: PaneId,
