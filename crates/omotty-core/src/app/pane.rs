@@ -86,6 +86,8 @@ pub struct Origin {
     pub(super) command: Option<Command>,
     /// Whether the command has ended, which leaves nothing to come back to.
     pub(super) ended: bool,
+    /// The session of the command that ended, while its history is still being read, after which the session is to be ended.
+    pub(super) unread: Option<u128>,
     /// The directory the command was started in, or the one the shell was last known to be in.
     // Kept apart from what the sessions report, because the daemon forgets a session it lost.
     pub(super) directory: Option<PathBuf>,

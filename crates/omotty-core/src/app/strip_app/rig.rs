@@ -56,6 +56,10 @@ pub(super) struct Log {
     pub(super) history: Option<History>,
     /// How many terminals went on with their last screen.
     pub(super) kept_screens: usize,
+    /// The sessions whose history the terminals were to keep.
+    pub(super) keeping: Vec<u128>,
+    /// The sessions whose history the terminals went on with.
+    pub(super) taken_up: Vec<u128>,
     pub(super) refuse_next_open: bool,
     /// What every terminal has on screen when its snapshot is taken.
     pub(super) screen: ScreenText,
@@ -117,6 +121,14 @@ impl Terminal for FakeTerminal {
 
     fn keep_screen(&mut self) {
         self.log.borrow_mut().kept_screens += 1;
+    }
+
+    fn keep_history(&mut self) {
+        self.log.borrow_mut().keeping.extend(self.session.get());
+    }
+
+    fn take_up_history(&mut self) {
+        self.log.borrow_mut().taken_up.extend(self.session.get());
     }
 
     fn set_font_size(&mut self, font_size: FontSize) {
@@ -338,6 +350,27 @@ pub(super) fn starts(log: &RefCell<Log>) -> Vec<Start> {
 
 pub(super) fn end_session(app: &mut App, pane: PaneId, end: SessionEnd) -> Flow {
     app.handle(AppEvent::SessionEnded { pane, end })
+}
+
+/// Tells that the terminal in `pane` is done reading what `session` showed.
+pub(super) fn history_kept(
+    app: &mut App,
+    pane: PaneId,
+    session: u128,
+    read: Result<(), String>,
+) -> Flow {
+    app.handle(AppEvent::HistoryKept {
+        pane,
+        session,
+        read,
+    })
+}
+
+/// The same as [`app_running_a_command`], after the command ended.
+pub(super) fn app_after_a_command() -> (App, Shared<Log>, PaneId) {
+    let (mut app, log, pane) = app_running_a_command();
+    end_session(&mut app, pane, SessionEnd::Exited { failed: false });
+    (app, log, pane)
 }
 
 pub(super) fn lost(may_go_on: bool) -> SessionEnd {

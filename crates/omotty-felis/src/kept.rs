@@ -9,14 +9,16 @@ use omotty_core::domain::scroll::{Distance, Scroll};
 
 use crate::history::History;
 
-/// The rows of the last screen of a session, and which of them are in view.
+/// The rows a session showed as far as they were kept, and which of them are in view.
 ///
 /// The size of the pane says how much is in view, and takes none of it away.
 pub struct Kept {
-    /// The rows as the session left them, for every other width to be laid out from.
+    /// The rows as they came, for every other width to be laid out from.
     source: Arc<History>,
     /// How many rows and columns the last screen had.
     screen: (u16, u16),
+    /// How many rows of the source lie under the last screen, as a terminal scrolled back when its session ended has them.
+    under: usize,
     /// The rows laid out for the pane, never fewer than it is high.
     rows: Arc<History>,
     height: u16,
@@ -32,9 +34,25 @@ impl Kept {
             rows: Arc::clone(&source),
             source,
             screen: (screen.rows(), screen.cols()),
+            under: 0,
             height: screen.rows(),
             below: Cell::new(0),
         }
+    }
+
+    /// Goes on with `history`, which has the last screen with `under` rows below it, leaving in view what is.
+    ///
+    /// One that is too short to have the last screen is left out.
+    pub(crate) fn take_up(&mut self, history: Arc<History>, under: usize) {
+        if history.len() < usize::from(self.screen.0) {
+            return;
+        }
+        let cols = self.rows.cols();
+        self.under = under.min(history.len() - usize::from(self.screen.0));
+        self.source = history;
+        self.rows = Arc::new(self.source.laid_out(cols));
+        self.fill();
+        self.put_below(self.below.get() + self.under_last_screen());
     }
 
     /// Shows as much as fits a pane of `height` rows and `cols` columns, going on from what is at the bottom of the view.
@@ -66,12 +84,17 @@ impl Kept {
         Arc::make_mut(&mut self.rows).set_len(len);
     }
 
+    fn under_last_screen(&self) -> usize {
+        let last = self.source.place_of(self.source.len() - 1 - self.under);
+        (self.rows.len() - 1).saturating_sub(self.rows.row_at(last))
+    }
+
     fn put_below(&self, below: usize) {
         self.below
             .set(below.min(self.rows.len() - usize::from(self.height)));
     }
 
-    /// Scrolls through the rows, whose bottom is that of the last screen.
+    /// Scrolls through the rows, whose bottom is where the session ended.
     pub(crate) fn scroll(&self, scroll: Scroll) {
         match scroll.distance(self.height) {
             Distance::Rows(rows) => self.scroll_lines(rows),
@@ -86,7 +109,7 @@ impl Kept {
         self.put_below(self.below.get().saturating_add_signed(lines));
     }
 
-    /// The rows laid out for the pane, from the top.
+    /// The rows laid out for the pane, from the oldest on.
     pub fn rows(&self) -> &Arc<History> {
         &self.rows
     }
@@ -108,7 +131,8 @@ impl Kept {
 
     /// Whether the rows in view are those of the last screen, row by row.
     pub fn shows_last_screen(&self) -> bool {
-        (self.height, self.rows.cols()) == self.screen && self.below.get() == 0
+        (self.height, self.rows.cols()) == self.screen
+            && self.below.get() == self.under_last_screen()
     }
 
     /// A grid showing the rows in view.
@@ -125,7 +149,7 @@ impl Kept {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::tests::read;
+    use crate::history::tests::{history, read};
     use crate::screen_text::tests::grid_with;
 
     fn kept(rows: u16, cols: u16, bytes: &[u8]) -> Kept {
@@ -134,6 +158,18 @@ mod tests {
 
     fn shown(kept: &Kept) -> Vec<String> {
         read(&kept.screen_text())
+    }
+
+    /// The last screen `d`, `e` and `f` with the history of all from `a` on.
+    fn with_history() -> Kept {
+        let mut kept = kept(3, 4, b"d\r\ne\r\nf");
+        kept.take_up(letters(), 0);
+        kept
+    }
+
+    fn letters() -> Arc<History> {
+        let rows = ["a", "b", "c", "d", "e", "f"].map(|row| (row, false));
+        Arc::new(history(4, &rows))
     }
 
     #[test]
@@ -185,14 +221,79 @@ mod tests {
     }
 
     #[test]
+    fn the_rows_above_the_last_screen_can_be_scrolled_to_once_the_history_is_there() {
+        let kept = with_history();
+        assert_eq!(shown(&kept), ["d", "e", "f"]);
+        assert!(kept.shows_last_screen());
+        kept.scroll(Scroll::StepUp);
+        assert_eq!(shown(&kept), ["c", "d", "e"]);
+        assert!(!kept.shows_last_screen());
+        kept.scroll_lines(9);
+        assert_eq!(shown(&kept), ["a", "b", "c"]);
+        kept.scroll_lines(-1);
+        assert_eq!(shown(&kept), ["b", "c", "d"]);
+        kept.scroll(Scroll::Bottom);
+        assert!(kept.shows_last_screen());
+    }
+
+    #[test]
+    fn a_taller_pane_shows_more_of_the_history() {
+        let mut kept = with_history();
+        kept.resize(5, 4);
+        assert_eq!(shown(&kept), ["b", "c", "d", "e", "f"]);
+        kept.resize(8, 4);
+        assert_eq!(shown(&kept), ["a", "b", "c", "d", "e", "f", "", ""]);
+    }
+
+    #[test]
+    fn the_history_leaves_a_terminal_that_was_scrolled_back_where_it_is() {
+        let mut kept = kept(2, 4, b"b\r\nc");
+        kept.take_up(letters(), 3);
+        assert_eq!(shown(&kept), ["b", "c"]);
+        assert_eq!(kept.below(), 3);
+        assert!(kept.shows_last_screen());
+        kept.scroll(Scroll::Bottom);
+        assert_eq!(shown(&kept), ["e", "f"]);
+        assert!(!kept.shows_last_screen());
+    }
+
+    #[test]
+    fn the_history_leaves_in_view_what_a_smaller_pane_was_scrolled_to() {
+        let mut kept = kept(3, 4, b"d\r\ne\r\nf");
+        kept.resize(2, 4);
+        kept.scroll(Scroll::StepUp);
+        kept.take_up(letters(), 0);
+        assert_eq!(shown(&kept), ["d", "e"]);
+    }
+
+    #[test]
     fn another_size_leaves_the_bottom_of_the_view_where_it_was_scrolled_to() {
-        let mut kept = kept(5, 4, b"a\r\nb\r\nc\r\nd\r\ne");
-        kept.resize(3, 4);
+        let mut kept = with_history();
         kept.scroll(Scroll::StepUp);
         kept.resize(2, 4);
-        assert_eq!(shown(&kept), ["c", "d"]);
+        assert_eq!(shown(&kept), ["d", "e"]);
         kept.resize(4, 9);
-        assert_eq!(shown(&kept), ["a", "b", "c", "d"]);
+        assert_eq!(shown(&kept), ["b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn a_view_that_ends_in_empty_rows_goes_to_the_bottom_when_those_go() {
+        let mut kept = kept(3, 4, b"d");
+        let rows = ["a", "b", "c", "d", "", ""].map(|row| (row, false));
+        kept.take_up(Arc::new(history(4, &rows)), 0);
+        assert_eq!(shown(&kept), ["d", "", ""]);
+        kept.scroll(Scroll::StepUp);
+        kept.resize(1, 4);
+        assert_eq!(shown(&kept), ["d"]);
+        kept.resize(3, 4);
+        assert_eq!(shown(&kept), ["d", "", ""]);
+    }
+
+    #[test]
+    fn a_history_too_short_for_the_last_screen_is_left_out() {
+        let mut kept = kept(3, 4, b"1\r\n2\r\n3");
+        kept.take_up(Arc::new(History::default()), 0);
+        assert_eq!(shown(&kept), ["1", "2", "3"]);
     }
 
     #[test]

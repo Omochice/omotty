@@ -104,6 +104,10 @@ impl Terminal for FakeTerminal {
 
     fn keep_screen(&mut self) {}
 
+    fn keep_history(&mut self) {}
+
+    fn take_up_history(&mut self) {}
+
     fn set_font_size(&mut self, _: FontSize) {}
 }
 

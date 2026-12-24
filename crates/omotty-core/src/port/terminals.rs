@@ -155,6 +155,15 @@ pub trait Terminal {
     /// From here on the size of the terminal takes nothing away of what it shows, and what no longer fits can be scrolled to and read like what a session showed before.
     fn keep_screen(&mut self);
 
+    /// Goes on with the screen as [`Self::keep_screen`] does, and starts reading everything the session showed to go on with that instead.
+    ///
+    /// Whether that worked out is told with [`AppEvent::HistoryKept`](crate::port::event::AppEvent::HistoryKept), until when the daemon has to have the session.
+    /// A history asked for with [`Self::read_history`] and not taken yet never arrives, and one asked for from here on has to be asked for again after [`Self::take_up_history`].
+    fn keep_history(&mut self);
+
+    /// Goes on with the history that [`Self::keep_history`] read, if it could be read, leaving on screen what is.
+    fn take_up_history(&mut self);
+
     /// Draws the text in `font_size` from now on, with as many rows and columns as then fit.
     ///
     /// A picture kept for a copy mode is lost.
