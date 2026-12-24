@@ -2,7 +2,7 @@
 
 use url::{Host, Url};
 
-/// Turns an address the user gave, such as `localhost:3000` or `example.com`, into the URL to load.
+/// Turns what the user typed, an address or words to search for, into the URL to load.
 ///
 /// Returns `None` when there is nothing to load.
 pub fn resolve(input: &str) -> Option<Url> {
@@ -10,20 +10,23 @@ pub fn resolve(input: &str) -> Option<Url> {
     if input.is_empty() {
         return None;
     }
+    read(input).or_else(|| search(input))
+}
+
+/// Reads an address the user gave, such as `localhost:3000` or `example.com`, or returns `None` when it is none.
+pub fn read(input: &str) -> Option<Url> {
+    let input = input.trim();
     if has_scheme(input) || names_no_host(input) {
-        return Url::parse(input).ok().or_else(|| search(input));
+        return Url::parse(input).ok();
     }
     if input.chars().any(char::is_whitespace) {
-        return search(input);
+        return None;
     }
-    let Ok(url) = Url::parse(&format!("https://{input}")) else {
-        return search(input);
-    };
-    let local = match url.host() {
-        Some(Host::Domain("localhost")) => true,
-        Some(Host::Domain(domain)) if !domain.contains('.') => return search(input),
-        Some(Host::Domain(_)) | None => false,
-        Some(Host::Ipv4(_) | Host::Ipv6(_)) => true,
+    let url = Url::parse(&format!("https://{input}")).ok()?;
+    let local = match url.host()? {
+        Host::Domain("localhost") | Host::Ipv4(_) | Host::Ipv6(_) => true,
+        Host::Domain(domain) if !domain.contains('.') => return None,
+        Host::Domain(_) => false,
     };
     if local {
         // Switching the scheme of the https parse instead would lose a typed `:443`, which that parse already dropped as its default port.
