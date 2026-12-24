@@ -1,6 +1,6 @@
 //! Which columns a window starts with, given what earlier windows left behind.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::domain::parked_sessions::{ListedSession, sessions_to_reattach};
@@ -67,6 +67,7 @@ pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Be
     let mut columns: Vec<Column<Opening>> = Vec::new();
     let mut focused = None;
     let mut over = Vec::new();
+    let mut closing: HashMap<u128, SavedTerminal> = HashMap::new();
     for (nth, strip) in recalled.strips.into_iter().enumerate() {
         for (index, Column { item, share }) in strip.columns.into_iter().enumerate() {
             let item = match item {
@@ -92,6 +93,8 @@ pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Be
                 .drop_down
                 .filter(|terminal| matches!(fate(terminal.session), Fate::ComesBack)),
         );
+        let closed = strip.closing.into_iter();
+        closing.extend(closed.map(|terminal| (terminal.session, terminal)));
     }
     if !has_dashboard(&columns) {
         columns.insert(0, half(Opening::Dashboard));
@@ -103,7 +106,9 @@ pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Be
     columns.extend(over.map(|terminal| half(Opening::Session(terminal))));
     for &session in &parked {
         if let Fate::ComesBack = fate(session) {
-            columns.push(half(Opening::Session(SavedTerminal::of(session))));
+            let terminal = closing.remove(&session);
+            let terminal = terminal.unwrap_or_else(|| SavedTerminal::of(session));
+            columns.push(half(Opening::Session(terminal)));
         }
     }
     let focused = focused.unwrap_or(columns.len() - 1);
@@ -359,6 +364,31 @@ mod tests {
             ]
         );
         assert_eq!(columns.focused_index(), 2);
+    }
+
+    #[test]
+    fn a_terminal_a_window_was_about_to_end_comes_back_last_as_it_was() {
+        let command = SavedTerminal {
+            command: Some(Command {
+                program: "make".to_owned(),
+                args: Vec::new(),
+            }),
+            directory: Some(PathBuf::from("/src")),
+            ..SavedTerminal::of(2)
+        };
+        let saved = SavedStrip {
+            closing: vec![SavedTerminal::of(3), command.clone()],
+            ..strip(vec![SavedPane::Dashboard, terminal(1)], 1)
+        };
+        let columns = columns(recalled(vec![saved]), parked(&[1, 2]));
+        assert_eq!(
+            items(&columns),
+            [
+                SavedPane::Dashboard,
+                terminal(1),
+                SavedPane::Terminal(command)
+            ]
+        );
     }
 
     #[test]

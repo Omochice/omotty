@@ -10,6 +10,7 @@ use crate::domain::pane_id::PaneId;
 use crate::domain::strip::Column;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::{Page, Pages, Url};
+use crate::port::strip_store::SavedTerminal;
 use crate::port::terminals::Terminals;
 
 /// What is kept of a closed column to bring it back with.
@@ -66,14 +67,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.terminals
     }
 
-    /// The sessions of the closed terminals, which are to end.
-    pub(super) fn closed_sessions(&self) -> Vec<u128> {
+    /// What it takes to show the closed terminals again whose sessions are to end.
+    pub(super) fn saved_closed_terminals(&self) -> Vec<SavedTerminal> {
         let panes = self.closed.contents().filter_map(Kept::pane);
         // Without those that were lost, which are not this window's to end.
         let to_end = panes.filter(
             |pane| matches!(pane, Pane::Terminal { control, .. } if control.lost().is_none()),
         );
-        to_end.filter_map(Pane::session).collect()
+        to_end
+            .filter_map(|pane| self.saved_terminal(pane))
+            .collect()
     }
 
     /// Ends the terminal named `pane` if its column is closed, so that it can no longer be brought back.

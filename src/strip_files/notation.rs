@@ -10,7 +10,7 @@
 //!   ],
 //!   "focused": 1,
 //!   "drop-down": { "session": "0190…" },
-//!   "closing": []
+//!   "closing": [{ "session": "0190…" }]
 //! }
 //! ```
 
@@ -39,7 +39,7 @@ struct StripText {
     /// Missing in the files of a version of omotty without one.
     #[serde(default, rename = "drop-down", skip_serializing_if = "Option::is_none")]
     drop_down: Option<TerminalText>,
-    closing: Vec<String>,
+    closing: Vec<ClosingText>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -78,6 +78,15 @@ struct TerminalText {
     directory: Option<PathBuf>,
 }
 
+/// A closed terminal whose session is about to end.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ClosingText {
+    Terminal(TerminalText),
+    /// Its session alone, as in the files of a version of omotty that kept no more of it.
+    Session(String),
+}
+
 /// `strip` as text for [`strip`] to read.
 pub fn text(strip: &SavedStrip) -> String {
     let columns = strip.columns.iter().map(|column| ColumnText {
@@ -98,7 +107,11 @@ pub fn text(strip: &SavedStrip) -> String {
         columns: columns.collect(),
         focused: strip.focused,
         drop_down: strip.drop_down.as_ref().map(terminal_text),
-        closing: strip.closing.iter().copied().map(session_text).collect(),
+        closing: strip
+            .closing
+            .iter()
+            .map(|terminal| ClosingText::Terminal(terminal_text(terminal)))
+            .collect(),
     };
     serde_json::to_string_pretty(&written).expect("it holds nothing but text and numbers")
 }
@@ -140,8 +153,11 @@ pub fn strip(text: &str) -> anyhow::Result<SavedStrip> {
         drop_down: written.drop_down.map(terminal).transpose()?,
         closing: written
             .closing
-            .iter()
-            .map(|id| session(id))
+            .into_iter()
+            .map(|written| match written {
+                ClosingText::Terminal(written) => terminal(written),
+                ClosingText::Session(id) => session(&id).map(SavedTerminal::of),
+            })
             .collect::<anyhow::Result<_>>()?,
     })
 }
@@ -212,7 +228,14 @@ mod tests {
             ],
             focused: 2,
             drop_down: Some(SavedTerminal::of(8)),
-            closing: vec![1],
+            closing: vec![SavedTerminal {
+                session: 1,
+                command: Some(Command {
+                    program: "make".to_owned(),
+                    args: Vec::new(),
+                }),
+                directory: Some(PathBuf::from("/src")),
+            }],
         }
     }
 
@@ -229,6 +252,20 @@ mod tests {
         };
         assert!(!text(&without).contains("drop-down"));
         assert_eq!(strip(&text(&without)).unwrap(), without);
+    }
+
+    #[test]
+    fn closed_terminals_written_as_nothing_but_their_sessions_are_read_too() {
+        let written = r#"{
+            "version": 1,
+            "columns": [{ "width": "half", "shows": "dashboard" }],
+            "focused": 0,
+            "closing": ["0000000000000000000000000000000a", "b"]
+        }"#;
+        assert_eq!(
+            strip(written).unwrap().closing,
+            [SavedTerminal::of(10), SavedTerminal::of(11)]
+        );
     }
 
     #[test]
