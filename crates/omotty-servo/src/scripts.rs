@@ -43,7 +43,10 @@ macro_rules! focus_path {
     }
   };
   const path = [];
-  for (let element = document.activeElement; element; element = inside(element)) path.push(element);
+  // A page in which nothing has the focus names its body, which may be editable as a whole.
+  // That of a frame is taken at its word, because the frame was entered and its keys go to the body.
+  const outermost = document.activeElement?.matches(":focus") ? document.activeElement : null;
+  for (let element = outermost; element; element = inside(element)) path.push(element);
   return path;
 })"#
     };
@@ -57,7 +60,12 @@ macro_rules! focused_element {
 }
 
 /// Leaves whatever input holds the focus, so that keys reach omotty's commands again.
-pub const BLUR: &str = concat!(focused_element!(), "()?.blur()");
+// A frame has to be left as well, since keys go on to a frame in which nothing has the focus.
+pub const BLUR: &str = concat!(
+    "for (const element of ",
+    focus_path!(),
+    "().reverse()) element.blur?.()"
+);
 
 /// Whether the focus is in an element the page made editable, which Servo does not report as it does inputs.
 pub const EDITABLE_FOCUSED: &str = concat!("!!", focused_element!(), "()?.isContentEditable");
