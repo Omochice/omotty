@@ -241,6 +241,14 @@ mod tests {
     }
 
     #[test]
+    fn no_chord_of_a_terminal_or_a_page_is_hidden_by_one_of_the_strip_from_the_start() {
+        let keys = Keys::default();
+        for chord in keys.terminal.chords().chain(keys.page.pressed.chords()) {
+            assert_eq!(keys.strip.action(chord), None, "{chord:?}");
+        }
+    }
+
+    #[test]
     fn a_name_that_means_nothing_at_its_place_changes_no_key() {
         let mut keys = Keys::default();
         for (place, written, action, bad) in [
