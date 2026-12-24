@@ -1115,6 +1115,28 @@ mod tests {
     }
 
     #[test]
+    fn a_click_that_trembles_over_the_edge_of_a_cell_is_no_drag() {
+        for (from, to) in [((151.0, 10.0), (152.0, 10.0)), ((150.0, 4.0), (150.0, 0.0))] {
+            let mut rig = rig_of_text();
+            rig.press_at(from.0, from.1, Left);
+            rig.move_to(to.0, to.1);
+            rig.pointer.tick(&mut rig.app, rig.now);
+            rig.release(Left);
+            assert!(rig.copy_mode(0).is_none(), "{from:?}");
+        }
+    }
+
+    #[test]
+    fn a_drag_starts_at_the_cell_pressed_on_and_follows_the_pointer_back_to_it() {
+        let mut rig = rig_of_text();
+        rig.press_at(151.0, 10.0, Left);
+        rig.move_to(156.0, 10.0);
+        assert_eq!(selected_text(&rig).as_deref(), Some("tw"));
+        rig.move_to(151.0, 10.0);
+        assert_eq!(selected_text(&rig).as_deref(), Some("t"));
+    }
+
+    #[test]
     fn a_click_leaves_the_copy_mode_a_drag_started_and_keeps_the_one_a_key_started() {
         let mut rig = rig_of_text();
         drag(&mut rig, (0, 0), (0, 2));
@@ -1187,7 +1209,7 @@ mod tests {
         let mut rig = rig();
         copy_mode_on(&mut rig, 0);
         rig.press_at(105.0, 5.0, Left);
-        rig.move_to(105.0, 1.0);
+        rig.move_to(105.0, -1.0);
         let outcome = rig.pointer.tick(&mut rig.app, rig.now);
         assert_eq!(outcome, Outcome::Strip);
         assert_eq!(selected_text(&rig).as_deref(), Some("5\n6"));
