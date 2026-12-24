@@ -143,11 +143,13 @@ pub const READ_FIELD: &str = concat!(
             if (owesBreak || text === "" || /[ \n]$/.test(text)) data = data.replace(/^ /, "");
           }
           if (data !== "") add(data);
-        } else if (node.localName === "br") {
-          add("\n");
         } else if (node.nodeType === Node.ELEMENT_NODE) {
           const display = styleOf(node).getPropertyValue("display");
           if (display === "none") continue;
+          if (node.localName === "br") {
+            add("\n");
+            continue;
+          }
           const block = !/^(inline|contents|ruby)/.test(display);
           if (block) edge();
           walk(node);
