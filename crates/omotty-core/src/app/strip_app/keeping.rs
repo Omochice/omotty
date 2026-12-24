@@ -62,6 +62,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             let item = match item {
                 Opening::Dashboard => Pane::Dashboard,
                 Opening::Session(terminal) => self.attach_again(terminal)?,
+                Opening::Offer(terminal) => self.offer_again(terminal)?,
                 Opening::Shell(directory) => {
                     let cwd = directory.or_else(|| self.here.home.clone());
                     self.terminal(Start::Create { cwd })?
@@ -128,6 +129,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         Ok(terminal)
     }
 
+    /// Offers to run the command of `saved` again, whose session the daemon did not have when the window started.
+    // Asks for the session all the same, because a terminal opens on nothing else, and the refusal has it offer the command as when a session is lost while the window is open.
+    fn offer_again(&mut self, saved: SavedTerminal) -> Result<PaneOf<T, P>, T::Error> {
+        let mut terminal = self.attach_again(saved)?;
+        if let Pane::Terminal { origin, .. } = &mut terminal {
+            origin.gone_before = true;
+        }
+        Ok(terminal)
+    }
+
     /// Loads the page at `url` anew.
     pub(super) fn load_again(&mut self, url: Url) -> Result<PaneOf<T, P>, P::Error> {
         let id = self.ids.allocate();
@@ -182,7 +193,7 @@ mod tests {
     use crate::app::strip_app::rig::{
         ALT, ALT_SHIFT, App, CMD, FakeTerminals, Log, MINUTE, Refused, Shared, app_with, ask,
         create_in, desktop, end_session, here, home, lost, open_page, page_states, press,
-        press_enter, report_cwd, run_make, settings, shown_sessions, starts,
+        press_enter, report_cwd, run_make, settings, shown_sessions, starts, told,
     };
     use crate::app::strip_app::{Past, StripApp};
     use crate::domain::parked_sessions::tests::listed;
@@ -363,6 +374,8 @@ mod tests {
         let (pane, _) = log.borrow().opened[1];
         end_session(&mut app, pane, lost(false));
         press(&mut app, ALT, "l");
+        let told = told(&app).unwrap();
+        assert!(told.starts_with("the session is gone: why"), "{told}");
         press_enter(&mut app);
         assert_eq!(log.borrow().opened[2], (pane, run_make()));
     }
@@ -415,12 +428,21 @@ mod tests {
         assert_eq!(app.strip().focused_index(), 1);
         let (command, _) = log.borrow().opened[1];
         end_session(&mut app, command, lost(false));
+        press(&mut app, ALT, "l");
+        assert_eq!(
+            told(&app).as_deref(),
+            Some(
+                "the session is gone: the command ended, or the daemon did · Enter runs make again · Escape starts a new shell"
+            )
+        );
         app.keep_columns().unwrap();
         let kept = store.borrow().kept[0].columns.last().unwrap().item.clone();
         assert!(matches!(kept, SavedPane::Terminal(terminal) if terminal.command.is_some()));
-        press(&mut app, ALT, "l");
         press_enter(&mut app);
         assert_eq!(log.borrow().opened[2], (command, run_make()));
+        end_session(&mut app, command, lost(false));
+        let told = told(&app).unwrap();
+        assert!(told.starts_with("the session is gone: why"), "{told}");
     }
 
     #[test]

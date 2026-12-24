@@ -17,6 +17,8 @@ pub enum Opening {
     Session(SavedTerminal),
     /// A new shell in a directory, as far as one is known, in place of one that is gone.
     Shell(Option<PathBuf>),
+    /// A command whose session is gone, for the user to run again.
+    Offer(SavedTerminal),
     /// The page at an address, loaded anew.
     Page(Url),
 }
@@ -76,8 +78,8 @@ pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Be
                 SavedPane::Terminal(terminal) => match fate(terminal.session) {
                     Fate::LeftOut => continue,
                     Fate::Gone if terminal.command.is_none() => Opening::Shell(terminal.directory),
-                    // Asked for although it is gone, because the refusal has the terminal offer the command as it does when the session is lost while the window is open.
-                    Fate::Gone | Fate::ComesBack => Opening::Session(terminal),
+                    Fate::Gone => Opening::Offer(terminal),
+                    Fate::ComesBack => Opening::Session(terminal),
                 },
                 SavedPane::Page(url) => Opening::Page(url),
             };
@@ -193,7 +195,7 @@ mod tests {
             Opening::Dashboard => SavedPane::Dashboard,
             Opening::Session(terminal) => SavedPane::Terminal(terminal),
             Opening::Page(url) => SavedPane::Page(url),
-            Opening::Shell(directory) => panic!("a new shell in {directory:?}"),
+            Opening::Shell(_) | Opening::Offer(_) => panic!("{item:?} does not"),
         };
         strip.items().map(saved).collect()
     }
@@ -359,7 +361,7 @@ mod tests {
                 Opening::Shell(Some(PathBuf::from("/srv"))),
                 Opening::Dashboard,
                 Opening::Shell(None),
-                Opening::Session(command),
+                Opening::Offer(command),
                 Opening::Session(SavedTerminal::of(4)),
             ]
         );
