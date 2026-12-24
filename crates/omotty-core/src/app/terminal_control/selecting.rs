@@ -33,7 +33,7 @@ pub(super) struct Selecting {
 /// How far a press that may become a selection has come.
 #[derive(Debug, Clone, Copy)]
 enum Drag {
-    /// Nothing is selected, as the pointer has not left the cell pressed on.
+    /// Nothing is selected, as the pointer has not left the cell pressed on or is still near where it went down.
     Pressed(Spot),
     /// The selection follows the pointer.
     Following,
@@ -47,6 +47,12 @@ impl TerminalControl {
     /// A single click without a drag leaves copy mode when the pointer had started it.
     pub fn select(&mut self, terminal: &mut impl Terminal, step: SelectStep) -> bool {
         match (step, self.selecting.drag) {
+            // The edge of a cell may be right beside the pointer, and copy mode started by a mere click would take the keys typed next.
+            (SelectStep::Drag(spot) | SelectStep::Scroll(spot), Some(Drag::Pressed(from)))
+                if spot.is_near(from) =>
+            {
+                false
+            }
             (SelectStep::Press { spot, clicks }, _) => {
                 let cell = spot.cell();
                 match clicks % 3 {

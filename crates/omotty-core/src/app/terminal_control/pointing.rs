@@ -37,6 +37,11 @@ impl Spot {
         self.grid.nearest_cell(self.at)
     }
 
+    /// Whether the pointer may have got here from `other` by the trembling of the hand alone.
+    pub fn is_near(self, other: Self) -> bool {
+        self.at.distance(other.at) < self.grid.tremble()
+    }
+
     /// How many rows it lies above the cells, or below them when negative.
     pub fn rows_beyond(self) -> i32 {
         self.grid.rows_beyond(self.at)
