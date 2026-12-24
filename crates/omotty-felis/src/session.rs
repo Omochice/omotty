@@ -210,6 +210,8 @@ impl Session {
         self.runtime.spawn(async move {
             match History::read(session, cols).await {
                 Ok(history) => {
+                    // The daemon leaves the history as wide as it was while a full-screen program runs, whatever becomes of the screen.
+                    let history = history.laid_out(cols);
                     // Read here rather than when it is taken, because laying out thousands of rows would hold up a frame.
                     let text = history.text();
                     slot.put(text, history);
