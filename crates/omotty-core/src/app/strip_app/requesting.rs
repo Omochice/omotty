@@ -358,9 +358,11 @@ mod tests {
 
     #[test]
     fn a_program_puts_text_on_the_clipboard_only_where_the_user_lets_it() {
-        let (mut app, _log, _pages, clipboard) = app_with_clipboard(&[]);
+        let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
+        let (pane, _) = log.borrow().opened[0];
         let copy = |app: &mut App, text: &str| {
             app.handle(AppEvent::ProgramCopied {
+                pane,
                 text: text.to_owned(),
             })
         };
