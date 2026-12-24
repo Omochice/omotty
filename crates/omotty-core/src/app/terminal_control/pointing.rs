@@ -117,7 +117,6 @@ impl TerminalControl {
     /// At the bottom, a program that asked for the mouse is told of every notch instead, unless Shift asks for the history.
     /// Any other program on the alternate screen, which has nothing to scroll back to, gets a key that scrolls it for every notch, and for whole pages with Shift.
     /// Labels over the links go away, as they would no longer be where the links are.
-    /// A terminal without its session stays where it is out of copy mode.
     pub fn wheel(&mut self, terminal: &mut impl Terminal, wheel: Wheel) -> bool {
         let Wheel {
             modifiers, spot, ..
@@ -137,16 +136,12 @@ impl TerminalControl {
         if steps == 0 {
             return false;
         }
-        let labelled = matches!(self.reading, Some(Reading::Links(_)));
-        if labelled {
+        if let Some(Reading::Links(_)) = self.reading {
             self.leave();
         }
         if let Some(Reading::CopyMode(copying)) = &mut self.reading {
             copying.mode_mut().scroll(steps);
             return true;
-        }
-        if self.lost.is_some() {
-            return labelled;
         }
         let (up, times) = (steps > 0, steps.unsigned_abs());
         match wheel_for {
