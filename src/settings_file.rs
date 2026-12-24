@@ -268,7 +268,7 @@ impl<'a> Reader<'a> {
         let seconds = entry
             .value
             .as_integer()
-            .and_then(|integer| integer.as_str().parse::<u32>().ok());
+            .and_then(|integer| u32::from_str_radix(integer.as_str(), integer.radix()).ok());
         match seconds {
             Some(seconds) => settings.bring_back_within = Duration::from_secs(seconds.into()),
             None => self.report(
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn a_closed_column_can_be_brought_back_for_as_long_as_the_file_says() {
-        for (written, seconds) in [("0", 0), ("300", 300)] {
+        for (written, seconds) in [("0", 0), ("300", 300), ("0x10", 16)] {
             let loaded = parse(&format!("bring-back-within = {written}"));
             let within = loaded.settings.bring_back_within;
             assert_eq!(within, Duration::from_secs(seconds));
