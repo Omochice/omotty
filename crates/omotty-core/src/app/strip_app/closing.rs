@@ -159,14 +159,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
     }
 
-    /// What to keep of `pane`, whose column is closed, or `None` when there is nothing to bring back, for which it is released.
+    /// What to keep of `pane`, whose column is closed, or `None` when there is nothing to bring back.
     fn put_aside(&mut self, mut pane: PaneOf<T, P>) -> Option<Kept<T::Terminal, P::Page>> {
         match &mut pane {
-            // One that lost its session has nothing left that closing it would take away.
-            Pane::Terminal { control, .. } if control.lost().is_some() => {
-                self.release(pane);
-                None
-            }
             Pane::Terminal { control, .. } => {
                 control.leave();
                 Some(Kept::Pane(pane))
@@ -235,11 +230,11 @@ mod tests {
     use crate::app::fake_page::{NoPage, PageLog};
     use crate::app::pane::Pane;
     use crate::app::strip_app::rig::{
-        ALT, ALT_SHIFT, App, CMD, Log, MINUTE, Shared, app_running_a_command, app_that_calls,
-        app_with, app_with_pages, chord, create_in, end_session, enter_copy_mode, focus_dashboard,
-        font_sizes, history_kept, home, in_copy_mode, last_start, lost, open_page, page_states,
-        pane_ids, press, press_enter, report, report_cwd, report_status, shown_sessions,
-        shown_state, stroke, told, typed,
+        ALT, ALT_SHIFT, App, CMD, Log, MINUTE, Shared, app_after_a_command, app_running_a_command,
+        app_that_calls, app_with, app_with_pages, chord, create_in, end_session, enter_copy_mode,
+        focus_dashboard, font_sizes, history_kept, home, in_copy_mode, last_start, lost, open_page,
+        page_states, pane_ids, press, press_enter, report, report_cwd, report_status,
+        shown_sessions, shown_state, stroke, told, typed,
     };
     use crate::app::strip_app::{Flow, KeyFailed};
     use crate::app::terminal_control::{Spot, Wheel};
@@ -573,11 +568,38 @@ mod tests {
         let (terminal, _) = log.borrow().opened[1];
         end_session(&mut app, terminal, SessionEnd::Exited { failed: false });
         assert_eq!(log.borrow().destroyed, vec![5]);
-        let (cut_off, _) = log.borrow().opened[0];
-        end_session(&mut app, cut_off, lost(true));
+        press(&mut app, CMD_SHIFT, "t");
+        assert_eq!(shown_sessions(&app), [Some(4)]);
+    }
+
+    #[test]
+    fn a_command_closed_after_it_ended_comes_back_with_everything_it_printed() {
+        for read_before_it_is_closed in [true, false] {
+            let (mut app, log, pane) = app_after_a_command();
+            app.settings.bring_back_within = MINUTE;
+            if read_before_it_is_closed {
+                history_kept(&mut app, pane, 5, Ok(()));
+            }
+            press(&mut app, CMD, "w");
+            history_kept(&mut app, pane, 5, Ok(()));
+            assert_eq!(log.borrow().taken_up, vec![5]);
+            assert_eq!(log.borrow().destroyed, vec![5]);
+            press(&mut app, CMD_SHIFT, "t");
+            assert_eq!(app.strip().focused().and_then(Pane::id), Some(pane));
+            let told = told(&app).unwrap();
+            assert!(told.contains("its command ended"), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_closed_after_it_lost_its_session_can_be_brought_back_to_attach_again() {
+        let (mut app, log, _pages) = app_that_brings_back(&[4]);
+        let (pane, _) = log.borrow().opened[0];
+        end_session(&mut app, pane, lost(true));
         press(&mut app, CMD, "w");
         press(&mut app, CMD_SHIFT, "t");
-        assert_eq!(app.strip().len(), 1);
+        press_enter(&mut app);
+        assert_eq!(log.borrow().opened[1], (pane, Start::Attach(4)));
     }
 
     #[test]
