@@ -10,7 +10,7 @@ pub fn resolve(input: &str) -> Option<Url> {
     if input.is_empty() {
         return None;
     }
-    if has_scheme(input) {
+    if has_scheme(input) || names_no_host(input) {
         return Url::parse(input).ok().or_else(|| search(input));
     }
     if input.chars().any(char::is_whitespace) {
@@ -39,6 +39,17 @@ fn has_scheme(input: &str) -> bool {
             && scheme
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
+}
+
+/// Whether `input` is an address of a kind that has something else than a host after its scheme.
+// A list rather than any word with a colon after it, as that is how `localhost:3000` begins too.
+fn names_no_host(input: &str) -> bool {
+    input.split_once(':').is_some_and(|(scheme, rest)| {
+        ["about", "blob", "data"]
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+            && rest.starts_with(|first: char| !first.is_whitespace())
     })
 }
 
@@ -142,6 +153,27 @@ mod tests {
         assert_eq!(
             resolved("example.com/?u=https://example.org/"),
             Some("https://example.com/?u=https://example.org/".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_address_that_names_no_host_loads_as_typed() {
+        for address in [
+            "blob:https://example.com/x",
+            "data:text/html,hello",
+            "DATA:text/html,hello",
+            "data:text/html,<a href=\"https://example.com/\">more</a>",
+            "about:blank",
+        ] {
+            assert_eq!(resolve(address), Url::parse(address).ok(), "{address}");
+        }
+    }
+
+    #[test]
+    fn text_after_a_word_with_a_colon_becomes_a_search() {
+        assert_eq!(
+            resolved("data: plural or singular"),
+            Some("https://duckduckgo.com/?q=data%3A+plural+or+singular".to_owned())
         );
     }
 
