@@ -43,9 +43,9 @@
 //! "ctrl+j" = "half-screen-down"
 //! ```
 
-use std::collections::HashSet;
+mod mend;
+
 use std::io::ErrorKind;
-use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
@@ -54,6 +54,7 @@ use omotty_core::domain::settings::{Columns, KeyPlace, Keys, Settings, UNBIND};
 use omotty_core::port::pages::Url;
 use toml::de::{DeTable, DeValue};
 
+use self::mend::{Mended, mend};
 use crate::look::WindowSettings;
 use crate::xdg;
 
@@ -97,25 +98,28 @@ fn read(path: &Path) -> Loaded {
 
 /// Reads every entry of `text` that can be read, whatever is wrong with the others.
 fn parse(text: &str) -> Loaded {
-    // Recovering rather than giving up on the first error, so that one slip does not take every other setting away.
-    let (document, errors) = DeTable::parse_recoverable(text);
-    let mut reader = Reader::new(text);
-    for error in &errors {
-        let line = reader.line(error.span().unwrap_or_default());
-        reader.broken.insert(line);
-        reader.report(line, error.message().to_owned());
-    }
+    let Mended { text, problems } = mend(text);
+    // The mistakes left are in the headers that `mend` kept and told of.
+    let (document, _) = DeTable::parse_recoverable(&text);
+    let mut reader = Reader {
+        text: &text,
+        found: problems,
+    };
     let mut loaded = Loaded::default();
     reader.document(document.get_ref(), &mut loaded);
     loaded.problems = reader.problems();
     loaded
 }
 
+/// The number of the line that the byte at `offset` in `text` is on, counted from 1.
+fn line_at(text: &str, offset: usize) -> usize {
+    let before = text.bytes().take(offset);
+    before.filter(|&byte| byte == b'\n').count() + 1
+}
+
 /// Turns the entries of the file into settings, noting what is wrong with them.
 struct Reader<'a> {
     text: &'a str,
-    /// The lines with a syntax error, whose entries hold what the parser made up to go on.
-    broken: HashSet<usize>,
     found: Vec<(usize, String)>,
 }
 
@@ -126,36 +130,19 @@ struct Entry<'a> {
     value: &'a DeValue<'a>,
 }
 
-impl<'a> Reader<'a> {
-    fn new(text: &'a str) -> Self {
-        Self {
-            text,
-            broken: HashSet::new(),
-            found: Vec::new(),
-        }
-    }
-
-    /// The line `span` starts on, counted from 1.
-    fn line(&self, span: Range<usize>) -> usize {
-        let before = self.text.bytes().take(span.start);
-        before.filter(|&byte| byte == b'\n').count() + 1
-    }
-
+impl Reader<'_> {
     fn report(&mut self, line: usize, problem: String) {
         self.found.push((line, problem));
     }
 
-    /// The entries of `table` but for the values on a line with a syntax error.
     fn entries<'t>(&self, table: &'t DeTable<'t>) -> Vec<Entry<'t>> {
         table
             .iter()
             .map(|(key, value)| Entry {
-                line: self.line(key.span()),
+                line: line_at(self.text, key.span().start),
                 key: key.get_ref(),
                 value: value.get_ref(),
             })
-            // A table begins on such a line without ending there, and its own entries are asked for one by one.
-            .filter(|entry| entry.value.is_table() || !self.broken.contains(&entry.line))
             .collect()
     }
 
@@ -609,5 +596,103 @@ mod tests {
         let loaded = parse("home = \"https://example.test/");
         assert_eq!(loaded.settings, Settings::default());
         assert_eq!(loaded.problems.len(), 1);
+    }
+
+    #[test]
+    fn whatever_is_wrong_with_a_line_costs_that_line_alone() {
+        for slip in [
+            "opacity 0.9",
+            "opacity",
+            "\"opacity = 0.9",
+            "opacity = \"0.9",
+            "opacity = \"\"\"0.9",
+            "opacity = [0.9",
+            "opacity = {a = 1",
+            "= 0.9",
+            "]",
+        ] {
+            let loaded = parse(&format!(
+                "[window]\n{slip}\nblur = true\n[keys.strip]\n\"alt+b\" = \"unbind\"\n"
+            ));
+            let mut keys = Keys::default();
+            keys.set(KeyPlace::Strip, "alt+b", "unbind").unwrap();
+            assert_eq!(loaded.settings.keys, keys, "{slip}");
+            let window = WindowSettings {
+                opacity: None,
+                blur: Some(true),
+            };
+            assert_eq!(loaded.window, window, "{slip}");
+            let [problem] = loaded.problems.as_slice() else {
+                panic!("{slip}: {:?}", loaded.problems);
+            };
+            assert!(problem.starts_with("config.toml line 2: "), "{problem}");
+        }
+    }
+
+    #[test]
+    fn every_line_with_a_mistake_is_reported() {
+        let loaded = parse("columns stacked\n\nhome = https\n[window]\nopacity\nblur = true");
+        assert_eq!(loaded.window.blur, Some(true));
+        assert_eq!(
+            loaded.problems,
+            vec![
+                "config.toml line 1: key with no value, expected `=`",
+                "config.toml line 3: string values must be quoted, expected literal string",
+                "config.toml line 5: key with no value, expected `=`",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_header_that_can_be_made_out_still_leads_to_its_table() {
+        for header in ["[keys.strip", "[keys.strip # comment", "[keys.strip] keys"] {
+            let loaded = parse(&format!(
+                "[keys.terminal]\n\"alt+v\" = \"copy-mode\"\n{header}\n\"alt+b\" = \"unbind\"\n[window]\nblur = true"
+            ));
+            let mut keys = Keys::default();
+            keys.set(KeyPlace::Terminal, "alt+v", "copy-mode").unwrap();
+            keys.set(KeyPlace::Strip, "alt+b", "unbind").unwrap();
+            assert_eq!(loaded.settings.keys, keys, "{header}");
+            assert_eq!(loaded.window.blur, Some(true), "{header}");
+            assert_eq!(loaded.problems.len(), 1, "{header}: {:?}", loaded.problems);
+        }
+    }
+
+    #[test]
+    fn a_table_written_twice_is_a_problem_and_both_parts_apply() {
+        let loaded = parse("[window]\nopacity = 0.5\n[window]\nblur = true");
+        assert_eq!(
+            loaded.window,
+            WindowSettings {
+                opacity: Some(0.5),
+                blur: Some(true)
+            }
+        );
+        assert_eq!(loaded.problems, vec!["config.toml line 3: duplicate key"]);
+    }
+
+    #[test]
+    fn what_is_under_a_header_that_cannot_be_made_out_lands_in_no_other_table() {
+        let loaded = parse(
+            "[keys.terminal]\n[keys.]\n\"alt+v\" = \"copy-mode\"\nhome\n[window]\nblur = true",
+        );
+        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(loaded.window.blur, Some(true));
+        let [problem] = loaded.problems.as_slice() else {
+            panic!("{:?}", loaded.problems);
+        };
+        assert!(problem.starts_with("config.toml line 2: "), "{problem}");
+        assert!(
+            problem.ends_with(", so what is under it is left out"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn a_file_with_nothing_but_mistakes_is_given_up_on() {
+        let loaded = parse(&"no settings\n".repeat(1000));
+        assert_eq!(loaded.settings, Settings::default());
+        let last = loaded.problems.last().unwrap();
+        assert!(last.ends_with(", and nothing after it is read"), "{last}");
     }
 }
