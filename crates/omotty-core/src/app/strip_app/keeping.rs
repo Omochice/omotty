@@ -194,7 +194,7 @@ mod tests {
     use crate::port::terminals::{SessionEnd, Start};
 
     #[test]
-    fn with_no_parked_session_one_new_terminal_opens_beside_the_dashboard() {
+    fn with_no_parked_session_one_new_terminal_opens_after_the_dashboard() {
         let (app, log) = app_with(&[]);
         assert_eq!(app.strip().len(), 2);
         assert_eq!(starts(&log), vec![create_in("/home/me")]);

@@ -21,8 +21,8 @@ use crate::web_page::{Delegate, Shared, WebPage};
 pub struct Browser {
     events: Arc<dyn EventSink>,
     waker: Arc<dyn Fn() + Send + Sync>,
-    /// The window's inner size, which sizes a new page until its column has been laid out.
-    size: PhysicalSize<u32>,
+    /// How large a page is until its column has been painted.
+    new_page: PhysicalSize<u32>,
     scale_factor: f64,
     /// Where the pages keep what they remember between starts, if anywhere.
     directory: Option<PathBuf>,
@@ -73,16 +73,16 @@ impl Browser {
         Self {
             events,
             waker,
-            size: PhysicalSize::new(1, 1),
+            new_page: PhysicalSize::new(1, 1),
             scale_factor: 1.0,
             directory,
             engine: None,
         }
     }
 
-    /// Tells the browser the window's inner `size`, in device pixels, and its `scale_factor`, which new pages start from.
-    pub fn set_viewport(&mut self, size: PhysicalSize<u32>, scale_factor: f64) {
-        self.size = size;
+    /// Has new pages start with `size`, in device pixels, and with the window's `scale_factor`.
+    pub fn set_new_page(&mut self, size: PhysicalSize<u32>, scale_factor: f64) {
+        self.new_page = size;
         self.scale_factor = scale_factor;
     }
 
@@ -117,13 +117,13 @@ impl Browser {
     }
 }
 
-/// What a new page is painted into, in a window of the inner size `window`.
+/// What a new page of `size` is painted into.
 ///
 /// # Errors
 /// Fails when the OpenGL context cannot be made.
-fn new_context(window: PhysicalSize<u32>) -> anyhow::Result<Rc<PageContext>> {
+fn new_context(size: PhysicalSize<u32>) -> anyhow::Result<Rc<PageContext>> {
     // Servo refuses an empty surface; the first paint resizes it to the column.
-    let size = PhysicalSize::new((window.width / 2).max(1), window.height.max(1));
+    let size = PhysicalSize::new(size.width.max(1), size.height.max(1));
     let context = PageContext::new(size).context("create the page's GL context")?;
     Ok(Rc::new(context))
 }
@@ -140,7 +140,7 @@ impl Pages for Browser {
         let engine = self
             .engine
             .get_or_insert_with(|| Engine::start(&self.waker, self.directory.clone()));
-        let context = new_context(self.size)?;
+        let context = new_context(self.new_page)?;
         let builder = WebViewBuilder::new(
             &engine.servo,
             Rc::clone(&context) as Rc<dyn RenderingContext>,
@@ -153,7 +153,7 @@ impl Pages for Browser {
     fn open_requested(&mut self, pane: PaneId, opener: &WebPage) -> Option<WebPage> {
         let engine = self.engine.as_ref()?;
         let request = opener.take_requested()?;
-        let context = new_context(self.size)
+        let context = new_context(self.new_page)
             .inspect_err(|err| eprintln!("omotty: open a page another asked for: {err:#}"))
             .ok()?;
         // Built from the request rather than from the address, which Servo does not tell, and so that the new page knows its opener.

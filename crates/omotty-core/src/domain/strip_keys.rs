@@ -32,9 +32,9 @@ pub struct Chord<'a> {
 /// A change to the column strip, or to all terminals in it, that a keystroke asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StripAction {
-    /// Asks for [`crate::domain::strip::Strip::focus_neighbour`] towards a side.
+    /// Asks for [`crate::domain::strip::Strip::focus_neighbour`] towards a side, and for nothing when that lies across the strip.
     Focus(Side),
-    /// Asks for [`crate::domain::strip::Strip::move_focused`] towards a side.
+    /// Asks for [`crate::domain::strip::Strip::move_focused`] towards a side, and for nothing when that lies across the strip.
     Move(Side),
     /// Asks for a new pane to be opened with [`crate::domain::strip::Strip::open`].
     Open,
@@ -85,11 +85,16 @@ impl ColumnNumber {
 name_actions!(StripAction {
     Focus(Side::Left) => "focus-left",
     Focus(Side::Right) => "focus-right",
+    Focus(Side::Up) => "focus-up",
+    Focus(Side::Down) => "focus-down",
     Move(Side::Left) => "move-left",
     Move(Side::Right) => "move-right",
+    Move(Side::Up) => "move-up",
+    Move(Side::Down) => "move-down",
     Open => "open-terminal",
     OpenPage => "open-page",
     Close => "close",
+    // Not named after the share, as the settings files there are would lose their key.
     CycleShare => "cycle-width",
     FontSize(FontSizeChange::Larger) => "font-larger",
     FontSize(FontSizeChange::Smaller) => "font-smaller",
@@ -115,8 +120,12 @@ pub fn strip_bindings() -> Bindings<StripAction> {
     let bound = |modifiers, key, action| (Chord { modifiers, key }, action);
     Bindings::new(&[
         bound(ALT, "h", StripAction::Focus(Side::Left)),
+        bound(ALT, "j", StripAction::Focus(Side::Down)),
+        bound(ALT, "k", StripAction::Focus(Side::Up)),
         bound(ALT, "l", StripAction::Focus(Side::Right)),
         bound(ALT_SHIFT, "h", StripAction::Move(Side::Left)),
+        bound(ALT_SHIFT, "j", StripAction::Move(Side::Down)),
+        bound(ALT_SHIFT, "k", StripAction::Move(Side::Up)),
         bound(ALT_SHIFT, "l", StripAction::Move(Side::Right)),
         bound(ALT, "f", StripAction::CycleShare),
         bound(ALT, "c", StripAction::Open),
@@ -191,28 +200,27 @@ mod tests {
         Chord { modifiers, key }
     }
 
+    const SIDES: [(&str, Side); 4] = [
+        ("h", Side::Left),
+        ("j", Side::Down),
+        ("k", Side::Up),
+        ("l", Side::Right),
+    ];
+
     #[test]
-    fn alt_h_and_l_move_focus() {
-        assert_eq!(
-            asked(keystroke("h", ALT)),
-            Some(StripAction::Focus(Side::Left))
-        );
-        assert_eq!(
-            asked(keystroke("l", ALT)),
-            Some(StripAction::Focus(Side::Right))
-        );
+    fn alt_with_the_letters_vim_moves_by_moves_the_focus_to_that_side() {
+        for (key, side) in SIDES {
+            let asked = asked(keystroke(key, ALT));
+            assert_eq!(asked, Some(StripAction::Focus(side)), "{key}");
+        }
     }
 
     #[test]
     fn adding_shift_moves_the_column_instead_of_focus() {
-        assert_eq!(
-            asked(keystroke("h", ALT_SHIFT)),
-            Some(StripAction::Move(Side::Left))
-        );
-        assert_eq!(
-            asked(keystroke("l", ALT_SHIFT)),
-            Some(StripAction::Move(Side::Right))
-        );
+        for (key, side) in SIDES {
+            let asked = asked(keystroke(key, ALT_SHIFT));
+            assert_eq!(asked, Some(StripAction::Move(side)), "{key}");
+        }
     }
 
     #[test]

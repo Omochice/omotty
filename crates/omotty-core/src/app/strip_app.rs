@@ -11,6 +11,7 @@ mod pointing;
 mod requesting;
 #[cfg(test)]
 mod rig;
+mod turning;
 
 use std::fmt;
 
@@ -30,6 +31,7 @@ use crate::app::restore::{self, Beginning};
 use crate::app::terminal_control::{Pressed, TerminalKeyFailed};
 use crate::app::workspace::Workspace;
 use crate::domain::attention::Attention;
+use crate::domain::axis::Axis;
 use crate::domain::focus_trail::FocusTrail;
 use crate::domain::font_size::{FontSize, FontSizeChange};
 use crate::domain::key_input::{Key, reaches_program};
@@ -98,12 +100,11 @@ type KeyResult<T, P, C> =
 /// What the strip of a window shows in one column.
 type PaneOf<T, P> = Pane<<T as Terminals>::Terminal, <P as Pages>::Page>;
 
-/// Whether what `action` does is seen in the columns.
-fn is_among_columns(action: StripAction) -> bool {
+/// Whether what `action` does is seen in the columns of a strip along `axis`.
+fn is_among_columns(action: StripAction, axis: Axis) -> bool {
     match action {
-        StripAction::Focus(_)
-        | StripAction::Move(_)
-        | StripAction::CycleShare
+        StripAction::Focus(side) | StripAction::Move(side) => axis.step(side).is_some(),
+        StripAction::CycleShare
         | StripAction::Open
         | StripAction::OpenPage
         | StripAction::FocusNumber(_)
@@ -145,6 +146,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     desktop: Desktop,
     attention: Attention,
     window_focused: bool,
+    axis: Axis,
     here: Locality,
     /// The columns by the names of their panes, of which the dashboard has none.
     trail: FocusTrail<Option<PaneId>>,
@@ -200,6 +202,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             desktop,
             attention: Attention::default(),
             window_focused: false,
+            axis: Axis::Horizontal,
             here,
             trail: FocusTrail::default(),
             finder: None,
@@ -236,6 +239,13 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let flow = self.press(chord, stroke);
         self.follow_focus();
         flow
+    }
+
+    /// Whether a press of `chord` is one for the strip, whatever else is open over the columns.
+    ///
+    /// None is while a column is looked for, as every key belongs to that.
+    pub fn is_for_strip(&self, chord: Chord<'_>) -> bool {
+        self.finder.is_none() && self.settings.keys.strip.action(chord).is_some()
     }
 
     /// Hands a key release to the page its press went to, which a script in it may listen for; no other pane wants releases.
@@ -595,12 +605,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     fn apply(&mut self, action: StripAction) -> KeyResult<T, P, C> {
         let directory = self.new_shell_directory();
         // Out of the way of what happens among the columns, which it would hide.
-        if is_among_columns(action) {
+        if is_among_columns(action, self.axis()) {
             self.workspace.drop_down_mut().put_away();
         }
         match action {
-            StripAction::Focus(side) => self.workspace.strip_mut().focus_neighbour(side.step()),
-            StripAction::Move(side) => self.workspace.strip_mut().move_focused(side.step()),
+            StripAction::Focus(side) => self.step_towards(side, Strip::focus_neighbour),
+            StripAction::Move(side) => self.step_towards(side, Strip::move_focused),
             StripAction::CycleShare => self.workspace.strip_mut().cycle_share(),
             StripAction::Open => self
                 .open_new_terminal(directory)
@@ -746,6 +756,17 @@ mod tests {
         press(&mut app, Modifiers::default(), "a");
         assert_eq!(app.notice().text(), None);
         assert_eq!(log.borrow().keys, vec![alt, typed("a")]);
+    }
+
+    #[test]
+    fn the_chords_of_the_strip_are_for_it_until_a_column_is_looked_for() {
+        let (mut app, _log) = app_with(&[]);
+        for key in ["h", "j", "k", "l"] {
+            assert!(app.is_for_strip(chord(ALT, key)), "{key}");
+        }
+        assert!(!app.is_for_strip(chord(ALT, "q")));
+        press(&mut app, ALT, "g");
+        assert!(!app.is_for_strip(chord(ALT, "h")));
     }
 
     #[test]
@@ -1132,7 +1153,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_picked_in_a_terminal_opens_a_page_beside_it() {
+    fn a_link_picked_in_a_terminal_opens_a_page_after_it() {
         let (mut app, log, pages) = app_with_pages(&[]);
         log.borrow_mut().screen = screen(20, &[hard("https://a.example/")]);
         press(&mut app, ALT, "o");

@@ -25,6 +25,7 @@ use std::time::Instant;
 use anyhow::Context as _;
 use omotty_core::app::strip_app::{Flow, KeyFailed, Past, StripApp};
 use omotty_core::app::workspace::APP_TITLE;
+use omotty_core::domain::axis::Axis;
 use omotty_core::domain::settings::Settings;
 use omotty_core::port::desktop::Desktop;
 use omotty_core::port::event::AppEvent;
@@ -192,7 +193,11 @@ impl App {
             Arc::new(move || sink.wake_servo()),
             page_directory,
         );
-        browser.set_viewport(window.inner_size(), window.scale_factor());
+        // Before the app starts, as it opens the pages of earlier windows at once.
+        let size = window.inner_size();
+        let axis = Axis::Horizontal.in_window(size.width, size.height);
+        let scale_factor = window.scale_factor();
+        browser.set_new_page(strip_view::new_page(size, scale_factor, axis), scale_factor);
         // Written before anything that can keep the window, and so the notice over it, from opening.
         for problem in &problems {
             eprintln!("omotty: {problem}");
@@ -216,6 +221,8 @@ impl App {
         for problem in &not_back {
             eprintln!("omotty: {problem}");
         }
+        // Said before the first frame, as the size a window opens with is not sure to come as an event ahead of it.
+        app.window_resized(size.width, size.height);
         // Asked for as well as followed, because `WindowEvent::Focused` tells of changes only.
         app.set_window_focused(window.has_focus());
         for problem in problems.iter().chain(&not_back) {
@@ -390,7 +397,10 @@ impl ApplicationHandler<UserEvent> for App {
         };
         // As servoshell does, so that input handed to a page is acted on without waiting for Servo to wake the loop.
         running.app.pages().spin();
-        let _ = running.egui_input.on_window_event(&running.window, &event);
+        // egui leaves out the text of a key held with Control or Command, but a prompt would take that of one held with Alt for typed.
+        if !running.is_for_strip(&event) {
+            let _ = running.egui_input.on_window_event(&running.window, &event);
+        }
         match event {
             WindowEvent::CloseRequested => self.shut_down(event_loop),
             WindowEvent::Resized(size) => {
@@ -453,10 +463,22 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 impl Running {
-    /// Has the pages fit a window of the inner `size` with `scale_factor`.
+    /// Has the columns and the pages fit a window of the inner `size` with `scale_factor`.
     fn fit(&mut self, size: PhysicalSize<u32>, scale_factor: f64) {
-        self.app.pages_mut().set_viewport(size, scale_factor);
+        self.app.window_resized(size.width, size.height);
+        let new_page = strip_view::new_page(size, scale_factor, self.app.axis());
+        self.app.pages_mut().set_new_page(new_page, scale_factor);
         self.window.request_redraw();
+    }
+
+    /// Whether `event` is the press of a chord that the strip answers to.
+    fn is_for_strip(&self, event: &WindowEvent) -> bool {
+        let WindowEvent::KeyboardInput { event, .. } = event else {
+            return false;
+        };
+        event.state.is_pressed()
+            && chord(&event.key_without_modifiers(), self.modifiers)
+                .is_some_and(|chord| self.app.is_for_strip(chord))
     }
 
     /// Shows `what` went wrong over the window, and writes it to stderr, where it stays.

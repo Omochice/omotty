@@ -103,9 +103,15 @@ impl fmt::Display for BadBinding {
 }
 
 /// The name that stands for no action, so that a key omotty has bound from the start can be given back.
-const UNBIND: &str = "unbind";
+pub const UNBIND: &str = "unbind";
 
 impl Keys {
+    /// What the strip does with `keys` as the user writes them, which keeps them from every other place.
+    pub fn taken_by_strip(&self, keys: &str) -> Option<StripAction> {
+        let written = WrittenChord::pressed(keys).ok()?;
+        self.strip.action(written.chord())
+    }
+
     /// Has `keys` ask for the action named `action` at `place`, or for nothing when that is `unbind`.
     ///
     /// # Errors
@@ -200,12 +206,17 @@ mod tests {
         let mut keys = Keys::default();
         keys.set(KeyPlace::Strip, "alt+left", "focus-left").unwrap();
         keys.set(KeyPlace::Strip, "alt+c", "close").unwrap();
+        keys.set(KeyPlace::Strip, "alt+up", "move-up").unwrap();
         keys.set(KeyPlace::Strip, "alt+b", "unbind").unwrap();
         assert_eq!(
             keys.strip.action(alt("left")),
             Some(StripAction::Focus(Side::Left))
         );
         assert_eq!(keys.strip.action(alt("c")), Some(StripAction::Close));
+        assert_eq!(
+            keys.strip.action(alt("up")),
+            Some(StripAction::Move(Side::Up))
+        );
         assert_eq!(keys.strip.action(alt("b")), None);
         assert_eq!(
             keys.strip.action(alt("h")),
@@ -253,6 +264,22 @@ mod tests {
         for chord in keys.terminal.chords().chain(keys.page.pressed.chords()) {
             assert_eq!(keys.strip.action(chord), None, "{chord:?}");
         }
+    }
+
+    #[test]
+    fn the_strip_takes_the_keys_it_has_however_they_are_written() {
+        let mut keys = Keys::default();
+        for (written, taken) in [
+            ("alt+j", Some(StripAction::Focus(Side::Down))),
+            ("alt+shift+j", Some(StripAction::Move(Side::Down))),
+            ("alt+J", Some(StripAction::Move(Side::Down))),
+            ("alt+v", None),
+            ("gg", None),
+        ] {
+            assert_eq!(keys.taken_by_strip(written), taken, "{written}");
+        }
+        keys.set(KeyPlace::Strip, "alt+j", UNBIND).unwrap();
+        assert_eq!(keys.taken_by_strip("alt+j"), None);
     }
 
     #[test]

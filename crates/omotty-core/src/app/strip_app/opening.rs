@@ -379,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn alt_b_opens_the_home_page_beside_the_focused_column() {
+    fn alt_b_opens_the_home_page_after_the_focused_column() {
         let (mut app, _log, pages) = app_with_pages(&[]);
         open_page(&mut app);
         assert_eq!(app.strip().len(), 3);
