@@ -6,7 +6,8 @@ use crate::domain::strip_keys::{Chord, Modifiers};
 // A table rather than a match on the chord, so that the bindings can be changed while omotty runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bindings<A> {
-    bound: Vec<(Modifiers, String, A)>,
+    /// The chords in the order they were bound, where one that asks for nothing was given back.
+    bound: Vec<(Modifiers, String, Option<A>)>,
 }
 
 impl<A: Copy> Bindings<A> {
@@ -21,16 +22,21 @@ impl<A: Copy> Bindings<A> {
 
     /// Has `chord` ask for `action`, instead of what it asked for before.
     pub fn bind(&mut self, chord: Chord<'_>, action: A) {
-        self.unbind(chord);
-        self.bound
-            .push((chord.modifiers, chord.key.to_owned(), action));
+        self.set(chord, Some(action));
     }
 
     /// Has `chord` ask for nothing.
+    // It stays in the table, as the press may answer to another chord as well, which would go on asking for what it is bound to.
     pub fn unbind(&mut self, chord: Chord<'_>) {
+        self.set(chord, None);
+    }
+
+    fn set(&mut self, chord: Chord<'_>, action: Option<A>) {
         self.bound.retain(|(modifiers, key, _)| {
             (*modifiers, key.as_str()) != (chord.modifiers, chord.key)
         });
+        self.bound
+            .push((chord.modifiers, chord.key.to_owned(), action));
     }
 
     /// What `chord` asks for, if it is bound by its key or by the text that types with Shift.
@@ -41,7 +47,7 @@ impl<A: Copy> Bindings<A> {
         self.bound
             .iter()
             .rfind(|(modifiers, key, _)| answers_to(chord, *modifiers, key))
-            .map(|&(_, _, action)| action)
+            .and_then(|&(_, _, action)| action)
     }
 
     /// Every chord that asks for something.
@@ -49,6 +55,7 @@ impl<A: Copy> Bindings<A> {
     pub(crate) fn chords(&self) -> impl Iterator<Item = Chord<'_>> {
         self.bound
             .iter()
+            .filter(|(_, _, action)| action.is_some())
             .map(|(modifiers, key, _)| Chord::new(*modifiers, key))
     }
 }
