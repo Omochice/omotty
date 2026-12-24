@@ -55,7 +55,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let Some(view) = self.pages.open_requested(id, page) else {
             return;
         };
-        let opened = Pane::page(id, view, None);
+        let mut opened = Pane::page(id, view, None);
+        if let Pane::Page { opener: from, .. } = &mut opened {
+            *from = Some(opener);
+        }
         let heard = Listener::Pane {
             pane: Some(opener),
             over: None,
