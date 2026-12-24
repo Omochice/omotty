@@ -310,6 +310,10 @@ impl Page for WebPage {
             .or_else(|| self.shared.sent_to.borrow().clone())
     }
 
+    fn waits_for_document(&self) -> bool {
+        self.webview.load_status() == LoadStatus::Started
+    }
+
     fn load(&self, url: Url) {
         self.webview.load(url);
     }

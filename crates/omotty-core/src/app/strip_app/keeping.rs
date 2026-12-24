@@ -606,7 +606,9 @@ mod tests {
     fn a_page_asked_for_is_settled_when_omotty_ends_in_good_order_before_it_arrives() {
         let (mut app, store, pages) = app_after_a_crash();
         press_enter(&mut app);
-        *page_states(&pages)[2].url.borrow_mut() = Some(home());
+        let page = page_states(&pages).remove(2);
+        *page.url.borrow_mut() = Some(home());
+        page.waiting.set(true);
         app.settle_all_pages();
         app.keep_columns().unwrap();
         assert_eq!(kept_page(&store), (home().to_string(), true));

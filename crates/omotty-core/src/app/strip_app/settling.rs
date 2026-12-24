@@ -10,19 +10,21 @@ use crate::port::pages::{Page, Pages};
 use crate::port::terminals::Terminals;
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
-    /// Notes where the pages are `now`, each of which settles once it has been at its address for long enough.
+    /// Notes where the pages are `now`, each of which settles once its document has been at its address for long enough.
     ///
     /// Called before the columns are kept, and again at [`Self::pages_settle_at`].
     // Asked of the pages rather than told by them, because a page changes its address without an event.
     pub fn settle_pages(&mut self, now: Instant) {
         self.settle_each(|settling, page| {
-            if let Some(url) = page.url() {
+            if page.waits_for_document() {
+                *settling = Settling::Nowhere;
+            } else if let Some(url) = page.url() {
                 settling.follow(url, now);
             }
         });
     }
 
-    /// Counts every page as settled that is loaded, as an app that ends in good order was not brought down by any.
+    /// Counts every page as settled that is loaded or on its way, as an app that ends in good order was not brought down by any.
     pub fn settle_all_pages(&mut self) {
         self.settle_each(|settling, page| {
             if let Some(url) = page.url() {
@@ -62,7 +64,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use crate::app::strip_app::rig::{app_with_pages, home, open_page, page_states};
+    use crate::app::strip_app::rig::{MINUTE, app_with_pages, home, open_page, page_states};
+
+    const TEN_SECONDS: Duration = Duration::from_secs(10);
 
     #[test]
     fn the_first_page_to_settle_says_when_to_look_again() {
@@ -83,5 +87,39 @@ mod tests {
         assert_eq!(app.pages_settle_at(), Some(first + second));
         app.settle_pages(first + second);
         assert_eq!(app.pages_settle_at(), None);
+    }
+
+    #[test]
+    fn a_page_begins_to_settle_only_once_its_document_is_there() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let page = page_states(&pages).remove(0);
+        *page.url.borrow_mut() = Some(home());
+        page.waiting.set(true);
+        let start = Instant::now();
+        app.settle_pages(start);
+        assert_eq!(app.pages_settle_at(), None);
+        page.waiting.set(false);
+        let there = start + MINUTE;
+        app.settle_pages(there);
+        assert_eq!(app.pages_settle_at(), Some(there + TEN_SECONDS));
+    }
+
+    #[test]
+    fn a_page_that_is_loaded_again_has_to_settle_anew() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let page = page_states(&pages).remove(0);
+        *page.url.borrow_mut() = Some(home());
+        let start = Instant::now();
+        app.settle_pages(start);
+        app.settle_pages(start + TEN_SECONDS);
+        assert_eq!(app.pages_settle_at(), None);
+        page.waiting.set(true);
+        app.settle_pages(start + MINUTE);
+        assert_eq!(app.pages_settle_at(), None);
+        page.waiting.set(false);
+        app.settle_pages(start + MINUTE);
+        assert_eq!(app.pages_settle_at(), Some(start + MINUTE + TEN_SECONDS));
     }
 }

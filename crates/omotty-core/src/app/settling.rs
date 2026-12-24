@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::port::pages::Url;
 
-/// How long a page has to be at an address to have settled there.
+/// How long the document of a page has to be at an address for the page to have settled there.
 // Longer than loading takes, because a page may bring the app down by what it draws or runs only once it is there.
 const SETTLES_AFTER: Duration = Duration::from_secs(10);
 
@@ -13,7 +13,7 @@ const SETTLES_AFTER: Duration = Duration::from_secs(10);
 /// The time is always handed in, as the app's rules read no clock.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub enum Settling {
-    /// It was not seen at any address yet.
+    /// It was not seen at any address yet, or waits for its document.
     #[default]
     Nowhere,
     /// It is at an address and settles there at a time.
@@ -51,7 +51,7 @@ impl Settling {
         matches!(self, Self::Settled(at) if at == url)
     }
 
-    /// When the page settles if it stays where it is, or `None` when it has or was not seen anywhere yet.
+    /// When the page settles if it stays where it is, or `None` when it has or is nowhere yet.
     pub fn until(&self) -> Option<Instant> {
         match self {
             Self::Arriving { until, .. } => Some(*until),
