@@ -112,6 +112,13 @@ pub fn step(direction: i32) -> String {
     format!("window.__omottyFind && window.__omottyFind.step({direction})")
 }
 
+/// A function that answers whether a computed `white-space` shows every space as it is written.
+macro_rules! keeps_spaces {
+    () => {
+        r#"((whiteSpace) => /^(pre|pre-wrap|break-spaces)$/.test(whiteSpace))"#
+    };
+}
+
 /// Answers the text of the field that holds the focus and keeps the field for [`write_field`], or answers `null` when nothing that can be edited as text holds it.
 ///
 /// Without a field to answer for, the one kept before stays kept, since the text for it may still be on its way.
@@ -121,6 +128,9 @@ pub const READ_FIELD: &str = concat!(
     focused_element!(),
     r#"();
   if (!field) return null;
+  const keepsSpaces = "#,
+    keeps_spaces!(),
+    r#";
   // Asking for innerText would be simpler, but Servo runs the items of a list together there and makes two lines of an empty one.
   const lines = (host) => {
     let text = "";
@@ -132,14 +142,15 @@ pub const READ_FIELD: &str = concat!(
     const edge = () => {
       owesBreak ||= text !== "" && !text.endsWith("\n");
     };
+    const styleOf = (element) => element.ownerDocument.defaultView.getComputedStyle(element);
+    const whiteSpaceOf = (element) => styleOf(element).getPropertyValue("white-space");
     const walk = (parent) => {
-      const styleOf = (element) => element.ownerDocument.defaultView.getComputedStyle(element);
-      const keepsSpaces = /^(pre|break-spaces)/.test(styleOf(parent).getPropertyValue("white-space"));
+      const whiteSpace = whiteSpaceOf(parent);
       for (const node of parent.childNodes) {
         if (node.nodeType === Node.TEXT_NODE) {
           let data = node.data;
-          if (!keepsSpaces) {
-            data = data.replace(/[ \t\n\r\f]+/g, " ");
+          if (!keepsSpaces(whiteSpace)) {
+            data = data.replace(whiteSpace === "pre-line" ? /[ \t\r\f]+/g : /[ \t\n\r\f]+/g, " ").replace(/ ?\n ?/g, "\n");
             if (owesBreak || text === "" || /[ \n]$/.test(text)) data = data.replace(/^ /, "");
           }
           if (data !== "") add(data);
@@ -158,6 +169,10 @@ pub const READ_FIELD: &str = concat!(
       }
     };
     walk(host);
+    // A no-break space where a space would not show stands for that space, and one between two words was meant to be one.
+    if (!keepsSpaces(whiteSpaceOf(host))) {
+      text = text.replace(/[ \u00a0]{2,}|(?<=^|\t)\u00a0|\u00a0(?=\t|$)/gm, (spaces) => " ".repeat(spaces.length));
+    }
     // The last break only ends the line before it, as the one that editors keep in an empty field does.
     return text.replace(/\n$/, "");
   };
@@ -180,7 +195,8 @@ pub const READ_FIELD: &str = concat!(
 );
 
 /// Puts the text it is called with in the field [`READ_FIELD`] kept, and answers whether that field was still on the page and has changed.
-const WRITE_FIELD: &str = r#"(text) => {
+const WRITE_FIELD: &str = concat!(
+    r#"(text) => {
   const field = window.__omottyField;
   if (!field) return false;
   // A field stays connected to the document of its frame when the frame is removed or shows another document, so the frames around it are asked too.
@@ -216,12 +232,31 @@ const WRITE_FIELD: &str = r#"(text) => {
   // An editor that keeps the text itself cancels this and makes the change from what the event carries, but so does one that wants no change.
   if (!field.dispatchEvent(new view.InputEvent("beforeinput", { ...change, cancelable: true }))) return field.innerHTML !== before;
   // A break at the very end shows no line of its own, so a last empty line takes one more.
-  field.innerText = text.replace(/\n$/, "\n\n");
+  const lines = text.replace(/\n$/, "\n\n");
+  if ("#,
+    keeps_spaces!(),
+    r#"(view.getComputedStyle(field).getPropertyValue("white-space"))) {
+    field.innerText = lines;
+  } else {
+    // Written as browsers write what is typed there, as the page would show neither an indentation nor more than one space in a row.
+    field.innerText = lines.replace(/(?<=^|\t) | (?=[ \t]|$)/gm, "\u00a0");
+    for (const node of [...field.childNodes]) {
+      if (node.nodeType !== Node.TEXT_NODE || !node.data.includes("\t")) continue;
+      node.replaceWith(...node.data.split(/(\t+)/).filter((part) => part !== "").map((part) => {
+        if (part[0] !== "\t") return part;
+        const tabs = field.ownerDocument.createElement("span");
+        tabs.style.whiteSpace = "pre";
+        tabs.textContent = part;
+        return tabs;
+      }));
+    }
+  }
   selection.selectAllChildren(field);
   selection.collapseToEnd();
   field.dispatchEvent(new view.InputEvent("input", change));
   return field.innerHTML !== before;
-}"#;
+}"#
+);
 
 /// Puts `text` in the field [`READ_FIELD`] kept and gives it the focus, telling the page of the change as if the user had made it.
 ///
