@@ -290,17 +290,24 @@ fn spawn_args(cwd: Option<PathBuf>, command: Option<Command>, dims: RequestedDim
     let (command, args) = command
         .map(|command| (command.program, command.args))
         .unwrap_or_default();
+    let cwd = cwd.and_then(|dir| dir.into_os_string().into_string().ok());
     SpawnArgs {
         command,
         args,
-        cwd: cwd
-            .and_then(|dir| dir.into_os_string().into_string().ok())
-            .unwrap_or_default(),
+        env_base: env_base::capture().map(|variables| moved_to(variables, cwd.as_deref())),
+        cwd: cwd.unwrap_or_default(),
         dims: Some(dims),
-        env_base: env_base::capture(),
         tags: vec![SESSION_TAG.to_owned()],
         ..SpawnArgs::default()
     }
+}
+
+/// The environment `variables` of this process as a program that starts in `cwd` is to have them.
+// A shell would put this right by itself, but the daemon starts a command without one, and a makefile that says `$(PWD)` takes the variable at its word.
+fn moved_to(mut variables: Vec<(Vec<u8>, Vec<u8>)>, cwd: Option<&str>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    variables.retain(|(name, _)| name != b"PWD" && name != b"OLDPWD");
+    variables.extend(cwd.map(|cwd| (b"PWD".to_vec(), cwd.into())));
+    variables
 }
 
 /// Whether a program that ended with `status` says that it failed, which one the daemon knows no status of does not.
@@ -473,6 +480,26 @@ mod tests {
         let base = spawn_args(None, None, dims(24, 80)).env_base.unwrap();
         let path = std::env::var("PATH").unwrap().into_bytes();
         assert!(base.contains(&(b"PATH".to_vec(), path)));
+    }
+
+    #[test]
+    fn a_program_is_told_the_directory_it_starts_in_and_not_the_one_of_the_app() {
+        let variable = |name: &str, value: &str| (name.into(), value.into());
+        let of_the_app = || {
+            vec![
+                variable("PWD", "/app"),
+                variable("HOME", "/home"),
+                variable("OLDPWD", "/before"),
+            ]
+        };
+        let home = variable("HOME", "/home");
+        assert_eq!(
+            moved_to(of_the_app(), Some("/srv")),
+            [home.clone(), variable("PWD", "/srv")]
+        );
+        assert_eq!(moved_to(of_the_app(), None), [home]);
+        let args = spawn_args(Some("/srv".into()), None, dims(24, 80));
+        assert!(args.env_base.unwrap().contains(&variable("PWD", "/srv")));
     }
 
     #[test]
