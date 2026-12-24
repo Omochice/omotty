@@ -37,9 +37,11 @@ pub fn written_links(text: &ScreenText, rows: Range<usize>) -> Vec<Link> {
 
 /// Where the addresses in `line` are, as byte ranges in order.
 fn addresses(line: &str) -> Vec<Range<usize>> {
+    // Lowered in ASCII alone, as other letters may take more or fewer bytes then and the addresses would be cut out of `line` in the wrong place.
+    let lowered = line.to_ascii_lowercase();
     let mut found = Vec::new();
     let mut from = 0;
-    while let Some(start) = next_scheme(line, from) {
+    while let Some(start) = next_scheme(&lowered, from) {
         let rest = &line[start..];
         let end = rest.find(|c| !belongs(c)).unwrap_or(rest.len());
         let end = start + trimmed(&rest[..end]).len();
@@ -49,10 +51,11 @@ fn addresses(line: &str) -> Vec<Range<usize>> {
     found
 }
 
-fn next_scheme(line: &str, from: usize) -> Option<usize> {
+/// Where the first scheme from `from` on is in `lowered`, a line in small letters.
+fn next_scheme(lowered: &str, from: usize) -> Option<usize> {
     SCHEMES
         .iter()
-        .filter_map(|scheme| Some(from + line[from..].find(scheme)?))
+        .filter_map(|scheme| Some(from + lowered[from..].find(scheme)?))
         .min()
 }
 
@@ -105,6 +108,14 @@ mod tests {
             ["http://a.example", "https://b.example"]
         );
         assert_eq!(found("no address, not even example.com"), [""; 0]);
+    }
+
+    #[test]
+    fn an_address_may_have_its_scheme_in_capitals() {
+        assert_eq!(
+            found("見て HTTPS://a.example/B, Http://b.example"),
+            ["HTTPS://a.example/B", "Http://b.example"]
+        );
     }
 
     #[test]
