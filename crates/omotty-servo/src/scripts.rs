@@ -272,7 +272,7 @@ pub const SETTLE_FIELD: &str = concat!(
 })()"#
 );
 
-/// Puts the text it is called with in the field [`READ_FIELD`] kept under the number, which gains the focus when the last argument says so, and answers whether that worked, or `"changed"` when the field holds another text than the one that was read.
+/// Puts the text it is called with in the field [`READ_FIELD`] kept under the number, which gains the focus when the last argument says so, and answers whether the field holds it now, or `"changed"` when the field holds another text than the one that was read.
 const WRITE_FIELD: &str = concat!(
     r#"(request, text, focus) => {
   const kept = window.__omottyField;
@@ -300,11 +300,16 @@ const WRITE_FIELD: &str = concat!(
     const value = field.localName === "input" ? text.replace(/\r\n|[\r\n]/g, " ") : text;
     // Assigning to the field itself could go through a property that a framework put there to track the value, which would then take the event for no change.
     Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, value);
+    // Compared after the field has made a text of its own kind of it, as one for an address drops the spaces around it.
+    if (field.value === before) return true;
     field.dispatchEvent(new view.InputEvent("input", { bubbles: true, composed: true, inputType }));
     field.dispatchEvent(new view.Event("change", { bubbles: true }));
     // Compared with what it was rather than with the text, as a page may well bring the text into a form of its own.
     return field.value !== before;
   }
+  if ("#,
+    text_of!(),
+    r#"(field) === text.replace(/\r\n?/g, "\n")) return true;
   const selection = view.getSelection();
   const elsewhere = !focus && selection.rangeCount > 0 ? selection.getRangeAt(0).cloneRange() : null;
   const leaveSelection = () => {
