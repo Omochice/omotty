@@ -76,7 +76,7 @@ impl TerminalControl {
     /// Does what a key press asks for: `action` when its chord is bound to one, the command it stands for by `copy_keys` while copy mode is on, and otherwise whatever `terminal` makes of it.
     ///
     /// While copy mode is on, or once the session is lost, no key reaches `terminal`.
-    /// Copy mode answers to no action but [`TerminalAction::Copy`], while a chord bound to any but the labels takes those away and acts.
+    /// Copy mode answers to no action but [`TerminalAction::Copy`], while a key bound to any but the labels takes those away and acts, unless it types a letter.
     ///
     /// # Errors
     /// Fails when the selection cannot be put on `clipboard`, which leaves copy mode on with the selection in it, or when what `clipboard` holds cannot be pasted.
@@ -107,11 +107,14 @@ impl TerminalControl {
                     self.leave();
                     Ok(Pressed::Follow(url))
                 }
+                LinkPick::Missed => {
+                    self.leave();
+                    Ok(Pressed::Links)
+                }
                 LinkPick::Closed => {
                     self.leave();
-                    let commands = stroke.input.modifiers.make_command();
                     // The labels only go when asked for once more, as they would come up again looking the same.
-                    let asked = action.filter(|asked| commands && *asked != TerminalAction::Links);
+                    let asked = action.filter(|asked| *asked != TerminalAction::Links);
                     if asked.is_some() {
                         self.act(terminal, asked, stroke, clipboard)
                     } else {
@@ -579,6 +582,34 @@ mod tests {
         let pressed = rig.press(Some(TerminalAction::Search), &typed("f", CMD));
         assert_eq!(pressed, Ok(Pressed::EnteredCopyMode));
         assert!(rig.control.copying_mut().unwrap().is_asking());
+    }
+
+    #[test]
+    fn a_key_that_types_no_letter_does_what_it_is_bound_to_while_links_are_labelled() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        for modifiers in [shift, Modifiers::default()] {
+            let mut rig = labelled();
+            let page_up = KeyInput {
+                key: Key::PageUp,
+                text: None,
+                modifiers,
+            };
+            let scroll = Some(TerminalAction::Scroll(Scroll::HalfPageUp));
+            assert_eq!(rig.press(scroll, &page_up), Ok(Pressed::Scrolled));
+            assert!(rig.control.reading().is_none());
+        }
+    }
+
+    #[test]
+    fn a_letter_of_no_label_only_takes_the_labels_away_whatever_it_is_bound_to() {
+        let mut rig = labelled();
+        let scroll = Some(TerminalAction::Scroll(Scroll::HalfPageUp));
+        let pressed = rig.press(scroll, &typed("z", Modifiers::default()));
+        assert_eq!(pressed, Ok(Pressed::Links));
+        assert!(rig.control.reading().is_none());
     }
 
     #[test]
