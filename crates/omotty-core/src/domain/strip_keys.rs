@@ -20,6 +20,13 @@ pub struct Modifiers {
     pub function: bool,
 }
 
+impl Modifiers {
+    /// Whether one is held that makes a key ask for something rather than type its text.
+    pub fn make_command(self) -> bool {
+        self.control || self.alt || self.platform
+    }
+}
+
 /// A key pressed together with modifier keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chord<'a> {
