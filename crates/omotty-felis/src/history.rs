@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use anyhow::Context as _;
 use felis_client_core::Offer;
-use felis_grid::Grid;
+use felis_grid::{AltScreenRows, Grid, row_ansi};
 use felis_protocol::MessageKind;
 use felis_protocol::messages::{
     ConnToClientMsg, RegionSource, RegionToClientMsg, RegionToDaemonMsg,
@@ -24,7 +24,7 @@ pub struct History {
     rows: Vec<Row>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Row {
     /// The text with the escape sequences that color it.
     styled: String,
@@ -79,6 +79,36 @@ impl History {
         anyhow::bail!("the daemon hung up in the middle of the history")
     }
 
+    /// The same lines on a screen `cols` cells wide, over as many rows as each of them takes there.
+    ///
+    /// To be asked of the history as it was read, because rows once broken anew do not come back as they were.
+    pub fn laid_out(&self, cols: u16) -> Self {
+        let mut ruler = Ruler::new(cols);
+        // A line whose rows fit is left alone even when they leave room, because where the program erased the end of a row the next one would move up into it.
+        let mut stays = |line: &[Row]| {
+            (line.len() == 1 || cols == self.cols) && line.iter().all(|row| ruler.fits(&row.styled))
+        };
+        let mut rows = Vec::with_capacity(self.rows.len());
+        let mut broken: Vec<&[Row]> = Vec::new();
+        for line in self.rows.chunk_by(|_, next| next.continued) {
+            if stays(line) {
+                break_lines(&mut broken, cols, &mut rows);
+                rows.extend_from_slice(line);
+                continue;
+            }
+            broken.push(line);
+            if broken.len() == CHUNK {
+                break_lines(&mut broken, cols, &mut rows);
+            }
+        }
+        break_lines(&mut broken, cols, &mut rows);
+        // The line the oldest row belongs to may have begun before what the daemon kept.
+        if let (Some(laid_out), Some(read)) = (rows.first_mut(), self.rows.first()) {
+            laid_out.continued = read.continued;
+        }
+        Self { cols, rows }
+    }
+
     /// How many rows there are.
     pub fn len(&self) -> usize {
         self.rows.len()
@@ -131,6 +161,51 @@ impl History {
         Parser::new().advance(&mut grid, written.as_bytes());
         grid
     }
+}
+
+/// Tells whether text fits a row of a screen.
+struct Ruler(Grid);
+
+impl Ruler {
+    fn new(cols: u16) -> Self {
+        Self(Grid::with_scrollback(2, cols, 0))
+    }
+
+    fn fits(&mut self, styled: &str) -> bool {
+        // No cell takes less than a byte, which spares nearly all rows from being printed.
+        if styled.len() <= usize::from(self.0.cols()) {
+            return true;
+        }
+        let mut parser = Parser::new();
+        parser.advance(&mut self.0, b"\x1b[H");
+        parser.advance(&mut self.0, styled.as_bytes());
+        self.0.cursor().row == 0
+    }
+}
+
+/// Empties `lines` into `rows`, broken where the edge of a screen `cols` cells wide falls.
+// Printed rather than cut by the width of the characters, as the grid knows best which of them it draws as one.
+fn break_lines(lines: &mut Vec<&[Row]>, cols: u16, rows: &mut Vec<Row>) {
+    if lines.is_empty() {
+        return;
+    }
+    let texts: Vec<String> = lines
+        .drain(..)
+        .map(|line| line.iter().map(|row| row.styled.as_str()).collect())
+        .collect();
+    // A row that is broken is full but for the cell a wide character may leave.
+    let filled = usize::from(cols).saturating_sub(1).max(1);
+    let room = texts.iter().map(|text| text.len() / filled + 1).sum();
+    let mut grid = Grid::with_scrollback(1, cols, room);
+    Parser::new().advance(&mut grid, texts.join("\r\n").as_bytes());
+    let broken = grid.rows_with_wrap(AltScreenRows::Include);
+    rows.extend(broken.map(|(cells, continued)| {
+        let styled = row_ansi(cells, grid.cluster_table(), grid.style_table());
+        Row {
+            styled: String::from_utf8_lossy(&styled).into_owned(),
+            continued,
+        }
+    }));
 }
 
 #[cfg(test)]
@@ -190,6 +265,76 @@ mod tests {
         let numbers: Vec<String> = (0..CHUNK * 2 + 1).map(|row| row.to_string()).collect();
         let rows: Vec<(&str, bool)> = numbers.iter().map(|row| (row.as_str(), false)).collect();
         assert_eq!(read(&history(5, &rows).text()), numbers);
+    }
+
+    /// The rows of `history`, each with whether it goes on from the one above.
+    fn rows(history: &History) -> Vec<(String, bool)> {
+        let text = history.text();
+        let continued = text.rows.iter().map(|row| row.continued);
+        read(&text).into_iter().zip(continued).collect()
+    }
+
+    fn owned(rows: &[(&str, bool)]) -> Vec<(String, bool)> {
+        rows.iter()
+            .map(|&(text, continued)| (text.to_owned(), continued))
+            .collect()
+    }
+
+    #[test]
+    fn a_row_too_wide_for_the_screen_goes_on_in_the_next_one() {
+        let history = history(4, &[("abcdefgh", false), ("ij", true), ("xy", false)]);
+        assert_eq!(
+            rows(&history.laid_out(4)),
+            owned(&[("abcd", false), ("efgh", true), ("ij", true), ("xy", false)])
+        );
+    }
+
+    #[test]
+    fn rows_that_fit_the_screen_they_were_read_from_stay_as_they_are() {
+        let given = [("ab", true), ("c", true), ("", false), ("字字", false)];
+        assert_eq!(rows(&history(4, &given).laid_out(4)), owned(&given));
+    }
+
+    #[test]
+    fn the_rows_of_a_line_are_joined_and_broken_anew_for_another_width() {
+        let history = history(
+            4,
+            &[("ab字", false), ("cd", true), ("", false), ("efg", false)],
+        );
+        assert_eq!(
+            rows(&history.laid_out(3)),
+            owned(&[
+                ("ab", false),
+                ("字c", true),
+                ("d", true),
+                ("", false),
+                ("efg", false)
+            ])
+        );
+        assert_eq!(
+            rows(&history.laid_out(9)),
+            owned(&[("ab字cd", false), ("", false), ("efg", false)])
+        );
+    }
+
+    #[test]
+    fn a_line_broken_anew_keeps_its_colors() {
+        let red = "\x1b[31mabcd\x1b[0m";
+        let laid_out = history(4, &[(red, false)]).laid_out(2);
+        let colors = |row: u16| {
+            let screen = laid_out.screen(0, 2);
+            let cell = *screen.screen().cell(row, 1).unwrap();
+            screen.style(cell.style).fg
+        };
+        let red = history(4, &[(red, false)]).screen(0, 1);
+        let red = red.style(red.screen().cell(0, 0).unwrap().style).fg;
+        assert_eq!((colors(0), colors(1)), (red, red));
+    }
+
+    #[test]
+    fn a_line_longer_than_a_grid_is_high_is_broken_whole() {
+        let long = "x".repeat(70_000);
+        assert_eq!(history(80, &[(&long, false)]).laid_out(1).len(), 70_000);
     }
 
     #[test]
