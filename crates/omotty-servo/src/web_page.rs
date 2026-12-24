@@ -427,10 +427,11 @@ fn read_field(webview: &WebView, pane: PaneId, events: &Arc<dyn EventSink>, requ
 
 /// Asks the page in `webview` whether an element it made editable holds the focus, and has `focus` keep the answer.
 fn ask_editable_focused(webview: &WebView, focus: Rc<EditableFocus>) {
+    let question = focus.asked();
     webview.evaluate_javascript(scripts::EDITABLE_FOCUSED, move |result| {
         // A page that cannot answer, such as one still loading, keeps the last answer.
         if let Ok(JSValue::Boolean(held)) = result {
-            focus.answered(held);
+            focus.answered(question, held);
         }
     });
 }
