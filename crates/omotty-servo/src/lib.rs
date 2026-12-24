@@ -4,6 +4,7 @@
 
 mod browser;
 mod context;
+mod editable_focus;
 mod field_reads;
 mod keys;
 #[cfg(target_os = "macos")]
