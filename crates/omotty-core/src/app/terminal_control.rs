@@ -76,7 +76,7 @@ impl TerminalControl {
     /// Does what a key press asks for: `action` when its chord is bound to one, the command it stands for by `copy_keys` while copy mode is on, and otherwise whatever `terminal` makes of it.
     ///
     /// While copy mode is on, or once the session is lost, no key reaches `terminal`.
-    /// Copy mode answers to no action but [`TerminalAction::Copy`].
+    /// Copy mode answers to no action but [`TerminalAction::Copy`], while a chord bound to any but the labels takes those away and acts.
     ///
     /// # Errors
     /// Fails when the selection cannot be put on `clipboard`, which leaves copy mode on with the selection in it, or when what `clipboard` holds cannot be pasted.
@@ -101,17 +101,24 @@ impl TerminalControl {
                 }
                 Ok(Pressed::CopyMode)
             }
-            Some(Reading::Links(hints)) => Ok(match hints.press(&stroke.input) {
-                LinkPick::Narrowed => Pressed::Links,
+            Some(Reading::Links(hints)) => match hints.press(&stroke.input) {
+                LinkPick::Narrowed => Ok(Pressed::Links),
                 LinkPick::Chosen(url) => {
                     self.leave();
-                    Pressed::Follow(url)
+                    Ok(Pressed::Follow(url))
                 }
                 LinkPick::Closed => {
                     self.leave();
-                    Pressed::Links
+                    let commands = stroke.input.modifiers.make_command();
+                    // The labels only go when asked for once more, as they would come up again looking the same.
+                    let asked = action.filter(|asked| commands && *asked != TerminalAction::Links);
+                    if asked.is_some() {
+                        self.act(terminal, asked, stroke, clipboard)
+                    } else {
+                        Ok(Pressed::Links)
+                    }
                 }
-            }),
+            },
             None => self.act(terminal, action, stroke, clipboard),
         }
     }
@@ -353,6 +360,14 @@ mod tests {
         }
     }
 
+    const CONTROL: Modifiers = Modifiers {
+        control: true,
+        alt: false,
+        shift: false,
+        platform: false,
+        function: false,
+    };
+
     fn typed(text: &str, modifiers: Modifiers) -> KeyInput {
         KeyInput {
             key: Key::Character(text.to_owned()),
@@ -401,6 +416,13 @@ mod tests {
         fn enter(&mut self) {
             let pressed = self.press(Some(TerminalAction::CopyMode), &typed("q", ALT));
             assert_eq!(pressed, Ok(Pressed::EnteredCopyMode));
+        }
+
+        fn label_links(&mut self) {
+            let pressed = self.press(Some(TerminalAction::Links), &typed("o", ALT));
+            assert_eq!(pressed, Ok(Pressed::Links));
+            let labelled = matches!(self.control.reading(), Some(Reading::Links(_)));
+            assert!(labelled);
         }
 
         fn cursor(&self) -> Option<RowSpan> {
@@ -541,6 +563,35 @@ mod tests {
         assert_eq!(picked, Ok(Pressed::Follow(url)));
         assert!(rig.control.reading().is_none());
         assert!(rig.terminal.keys.borrow().is_empty());
+    }
+
+    /// A terminal whose four links are labelled, of which `f` is the last.
+    fn labelled() -> Rig {
+        let row = "http://a.example/ http://b.example/";
+        let mut rig = rig(screen(40, &[hard(row), hard(row)]));
+        rig.label_links();
+        rig
+    }
+
+    #[test]
+    fn a_chord_on_a_letter_picks_no_link_but_does_what_it_is_bound_to() {
+        let mut rig = labelled();
+        let pressed = rig.press(Some(TerminalAction::Search), &typed("f", CMD));
+        assert_eq!(pressed, Ok(Pressed::EnteredCopyMode));
+        assert!(rig.control.copying_mut().unwrap().is_asking());
+    }
+
+    #[test]
+    fn a_chord_bound_to_nothing_or_to_the_labels_themselves_only_takes_them_away() {
+        for (action, modifiers) in [(None, CONTROL), (Some(TerminalAction::Links), ALT)] {
+            let mut rig = labelled();
+            assert_eq!(
+                rig.press(action, &typed("f", modifiers)),
+                Ok(Pressed::Links)
+            );
+            assert!(rig.control.reading().is_none());
+            assert!(rig.terminal.keys.borrow().is_empty());
+        }
     }
 
     #[test]
