@@ -1,11 +1,12 @@
 //! The files that text taken from pages is edited in.
 //!
-//! Each is alone in a numbered directory, because editors leave files of their own beside the one they edit, which hold the text as well.
+//! Each is alone in a directory of its own, because editors leave files of their own beside the one they edit, which hold the text as well.
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use omotty_core::domain::shell_word::shell_word;
@@ -59,18 +60,21 @@ fn named_by(variable: &str) -> Option<String> {
         .filter(|value| !value.trim().is_empty())
 }
 
-/// Creates a directory of a number not used in `parent` yet.
+/// Creates a directory in `parent` of a name no other had before, not even one that is gone.
+// The lowest number that is free would be simpler, but an editor that is killed can leave a swap file elsewhere under the path of the draft, and offers the text in it when a draft has that path again.
 fn new_directory(parent: &Path) -> io::Result<PathBuf> {
-    for number in 0_u32.. {
-        let directory = parent.join(number.to_string());
+    loop {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        // The process is named as well, because the clock can be set back between two windows.
+        let name = format!("{}-{}", now.as_nanos(), std::process::id());
+        let directory = parent.join(name);
         match DirBuilder::new().mode(0o700).create(&directory) {
-            Ok(()) => return Ok(directory),
-            // A draft of another window, or one left behind.
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err),
+            created => return created.map(|()| directory),
         }
     }
-    Err(io::Error::other("every number is taken"))
 }
 
 impl Editor for DraftFiles {
@@ -174,6 +178,16 @@ mod tests {
         assert!(!directory.exists());
         assert!(files.read(&one).unwrap_err().contains("field.txt"));
         assert_eq!(files.read(&other).unwrap(), "other");
+    }
+
+    #[test]
+    fn no_draft_gets_the_path_another_one_had() {
+        let scratch = Scratch::new("again");
+        let mut files = scratch.files("vim");
+        let one = files.begin("one").unwrap();
+        let path = one.path.clone();
+        files.discard(one);
+        assert_ne!(files.begin("other").unwrap().path, path);
     }
 
     #[test]
