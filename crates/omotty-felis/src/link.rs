@@ -80,7 +80,7 @@ pub(crate) async fn run(
     environment: Vec<(String, String)>,
     dims: RequestedDims,
 ) -> Option<SessionEnd> {
-    let mut outbox = Outbox::new(input, dims);
+    let mut outbox = Outbox::new(input);
     let mut opened = match open(id, start, environment, dims).await {
         Ok(opened) => opened,
         Err(NotOpened { reason, may_go_on }) => return Some(lost(&reason, may_go_on)),
@@ -169,33 +169,36 @@ fn shell_exited(err: &DialError) -> bool {
 /// What the pane wants written to the daemon.
 struct Outbox {
     input: mpsc::UnboundedReceiver<InputMsg>,
-    /// The size the pane asked for last.
-    dims: RequestedDims,
+    /// The size the pane asked for last, or `None` for one that was never in view.
+    // The size the session started with does not count, as it is no more than a guess, and one attached to has a size of its own.
+    size: Option<RequestedDims>,
     /// Whether the size is to be told before anything else, to a connection that has not heard of it.
     size_untold: bool,
 }
 
 impl Outbox {
-    /// What arrives on `input`, from a pane whose session starts with `dims`.
-    fn new(input: mpsc::UnboundedReceiver<InputMsg>, dims: RequestedDims) -> Self {
+    /// What arrives on `input`.
+    fn new(input: mpsc::UnboundedReceiver<InputMsg>) -> Self {
         Self {
             input,
-            dims,
+            size: None,
             size_untold: false,
         }
     }
 
     /// The next message to write, or `None` once the pane is gone.
     async fn next(&mut self) -> Option<InputMsg> {
-        if std::mem::take(&mut self.size_untold) {
-            return Some(InputMsg::Resize { dims: self.dims });
+        if std::mem::take(&mut self.size_untold)
+            && let Some(dims) = self.size
+        {
+            return Some(InputMsg::Resize { dims });
         }
         let msg = self.input.recv().await?;
         self.note(&msg);
         Some(msg)
     }
 
-    /// Gets ready for a new connection, which is to be told the size first.
+    /// Gets ready for a new connection, which is to be told the size first if there is one to tell.
     ///
     /// Whatever else was asked for while there was no connection is dropped.
     // Dropped rather than written late, as keys pressed at a screen that did not answer would act on whatever is there by then.
@@ -208,7 +211,7 @@ impl Outbox {
 
     fn note(&mut self, msg: &InputMsg) {
         if let InputMsg::Resize { dims } = msg {
-            self.dims = *dims;
+            self.size = Some(*dims);
         }
     }
 }
@@ -488,9 +491,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn what_the_pane_asks_for_goes_out_in_order_without_the_size_it_started_with() {
+    async fn what_the_pane_asks_for_goes_out_in_order() {
         let (pane, input) = mpsc::unbounded_channel();
-        let mut outbox = Outbox::new(input, dims(24, 80));
+        let mut outbox = Outbox::new(input);
         pane.send(typed(b'a')).unwrap();
         pane.send(typed(b'b')).unwrap();
         drop(pane);
@@ -502,7 +505,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_connection_hears_the_latest_size_and_nothing_typed_without_one() {
         let (pane, input) = mpsc::unbounded_channel();
-        let mut outbox = Outbox::new(input, dims(24, 80));
+        let mut outbox = Outbox::new(input);
         pane.send(typed(b'a')).unwrap();
         pane.send(InputMsg::Resize { dims: dims(30, 90) }).unwrap();
         pane.send(typed(b'b')).unwrap();
@@ -512,6 +515,15 @@ mod tests {
             outbox.next().await,
             Some(InputMsg::Resize { dims: dims(30, 90) })
         );
+        assert_eq!(outbox.next().await, Some(typed(b'c')));
+    }
+
+    #[tokio::test]
+    async fn a_new_connection_hears_of_no_size_the_pane_never_asked_for() {
+        let (pane, input) = mpsc::unbounded_channel();
+        let mut outbox = Outbox::new(input);
+        outbox.start_over();
+        pane.send(typed(b'c')).unwrap();
         assert_eq!(outbox.next().await, Some(typed(b'c')));
     }
 
