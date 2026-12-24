@@ -52,7 +52,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Whether what the user types goes into a prompt or the finder rather than to a pane.
-    fn takes_text(&self) -> bool {
+    pub fn takes_text(&self) -> bool {
         matches!(
             self.listener(),
             Listener::Finder
