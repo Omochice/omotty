@@ -138,9 +138,13 @@ impl Reader<'_> {
         self.found.push((line, problem));
     }
 
+    /// What is in `table`, from top to bottom.
+    // The table itself goes by the alphabet, but of two keys that name one press the one bound last counts.
     fn entries<'t>(&self, table: &'t DeTable<'t>) -> Vec<Entry<'t>> {
-        table
-            .iter()
+        let mut written = Vec::from_iter(table);
+        written.sort_by_key(|(key, _)| key.span().start);
+        written
+            .into_iter()
             .map(|(key, value)| Entry {
                 line: line_at(self.text, key.span().start),
                 key: key.get_ref(),
@@ -324,6 +328,8 @@ fn number(value: &DeValue<'_>) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    use omotty_core::domain::strip_keys::{Chord, Modifiers, StripAction};
+
     use super::*;
 
     #[test]
@@ -503,6 +509,30 @@ mod tests {
                 "config.toml line 8: there is no setting \"keys.menu\"",
             ]
         );
+    }
+
+    #[test]
+    fn of_two_names_of_one_press_the_one_further_down_counts() {
+        // How an American keyboard types the plus.
+        let held = Modifiers {
+            shift: true,
+            platform: true,
+            ..Modifiers::default()
+        };
+        let press = Chord {
+            shifted: Some("+"),
+            ..Chord::new(held, "=")
+        };
+        let given_back = "\"cmd+shift+=\" = \"unbind\"\n";
+        let bound = "\"cmd++\" = \"find-column\"\n";
+        for (entries, asked) in [
+            ([given_back, bound], Some(StripAction::FindColumn)),
+            ([bound, given_back], None),
+        ] {
+            let loaded = parse(&format!("[keys.strip]\n{}", entries.concat()));
+            assert_eq!(loaded.problems, Vec::<String>::new());
+            assert_eq!(loaded.settings.keys.strip.action(press), asked);
+        }
     }
 
     #[test]
