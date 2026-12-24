@@ -138,6 +138,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         };
         let index = strip.insert(place.index_in(strip, Pane::id), column);
         strip.focus(index);
+        self.workspace.drop_down_mut().put_away();
         Ok(Flow::Continue)
     }
 
