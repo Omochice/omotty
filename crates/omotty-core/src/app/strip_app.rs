@@ -14,10 +14,12 @@ mod requesting;
 mod rig;
 mod turning;
 
+use std::collections::HashMap;
 use std::fmt;
 
 use editing::{Edit, Written};
 use keeping::Keeper;
+use listening::Listener;
 use opening::InPlace;
 use requesting::Waiting;
 
@@ -36,7 +38,7 @@ use crate::domain::axis::Axis;
 use crate::domain::focus_trail::FocusTrail;
 use crate::domain::font_size::{FontSize, FontSizeChange};
 use crate::domain::key_input::{Key, reaches_program};
-use crate::domain::key_stroke::KeyStroke;
+use crate::domain::key_stroke::{KeyCode, KeyStroke};
 use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::parked_sessions::ListedSession;
 use crate::domain::program_status::StatusEvent;
@@ -159,6 +161,9 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     /// The texts that pages were given and have not answered for.
     written: Vec<Written>,
     keeper: Keeper,
+    /// What the last press of each key went to that is not known to be up again.
+    // By key rather than the last press alone, as Shift may go down while the one held goes on repeating.
+    pressed: HashMap<KeyCode, Listener>,
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
@@ -212,6 +217,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             edit: None,
             written: Vec::new(),
             keeper: Keeper::over(store),
+            pressed: HashMap::new(),
         };
         let Beginning { columns, drop_down } = restore::beginning(recalled, sessions);
         problems.extend(app.restore(columns)?);
@@ -230,10 +236,17 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     ///
     /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives `stroke` unless copy mode claims it, a page unless its keys claim it.
     /// The notice over the window goes away with the press.
+    /// A key held on goes only where its press went, and does nothing once the keys go elsewhere.
     ///
     /// # Errors
     /// Fails when the press asks for a column that cannot be opened, leaving the strip as it was, or for a copy or paste the clipboard or the terminal refuses.
     pub fn key(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> KeyResult<T, P, C> {
+        if self.is_left_over(chord, stroke) {
+            return Ok(Flow::Continue);
+        }
+        if !stroke.repeat {
+            self.note_press(chord, stroke);
+        }
         // A modifier pressed alone is no more than the start of a chord, so the user has not gone on yet.
         if !stroke.input.key.is_modifier() {
             self.notice.clear();
@@ -254,6 +267,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     ///
     /// The focus may have moved since the press, so the release goes by where the press went rather than by where the focus is.
     pub fn key_released(&mut self, stroke: &KeyStroke) {
+        self.pressed.remove(&stroke.code);
         // Each control is asked rather than a map from key to page kept here, so that a press is forgotten with the page that closes on it.
         for pane in self.workspace.panes_mut() {
             if let Pane::Page { view, control, .. } = pane {
@@ -558,6 +572,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.see(session);
         }
         if let Some(in_place) = reopen {
+            // The new session may be lost as well while the key is still held, which then must not answer that.
+            self.pressed.remove(&stroke.code);
             self.reopen_focused(in_place).map_err(KeyFailed::Terminal)?;
         }
         if let Some(url) = follow {
@@ -693,7 +709,6 @@ mod tests {
     use crate::app::workspace::APP_TITLE;
     use crate::domain::geometry::Point;
     use crate::domain::key_input::KeyInput;
-    use crate::domain::key_stroke::KeyCode;
     use crate::domain::screen_text::tests::{hard, screen};
     use crate::domain::settings::KeyPlace;
     use crate::domain::strip_keys::Modifiers;

@@ -274,6 +274,25 @@ pub(super) fn press(app: &mut App, modifiers: Modifiers, key: &str) -> Flow {
         .unwrap_or_else(|_| panic!("no terminal is opened by {key}"))
 }
 
+/// Goes on holding `key` with `modifiers`, as [`press`] pressed it.
+pub(super) fn hold(app: &mut App, modifiers: Modifiers, key: &str) {
+    let input = KeyInput {
+        modifiers,
+        ..typed(key)
+    };
+    let held = held(&stroke(input));
+    app.key(Some(chord(modifiers, key)), &held)
+        .unwrap_or_else(|_| panic!("holding {key} opens nothing"));
+}
+
+/// `stroke` over again, as its key is held.
+pub(super) fn held(stroke: &KeyStroke) -> KeyStroke {
+    KeyStroke {
+        repeat: true,
+        ..stroke.clone()
+    }
+}
+
 pub(super) fn focus_dashboard(app: &mut App) {
     while app.strip().focused_index() > 0 {
         press(app, ALT, "h");
@@ -319,13 +338,44 @@ pub(super) fn lost(may_go_on: bool) -> SessionEnd {
 }
 
 pub(super) fn press_enter(app: &mut App) {
-    let enter = KeyInput {
+    press_named(app, &stroke(enter()));
+}
+
+pub(super) fn hold_enter(app: &mut App) {
+    press_named(app, &held(&stroke(enter())));
+}
+
+fn enter() -> KeyInput {
+    KeyInput {
         key: Key::Enter,
         text: Some("\r".to_owned()),
         modifiers: Modifiers::default(),
-    };
-    let pressed = app.key(Some(chord(Modifiers::default(), "enter")), &stroke(enter));
-    assert!(pressed.is_ok());
+    }
+}
+
+pub(super) fn press_escape(app: &mut App) {
+    press_named(app, &stroke(escape()));
+}
+
+pub(super) fn hold_escape(app: &mut App) {
+    press_named(app, &held(&stroke(escape())));
+}
+
+fn escape() -> KeyInput {
+    KeyInput {
+        key: Key::Escape,
+        text: None,
+        modifiers: Modifiers::default(),
+    }
+}
+
+/// Hands `app` a press of a key that has a name.
+fn press_named(app: &mut App, stroke: &KeyStroke) {
+    let chord = stroke.input.key.name().map(|name| Chord {
+        modifiers: stroke.input.modifiers,
+        key: name,
+    });
+    assert!(app.key(chord, stroke).is_ok());
 }
 
 /// An app whose focused terminal runs a command as session 5, with the name of its pane.
