@@ -199,8 +199,10 @@ const WRITE_FIELD: &str = r#"(text) => {
   if (field.localName === "input" || field.localName === "textarea") {
     const { prototype } = field.localName === "input" ? view.HTMLInputElement : view.HTMLTextAreaElement;
     const before = field.value;
+    // A field of one line drops the breaks it is given, which would join the words around them.
+    const value = field.localName === "input" ? text.replace(/\r\n|[\r\n]/g, " ") : text;
     // Assigning to the field itself could go through a property that a framework put there to track the value, which would then take the event for no change.
-    Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, text);
+    Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, value);
     field.dispatchEvent(new view.InputEvent("input", { bubbles: true, composed: true, inputType }));
     field.dispatchEvent(new view.Event("change", { bubbles: true }));
     // Compared with what it was rather than with the text, as a page may well bring the text into a form of its own.
