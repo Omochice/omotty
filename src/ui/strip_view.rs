@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{Color32, Rect, Stroke, StrokeKind, vec2};
 use omotty_core::app::copying::Copying;
 use omotty_core::app::pane::{Origin, Pane};
 use omotty_core::app::pointer::{Area, OnPage, Outcome, Pointer, Shows};
@@ -12,6 +12,7 @@ use omotty_core::domain::axis::Axis;
 use omotty_core::domain::geometry::{self, Point};
 use omotty_core::domain::pointer::PointerButton;
 use omotty_core::domain::strip::{Placement, Viewport};
+use omotty_core::domain::strip_offset::StripOffset;
 use omotty_core::domain::text_search::Direction;
 use omotty_core::domain::wheel::Turn;
 use omotty_servo::{Browser, Button, WebPage, Wheel};
@@ -40,7 +41,7 @@ const DROP_DOWN_SHARE: f32 = 0.5;
 
 /// How far the strip of one window is scrolled, what the UI keeps of its page columns, and where the pointer is.
 pub struct StripView {
-    offset: f32,
+    offset: StripOffset,
     /// How opaque the background of the dashboard is, from 0 to 1.
     opacity: f32,
     pages: PageViews,
@@ -54,7 +55,7 @@ impl StripView {
     /// The view of a strip not painted yet, with the dashboard on a background as opaque as `opacity` says, from 0 to 1, and the wheel scrolling terminals by `lines_per_notch`.
     pub fn new(opacity: f32, lines_per_notch: f64) -> Self {
         Self {
-            offset: 0.0,
+            offset: StripOffset::default(),
             opacity,
             pages: PageViews::default(),
             search: Prompt::default(),
@@ -74,10 +75,7 @@ impl StripView {
             width: area.width(),
             height: area.height(),
         };
-        // Kept while a button is held, because the press may have focused a column partly out of view, and scrolling to it at once would move it from under the pointer in the middle of a click.
-        if !self.pointer.is_held() {
-            self.offset = strip.view_offset(self.offset, Axis::Horizontal, viewport);
-        }
+        self.offset.follow(strip, viewport, self.pointer.is_held());
         let placements = strip.layout(Axis::Horizontal, viewport);
         let focused = strip.focused_index();
         let covered = app.drop_down().is_some();
@@ -93,7 +91,7 @@ impl StripView {
             if let Pane::Page { view, .. } = pane {
                 view.set_focused(is_focused);
             }
-            let outer = self.in_window(placement, area);
+            let outer = in_window(self.offset.shown(*placement), area);
             if !outer.intersects(area) {
                 continue;
             }
@@ -201,15 +199,6 @@ impl StripView {
             Some(PromptAction::Dismiss) => app.dismiss_prompt(),
             None => {}
         }
-    }
-
-    /// Where in the window's `area` the column placed at `placement` in the strip is, in points.
-    fn in_window(&self, placement: &Placement, area: Rect) -> Rect {
-        let corner = pos2(
-            area.left() + placement.left - self.offset,
-            area.top() + placement.top,
-        );
-        Rect::from_min_size(corner, vec2(placement.width, placement.height))
     }
 
     /// Renders every page with a new frame and frees the textures and the held buttons of closed ones, before egui lays out the frame.
@@ -331,6 +320,14 @@ fn settle(
     }
     // A page with something new to show asks for its own redraw.
     false
+}
+
+/// Where in the window a column lies that is shown at `placement` in its `area`, in points.
+fn in_window(placement: Placement, area: Rect) -> Rect {
+    Rect::from_min_size(
+        area.min + vec2(placement.left, placement.top),
+        vec2(placement.width, placement.height),
+    )
 }
 
 /// Where the terminal over the columns lies in the window's `area`, in points.
