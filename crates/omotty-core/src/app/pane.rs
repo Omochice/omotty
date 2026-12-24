@@ -118,7 +118,9 @@ impl Origin {
 
     /// What to tell the user over a terminal under `control` that lost its session.
     pub fn notice(&self, control: &TerminalControl) -> Option<String> {
-        let (Some(command), Some(lost)) = (self.cut_off(control), control.lost()) else {
+        let (None, Some(command), Some(lost)) =
+            (control.reading(), self.cut_off(control), control.lost())
+        else {
             return control.notice();
         };
         let words: Vec<&str> = std::iter::once(&command.program)
