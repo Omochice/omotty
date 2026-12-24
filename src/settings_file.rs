@@ -30,7 +30,7 @@
 //! "ctrl+shift+up" = "font-larger"
 //! # A symbol typed with Shift can be written alone.
 //! # On macOS one held with Option alone has to be written with its key, as in "alt+shift+/" for "alt+?", because Option picks another character there.
-//! "cmd+?" = "find-column"
+//! "ctrl+?" = "find-column"
 //!
 //! [keys.terminal]
 //! "cmd+shift+c" = "copy-mode"
