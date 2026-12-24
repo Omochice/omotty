@@ -495,6 +495,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                     view.as_mut(),
                     action,
                     &self.settings.keys.copy_mode,
+                    chord,
                     stroke,
                     &mut self.clipboard,
                 )?;
@@ -1133,6 +1134,24 @@ mod tests {
         assert_eq!(in_copy_mode(&app), 0);
         press(&mut app, Modifiers::default(), "a");
         assert_eq!(log.borrow().keys, vec![typed("a")]);
+    }
+
+    #[test]
+    fn a_key_held_with_option_runs_copy_mode_though_option_has_it_type_another_character() {
+        let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
+        let keys = &mut app.settings.keys;
+        keys.set(KeyPlace::CopyMode, "alt+w", "next-word").unwrap();
+        enter_copy_mode(&mut app, &log);
+        let input = KeyInput {
+            modifiers: ALT,
+            ..typed("∑")
+        };
+        let pressed = app.key(Some(chord(ALT, "w")), &stroke(input));
+        assert_eq!(pressed, Ok(Flow::Continue));
+        for key in ["v", "e", "y"] {
+            press(&mut app, Modifiers::default(), key);
+        }
+        assert_eq!(clipboard.borrow().copied, vec!["world".to_owned()]);
     }
 
     #[test]
