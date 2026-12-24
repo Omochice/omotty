@@ -40,6 +40,15 @@ impl<A: Copy> Bindings<A> {
             .find(|(modifiers, key, _)| (*modifiers, key.as_str()) == (chord.modifiers, chord.key))
             .map(|&(_, _, action)| action)
     }
+
+    /// Every chord that asks for something.
+    #[cfg(test)]
+    pub(crate) fn chords(&self) -> impl Iterator<Item = Chord<'_>> {
+        self.bound.iter().map(|(modifiers, key, _)| Chord {
+            modifiers: *modifiers,
+            key,
+        })
+    }
 }
 
 #[cfg(test)]

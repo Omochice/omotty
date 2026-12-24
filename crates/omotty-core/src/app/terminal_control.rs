@@ -703,7 +703,7 @@ mod tests {
             Ok(Pressed::Nowhere)
         );
         let up = Some(TerminalAction::Scroll(Scroll::StepUp));
-        assert_eq!(rig.press(up, &typed("k", ALT)), Ok(Pressed::Nowhere));
+        assert_eq!(rig.press(up, &typed("y", ALT)), Ok(Pressed::Nowhere));
         assert_eq!(rig.press(None, &enter_key()), Ok(Pressed::Reopen));
         assert!(rig.terminal.keys.borrow().is_empty());
         assert!(rig.terminal.pasted.borrow().is_empty());

@@ -50,8 +50,8 @@ pub fn terminal_bindings() -> Bindings<TerminalAction> {
         bound(CMD, "v", TerminalAction::Paste),
         bound(CMD, "f", TerminalAction::Search),
         bound(ALT, "o", TerminalAction::Links),
-        bound(ALT, "k", TerminalAction::Scroll(Scroll::StepUp)),
-        bound(ALT, "j", TerminalAction::Scroll(Scroll::StepDown)),
+        bound(ALT, "y", TerminalAction::Scroll(Scroll::StepUp)),
+        bound(ALT, "e", TerminalAction::Scroll(Scroll::StepDown)),
         bound(ALT, "u", TerminalAction::Scroll(Scroll::HalfPageUp)),
         bound(ALT, "d", TerminalAction::Scroll(Scroll::HalfPageDown)),
         // Shifted, because the program in the terminal has the paging keys to itself.
@@ -99,10 +99,10 @@ mod tests {
     }
 
     #[test]
-    fn alt_with_the_scrolling_letters_of_a_page_scrolls() {
+    fn alt_with_the_letters_vim_scrolls_by_with_control_scrolls() {
         for (key, scroll) in [
-            ("k", Scroll::StepUp),
-            ("j", Scroll::StepDown),
+            ("y", Scroll::StepUp),
+            ("e", Scroll::StepDown),
             ("u", Scroll::HalfPageUp),
             ("d", Scroll::HalfPageDown),
         ] {
