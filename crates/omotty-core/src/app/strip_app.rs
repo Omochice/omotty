@@ -489,7 +489,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.press_in_finder(chord, stroke);
             return Ok(Flow::Continue);
         }
-        if let Some(action) = chord.and_then(|chord| self.settings.keys.strip.action(chord)) {
+        if let Some(action) = self.strip_action(chord) {
             return self.apply(action);
         }
         let mut typed_into = None;

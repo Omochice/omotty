@@ -6,7 +6,7 @@ use crate::app::pane::Pane;
 use crate::app::terminal_control::{Reading, TerminalControl};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::PaneId;
-use crate::domain::strip_keys::Chord;
+use crate::domain::strip_keys::{Chord, StripAction};
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Pages;
 use crate::port::terminals::Terminals;
@@ -57,11 +57,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
     }
 
-    /// Whether `stroke`, whose chord is `chord`, is only a key still held from a press that went to something else than the keys go to now.
+    /// Whether `stroke`, whose chord is `chord`, is only a key still held from a press that went to something else than the keys go to now, or that would be taken back.
     ///
     /// The user meant the key for what it went to, and may not have seen yet that this is gone.
     pub(super) fn is_left_over(&self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> bool {
-        stroke.repeat && self.pressed.get(&stroke.code) != Some(&self.listener_to(chord))
+        let takes_back = || {
+            self.strip_action(chord)
+                .is_some_and(StripAction::takes_itself_back)
+        };
+        let goes_on = || self.pressed.get(&stroke.code) == Some(&self.listener_to(chord));
+        stroke.repeat && (takes_back() || !goes_on())
     }
 
     /// Notes what the press `stroke`, whose chord is `chord`, goes to, for as long as its key is held.
@@ -72,13 +77,18 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// What a press of `chord` goes to now.
     fn listener_to(&self, chord: Option<Chord<'_>>) -> Listener {
-        let listener = self.listener();
-        let for_strip = chord.is_some_and(|chord| self.settings.keys.strip.action(chord).is_some());
-        if for_strip && listener != Listener::Finder {
-            Listener::Strip
-        } else {
-            listener
+        match self.strip_action(chord) {
+            Some(_) => Listener::Strip,
+            None => self.listener(),
         }
+    }
+
+    /// What `chord` asks of the strip, which is nothing while a column is looked for, as every key belongs to that.
+    pub(super) fn strip_action(&self, chord: Option<Chord<'_>>) -> Option<StripAction> {
+        if self.finder.is_some() {
+            return None;
+        }
+        self.settings.keys.strip.action(chord?)
     }
 }
 
@@ -328,6 +338,27 @@ mod tests {
         assert_eq!(app.strip().focused_index(), 2);
         hold(&mut app, PLAIN, "l");
         assert!(log.borrow().keys.is_empty());
+    }
+
+    #[test]
+    fn a_chord_that_takes_itself_back_does_nothing_more_while_it_is_held() {
+        let (mut app, _log) = app_with(&[1, 2]);
+        press(&mut app, ALT, "t");
+        hold(&mut app, ALT, "t");
+        assert!(app.drop_down().is_some());
+        press(&mut app, ALT, "t");
+        hold(&mut app, ALT, "t");
+        assert!(app.drop_down().is_none());
+        press(&mut app, ALT, "1");
+        press(&mut app, ALT, "a");
+        hold(&mut app, ALT, "a");
+        assert_eq!(app.strip().focused_index(), 2);
+        press(&mut app, ALT, "g");
+        hold(&mut app, ALT, "g");
+        assert!(app.finder().is_some());
+        press(&mut app, ALT, "g");
+        hold(&mut app, ALT, "g");
+        assert!(app.finder().is_none());
     }
 
     #[test]

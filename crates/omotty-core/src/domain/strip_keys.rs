@@ -60,6 +60,16 @@ pub enum StripAction {
     DropDown,
 }
 
+impl StripAction {
+    /// Whether asking for the action a second time takes back what the first did.
+    pub fn takes_itself_back(self) -> bool {
+        matches!(
+            self,
+            Self::FocusPrevious | Self::FindColumn | Self::DropDown
+        )
+    }
+}
+
 /// The place of a column counted from the start of the strip, with the dashboard left out.
 // An enum rather than a number, so that the compiler can tell that every one of them has a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
