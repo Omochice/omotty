@@ -37,6 +37,7 @@ pub mod settings;
 pub mod shell_word;
 pub mod strip;
 pub mod strip_keys;
+pub mod strip_offset;
 pub mod terminal_keys;
 pub mod text_search;
 pub mod wheel;
