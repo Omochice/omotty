@@ -37,6 +37,14 @@ pub(super) enum Over {
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
+    /// Whether the press `stroke`, whose chord is `chord`, is to be typed into a prompt when one is open.
+    ///
+    /// A chord of the strip is not, unless a column is looked for, and neither is a key held on from a press that went elsewhere, such as the one that opened the prompt.
+    /// To be asked before [`Self::key`] is handed the press.
+    pub fn may_be_typed(&self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> bool {
+        self.listener_to(chord) != Listener::Strip && !self.is_left_over(chord, stroke)
+    }
+
     /// What the keys go to now.
     pub(super) fn listener(&self) -> Listener {
         if self.finder.is_some() {
@@ -100,7 +108,7 @@ mod tests {
     use std::cell::RefCell;
 
     use crate::app::strip_app::rig::{
-        ALT, App, Log, app_running_a_command, app_with, app_with_pages, end_session,
+        ALT, App, Log, app_running_a_command, app_with, app_with_pages, chord, end_session,
         focus_dashboard, focused_hints_open, held, hold, hold_enter, hold_escape, lost, open_hints,
         open_page, press, press_enter, press_escape, stroke, typed,
     };
@@ -166,6 +174,55 @@ mod tests {
         app.submit_finder();
         hold_enter(&mut app);
         assert!(log.borrow().keys.is_empty());
+    }
+
+    /// Whether `key`, pressed with `modifiers` or held on, may be typed into a prompt.
+    fn typed_as(app: &App, modifiers: Modifiers, key: &str) -> [bool; 2] {
+        let pressed = stroke(KeyInput {
+            modifiers,
+            ..typed(key)
+        });
+        let chord = Some(chord(modifiers, key));
+        [&pressed, &held(&pressed)].map(|stroke| app.may_be_typed(chord, stroke))
+    }
+
+    #[test]
+    fn the_chords_of_the_strip_are_not_typed_until_a_column_is_looked_for() {
+        let (mut app, _log) = app_with(&[]);
+        for key in ["h", "j", "k", "l"] {
+            assert_eq!(typed_as(&app, ALT, key), [false; 2], "{key}");
+        }
+        assert!(typed_as(&app, ALT, "q")[0]);
+        press(&mut app, ALT, "g");
+        assert!(typed_as(&app, ALT, "h")[0]);
+    }
+
+    #[test]
+    fn the_key_that_opened_a_prompt_is_not_typed_into_it_while_it_is_held() {
+        let (mut app, _log, _pages) = app_with_pages(&[]);
+        press(&mut app, ALT, "g");
+        assert_eq!(typed_as(&app, ALT, "g"), [true, false]);
+        app.dismiss_finder();
+        press(&mut app, ALT, "q");
+        press(&mut app, PLAIN, "/");
+        assert_eq!(typed_as(&app, PLAIN, "/"), [true, false]);
+        press(&mut app, PLAIN, "/");
+        assert_eq!(typed_as(&app, PLAIN, "/"), [true, true]);
+        open_page(&mut app);
+        press(&mut app, PLAIN, "o");
+        assert!(app.prompt_mut().is_some());
+        assert_eq!(typed_as(&app, PLAIN, "o"), [true, false]);
+    }
+
+    #[test]
+    fn enter_held_on_after_it_submitted_a_prompt_does_nothing_to_what_is_under_it() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        press(&mut app, PLAIN, "/");
+        press_enter(&mut app);
+        app.submit_prompt();
+        hold_enter(&mut app);
+        assert!(pages.borrow().keys.is_empty());
     }
 
     /// Focuses the column of the terminal opened last by its row on the dashboard.

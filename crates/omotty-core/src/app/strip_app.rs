@@ -256,13 +256,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         flow
     }
 
-    /// Whether a press of `chord` is one for the strip, whatever else is open over the columns.
-    ///
-    /// None is while a column is looked for, as every key belongs to that.
-    pub fn is_for_strip(&self, chord: Chord<'_>) -> bool {
-        self.finder.is_none() && self.settings.keys.strip.action(chord).is_some()
-    }
-
     /// Hands a key release to the page its press went to, which a script in it may listen for; no other pane wants releases.
     ///
     /// The focus may have moved since the press, so the release goes by where the press went rather than by where the focus is.
@@ -773,17 +766,6 @@ mod tests {
         press(&mut app, Modifiers::default(), "a");
         assert_eq!(app.notice().text(), None);
         assert_eq!(log.borrow().keys, vec![alt, typed("a")]);
-    }
-
-    #[test]
-    fn the_chords_of_the_strip_are_for_it_until_a_column_is_looked_for() {
-        let (mut app, _log) = app_with(&[]);
-        for key in ["h", "j", "k", "l"] {
-            assert!(app.is_for_strip(chord(ALT, key)), "{key}");
-        }
-        assert!(!app.is_for_strip(chord(ALT, "q")));
-        press(&mut app, ALT, "g");
-        assert!(!app.is_for_strip(chord(ALT, "h")));
     }
 
     #[test]
