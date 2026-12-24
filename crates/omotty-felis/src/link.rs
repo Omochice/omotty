@@ -42,9 +42,10 @@ impl Mirror {
         }
     }
 
-    /// Empties the mirror for a new connection, which sends everything the session shows on a screen of `dims`.
-    fn clear(&self, dims: GridDims) {
-        *self.screen() = ShadowScreen::new(dims.rows, dims.cols);
+    /// Gets ready for a new connection, which sends everything the session shows on a screen of `dims`.
+    // The text is left for the first of that to replace, because the connection may break before it comes, and the last screen is then all there is left to read.
+    fn expect_screen(&self, dims: GridDims) {
+        self.screen().announce_dims(dims.rows, dims.cols);
         *self.images() = ImageShadow::new();
     }
 
@@ -88,7 +89,7 @@ pub(crate) async fn run(
     loop {
         let served_since = Instant::now();
         // At the size the daemon has the session in rather than the one the pane asked for, as that is what the daemon goes on sending until it has heard of the other.
-        mirror.clear(opened.dims);
+        mirror.expect_screen(opened.dims);
         let broken = match serve(opened.conn, &mirror, &mut outbox, events).await {
             Served::Exited { failed } => return Some(SessionEnd::Exited { failed }),
             Served::TakenAway(reason) => {
@@ -421,6 +422,8 @@ fn clipboard_text(write: ClipboardWrite) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen_text::screen_text;
+    use crate::screen_text::tests::{grid_with, mirrored};
 
     fn dims(rows: u32, cols: u32) -> RequestedDims {
         RequestedDims {
@@ -510,5 +513,25 @@ mod tests {
             Some(InputMsg::Resize { dims: dims(30, 90) })
         );
         assert_eq!(outbox.next().await, Some(typed(b'c')));
+    }
+
+    #[test]
+    fn the_last_screen_stays_until_a_new_connection_sends_what_the_session_shows() {
+        let mirror = Mirror::new(1, 4);
+        *mirror.screen() = mirrored(&grid_with(1, 4, b"last"));
+        let shown = || {
+            let screen = mirror.screen();
+            let text = screen_text(screen.screen());
+            (text.cols, text.rows[0].cells.len())
+        };
+        mirror.expect_screen(GridDims {
+            rows: 2,
+            cols: 6,
+            pixel_w: 0,
+            pixel_h: 0,
+        });
+        assert_eq!(shown(), (4, 4));
+        mirror.screen().apply(&GridMsg::RehydrateBegin).unwrap();
+        assert_eq!(shown(), (6, 0));
     }
 }
