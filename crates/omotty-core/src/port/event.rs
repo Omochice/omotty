@@ -36,8 +36,10 @@ pub enum AppEvent {
         /// Whether [`Terminal::take_up_history`](crate::port::terminals::Terminal::take_up_history) has it now, or why it could not be read, for the user to read.
         read: Result<(), String>,
     },
-    /// The program in some terminal wants `text` on the clipboard.
+    /// The program in the terminal of column `pane` wants `text` on the clipboard.
     ProgramCopied {
+        /// The column of the terminal.
+        pane: PaneId,
         /// What it wants there.
         text: String,
     },

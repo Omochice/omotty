@@ -17,6 +17,7 @@ use felis_protocol::messages::{
     InputMsg, PushMsg, RequestedDims, SpawnArgs,
 };
 use felis_transport::{ClientDriver, Delivery, FrameReader, Incoming, TransportError};
+use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::parked_sessions::SESSION_TAG;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
@@ -65,6 +66,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Who a session is shown to, and hears of what it does.
+#[derive(Clone, Copy)]
+pub(crate) struct Watcher<'a> {
+    /// The pane that shows the session.
+    pub(crate) pane: PaneId,
+    /// Where the app takes its events.
+    pub(crate) events: &'a dyn EventSink,
+}
+
 /// Creates or attaches the session `start` names and keeps `mirror` up with it until it ends or is lost.
 ///
 /// A connection that breaks is made again, and only when that fails is the session lost.
@@ -76,7 +86,7 @@ pub(crate) async fn run(
     mirror: Mirror,
     id: &SetOnce<u128>,
     input: mpsc::UnboundedReceiver<InputMsg>,
-    events: &dyn EventSink,
+    watcher: Watcher<'_>,
     start: Start,
     environment: Vec<(String, String)>,
     dims: RequestedDims,
@@ -91,7 +101,7 @@ pub(crate) async fn run(
         let served_since = Instant::now();
         // At the size the daemon has the session in rather than the one the pane asked for, as that is what the daemon goes on sending until it has heard of the other.
         mirror.expect_screen(opened.dims);
-        let broken = match serve(opened, &mirror, &mut outbox, events).await {
+        let broken = match serve(opened, &mirror, &mut outbox, watcher).await {
             Served::Exited { failed } => return Some(SessionEnd::Exited { failed }),
             Served::TakenAway(reason) => {
                 return Some(SessionEnd::Lost(Lost {
@@ -340,7 +350,7 @@ async fn serve(
     opened: Opened,
     mirror: &Mirror,
     outbox: &mut Outbox,
-    events: &dyn EventSink,
+    watcher: Watcher<'_>,
 ) -> Served {
     let Opened { conn, exited, .. } = opened;
     let Connection {
@@ -365,7 +375,7 @@ async fn serve(
         Served::Unwatched
     };
     let read = async {
-        let read = mirror_frames(&mut reader, &mut driver, mirror, events, exited).await;
+        let read = mirror_frames(&mut reader, &mut driver, mirror, watcher, exited).await;
         read.unwrap_or_else(Served::Broken)
     };
     tokio::select! {
@@ -382,7 +392,7 @@ async fn mirror_frames(
     reader: &mut FrameReader<impl AsyncRead + Unpin>,
     driver: &mut ClientDriver,
     mirror: &Mirror,
-    events: &dyn EventSink,
+    watcher: Watcher<'_>,
     exited: bool,
 ) -> anyhow::Result<Served> {
     while let Some(frame) = reader.next_frame().await? {
@@ -400,7 +410,8 @@ async fn mirror_frames(
                     screen.take_pending_clipboard_set()
                 };
                 if let Some(text) = written.and_then(clipboard_text) {
-                    let _ = events.send(AppEvent::ProgramCopied { text });
+                    let pane = watcher.pane;
+                    let _ = watcher.events.send(AppEvent::ProgramCopied { pane, text });
                 }
                 if exited && delivered.msg == GridMsg::RehydrateEnd {
                     // Whether the program failed is not among what the daemon tells of a session it has.
@@ -429,7 +440,7 @@ async fn mirror_frames(
             }
             _ => continue,
         }
-        if events.send(AppEvent::Redraw).is_err() {
+        if watcher.events.send(AppEvent::Redraw).is_err() {
             return Ok(Served::Unwatched);
         }
     }
@@ -449,6 +460,7 @@ mod tests {
     use felis_protocol::PROTOCOL_MINOR;
     use felis_protocol::caps::ConnectionMode;
     use felis_transport::FrameWriter;
+    use omotty_core::domain::pane_id::PaneIds;
     use omotty_core::port::event_sink::Disconnected;
 
     use super::*;
@@ -599,7 +611,11 @@ mod tests {
         driver.handshake_done(ConnectionMode::Window);
         driver.attached();
         let mut reader = FrameReader::new(sent.as_slice());
-        mirror_frames(&mut reader, &mut driver, mirror, &Listening, exited).await
+        let watcher = Watcher {
+            pane: PaneIds::default().allocate(),
+            events: &Listening,
+        };
+        mirror_frames(&mut reader, &mut driver, mirror, watcher, exited).await
     }
 
     #[tokio::test]
