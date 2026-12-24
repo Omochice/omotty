@@ -118,9 +118,10 @@ mod tests {
     use std::cell::RefCell;
 
     use crate::app::strip_app::rig::{
-        ALT, App, Log, app_running_a_command, app_with, app_with_pages, chord, end_session,
-        enter_copy_mode, focus_dashboard, focused_hints_open, held, hold, hold_enter, hold_escape,
-        in_copy_mode, lost, open_hints, open_page, press, press_enter, press_escape, stroke, typed,
+        ALT, App, Log, app_running_a_command, app_with, app_with_clipboard, app_with_pages, chord,
+        end_session, enter_copy_mode, focus_dashboard, focused_hints_open, held, hold, hold_enter,
+        hold_escape, in_copy_mode, lost, open_hints, open_page, press, press_enter, press_escape,
+        stroke, typed,
     };
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{KeyCode, KeyStroke};
@@ -359,6 +360,18 @@ mod tests {
         press(&mut app, ALT, "g");
         hold(&mut app, ALT, "g");
         assert!(app.finder().is_none());
+    }
+
+    #[test]
+    fn v_held_on_keeps_the_selection_it_started_while_a_motion_goes_on() {
+        let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
+        enter_copy_mode(&mut app, &log);
+        press(&mut app, PLAIN, "v");
+        hold(&mut app, PLAIN, "v");
+        press(&mut app, PLAIN, "l");
+        hold(&mut app, PLAIN, "l");
+        press(&mut app, PLAIN, "y");
+        assert_eq!(clipboard.borrow().copied, vec!["hel".to_owned()]);
     }
 
     #[test]
