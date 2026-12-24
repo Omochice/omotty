@@ -128,7 +128,7 @@ mod tests {
             control,
             ..Modifiers::default()
         };
-        finder.key(Chord { modifiers, key });
+        finder.key(Chord::new(modifiers, key));
     }
 
     #[test]

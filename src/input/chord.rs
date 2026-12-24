@@ -9,10 +9,7 @@ use crate::input::key_input::pty_key;
 ///
 /// `key` should be the key without modifiers, because macOS turns Option combinations into other characters.
 pub fn chord(key: &Key, state: ModifiersState) -> Option<Chord<'_>> {
-    Some(Chord {
-        modifiers: modifiers(state),
-        key: key_name(key)?,
-    })
+    Some(Chord::new(modifiers(state), key_name(key)?))
 }
 
 /// The modifiers held down in `state`.
@@ -50,14 +47,14 @@ mod tests {
         let made = chord(&key, ModifiersState::CONTROL | ModifiersState::ALT);
         assert_eq!(
             made,
-            Some(Chord {
-                modifiers: Modifiers {
+            Some(Chord::new(
+                Modifiers {
                     control: true,
                     alt: true,
                     ..Modifiers::default()
                 },
-                key: "h",
-            })
+                "h"
+            ))
         );
         let key = character("t");
         let made = chord(&key, ModifiersState::SUPER | ModifiersState::SHIFT);

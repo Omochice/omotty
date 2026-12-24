@@ -222,10 +222,7 @@ mod tests {
     }
 
     fn alt(key: &str) -> Chord<'_> {
-        Chord {
-            modifiers: ALT,
-            key,
-        }
+        Chord::new(ALT, key)
     }
 
     #[test]

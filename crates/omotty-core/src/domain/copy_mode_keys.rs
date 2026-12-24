@@ -67,7 +67,7 @@ pub struct CopyKeys {
 
 impl Default for CopyKeys {
     fn default() -> Self {
-        let held = |modifiers, key, command| (Chord { modifiers, key }, command);
+        let held = |modifiers, key, command| (Chord::new(modifiers, key), command);
         Self {
             typed: Sequences::new(&[
                 ("h", CopyCommand::Go(Motion::Left)),
@@ -141,7 +141,7 @@ impl CopyKeys {
             key => key.name()?,
         };
         typing.cancel();
-        self.pressed.action(Chord { modifiers, key })
+        self.pressed.action(Chord::new(modifiers, key))
     }
 }
 
@@ -205,10 +205,7 @@ mod tests {
     #[test]
     fn a_key_that_types_no_text_is_looked_up_by_its_name() {
         let down = CopyCommand::Go(Motion::Down);
-        let arrow = Chord {
-            modifiers: Modifiers::default(),
-            key: "down",
-        };
+        let arrow = Chord::new(Modifiers::default(), "down");
         let mut keys = CopyKeys::default();
         assert_eq!(commands(&keys, &[named(Key::ArrowDown)]), [None]);
         keys.pressed.bind(arrow, down);
