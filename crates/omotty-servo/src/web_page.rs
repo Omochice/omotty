@@ -14,7 +14,7 @@ use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
-use omotty_core::port::pages::{ClickablesRequest, FieldOutcome, Page, Scroll, Url};
+use omotty_core::port::pages::{ClickablesRequest, FieldOutcome, FieldRequest, Page, Scroll, Url};
 use servo::{
     ConsoleLogLevel, CreateNewWebViewRequest, DeviceVector2D, EmbedderControl, EmbedderControlId,
     InputEvent, InputEventId, InputEventResult, JSValue, LoadStatus, MouseButtonAction,
@@ -371,16 +371,20 @@ impl Page for WebPage {
         self.evaluate(scripts::BLUR, |_| {});
     }
 
-    fn read_field(&self) {
+    fn read_field(&self, request: FieldRequest) {
         let pane = self.pane;
         let events = Arc::clone(&self.events);
-        self.evaluate(scripts::READ_FIELD, move |value| {
+        self.evaluate(scripts::read_field(request), move |value| {
             let text = value.and_then(scripts::field_text);
-            let _ = events.send(AppEvent::FieldRead { pane, text });
+            let _ = events.send(AppEvent::FieldRead {
+                pane,
+                request,
+                text,
+            });
         });
     }
 
-    fn write_field(&self, text: &str, focus: bool) {
+    fn write_field(&self, request: FieldRequest, text: &str, focus: bool) {
         let pane = self.pane;
         let events = Arc::clone(&self.events);
         if focus {
@@ -388,7 +392,7 @@ impl Page for WebPage {
             // Before the text goes in, because the field is told of the focus once more when the page gains it, and may empty itself at that.
             self.set_focused(true);
         }
-        self.evaluate(scripts::write_field(text, focus), move |value| {
+        self.evaluate(scripts::write_field(request, text, focus), move |value| {
             let outcome = value.map_or(FieldOutcome::Refused, scripts::field_outcome);
             let _ = events.send(AppEvent::FieldWritten { pane, outcome });
         });
