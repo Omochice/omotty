@@ -13,7 +13,9 @@ pub enum LinkPick {
     Narrowed,
     /// The link leads here.
     Chosen(Url),
-    /// The user picks none.
+    /// No label goes on with the letter that was typed.
+    Missed,
+    /// The user picks none, as the key is not one that types a letter.
     Closed,
 }
 
@@ -55,7 +57,8 @@ impl LinkHints {
         match typed.map(|key| self.picker.type_key(key)) {
             Some(Pick::Narrowed) => LinkPick::Narrowed,
             Some(Pick::Chosen(index)) => LinkPick::Chosen(self.links[index].url.clone()),
-            Some(Pick::Missed) | None => LinkPick::Closed,
+            Some(Pick::Missed) => LinkPick::Missed,
+            None => LinkPick::Closed,
         }
     }
 
@@ -151,6 +154,6 @@ mod tests {
         let mut hints = LinkHints::over(&screen, Vec::new()).unwrap();
         assert_eq!(hints.press(&key(Key::Shift)), LinkPick::Narrowed);
         assert_eq!(hints.press(&key(Key::Escape)), LinkPick::Closed);
-        assert_eq!(hints.press(&typed("z")), LinkPick::Closed);
+        assert_eq!(hints.press(&typed("z")), LinkPick::Missed);
     }
 }
