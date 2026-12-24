@@ -28,9 +28,9 @@ pub const CLICKABLE: &str = r#"(() => {
   return out;
 })()"#;
 
-/// A function that answers the element holding the focus, or nothing when none does.
+/// A function that answers what the focus is inside of, from the outermost shadow host or frame to the innermost element.
 // A macro rather than a constant, because `concat!` takes only literals.
-macro_rules! focused_element {
+macro_rules! focus_path {
     () => {
         r#"(() => {
   // The document names only the shadow host or the frame that the focus is somewhere inside of.
@@ -42,10 +42,17 @@ macro_rules! focused_element {
       return null;
     }
   };
-  let focused = document.activeElement;
-  for (let inner = focused; inner; inner = inside(inner)) focused = inner;
-  return focused;
+  const path = [];
+  for (let element = document.activeElement; element; element = inside(element)) path.push(element);
+  return path;
 })"#
+    };
+}
+
+/// A function that answers the element holding the focus, or nothing when none does.
+macro_rules! focused_element {
+    () => {
+        concat!("(() => ", focus_path!(), "().at(-1))")
     };
 }
 
