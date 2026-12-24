@@ -74,6 +74,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let failed = match end {
             SessionEnd::Exited { failed } => failed,
             SessionEnd::Lost(lost) => {
+                if !lost.may_go_on {
+                    self.forget_status_of(pane);
+                }
                 for item in self.workspace.panes_mut() {
                     if let Pane::Terminal { id, control, .. } = item
                         && *id == pane
@@ -126,6 +129,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
         // Closed as the user would close it, because the daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
         self.close_column(index)
+    }
+
+    /// Forgets what the session of the terminal named `pane`, which is gone for good, reported.
+    // Not done for one that ended by itself, because the daemon tells of what is over then, and a result is still to be read.
+    fn forget_status_of(&mut self, pane: PaneId) {
+        let named = |item: &&PaneOf<T, P>| item.terminal_id() == Some(pane);
+        let gone = self.workspace.panes().find(named);
+        if let Some(session) = gone.and_then(Pane::session) {
+            self.workspace.forget_status(session);
+        }
     }
 
     /// Notes that the user has looked at the terminal showing `session`.
@@ -445,6 +458,25 @@ mod tests {
         report_status(&mut app, &log, "working");
         app.handle(AppEvent::Status(StatusEvent::Available { held: vec![] }));
         assert_eq!(shown_state(&mut app), None);
+    }
+
+    #[test]
+    fn a_session_that_is_gone_takes_its_status_off_the_dashboard_and_one_that_may_go_on_keeps_it() {
+        for (may_go_on, shown) in [(false, None), (true, Some(State::Working))] {
+            let (mut app, log) = app_with(&[]);
+            report_status(&mut app, &log, "working");
+            let (pane, _) = log.borrow().opened[0];
+            end_session(&mut app, pane, lost(may_go_on));
+            assert_eq!(shown_state(&mut app), shown, "{may_go_on}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_ends_keeps_what_it_reported_last_on_the_dashboard() {
+        let (mut app, _log, pane) = app_running_a_command();
+        report(&mut app, 5, "error");
+        end_session(&mut app, pane, SessionEnd::Exited { failed: true });
+        assert_eq!(shown_state(&mut app), Some(State::Error));
     }
 
     #[test]

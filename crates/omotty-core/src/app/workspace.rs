@@ -147,6 +147,11 @@ impl<P> Workspace<P> {
             .collect();
     }
 
+    /// Forgets everything `session` reported.
+    pub fn forget_status(&mut self, session: u128) {
+        self.statuses.remove(&session);
+    }
+
     /// The status `session` is shown with, or `None` when it reported nothing that is still to be seen.
     pub fn status(&self, session: u128) -> Option<Summary> {
         self.statuses.get(&session)?.summary()
