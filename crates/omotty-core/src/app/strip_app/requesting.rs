@@ -4,6 +4,7 @@ use std::fmt;
 use std::time::Instant;
 
 use super::StripApp;
+use super::listening::Listener;
 use crate::app::page_control::PageControl;
 use crate::app::pane::{Origin, Pane};
 use crate::domain::display_text;
@@ -35,7 +36,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
     }
 
-    /// Opens the page that the page named `opener` asks for in a column after it, focused only when `opener` is.
+    /// Opens the page that the page named `opener` asks for in a column after it, focused only when the keys go to `opener` itself.
     ///
     /// A page no longer in the strip, such as one the user closed meanwhile, asks for nothing.
     pub(super) fn open_requested_page(&mut self, opener: PaneId) {
@@ -61,9 +62,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             control: PageControl::default(),
             asked_by: None,
         };
+        let heard = Listener::Pane {
+            pane: Some(opener),
+            over: None,
+        };
+        // A page asks whenever its scripts like, so it must not take the keys away from where the user is typing, be that only a prompt over the page.
+        let focuses = self.listener() == heard;
         let strip = self.workspace.strip_mut();
-        // A page asks whenever its scripts like, so one the user is not on must not take the keys away from where they are typing.
-        if index == strip.focused_index() {
+        if focuses {
             strip.open(opened);
         } else {
             strip.open_after(index, opened);
@@ -222,6 +228,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::MOST_REQUESTED;
+    use crate::app::fake_page::PageLog;
     use crate::app::pane::Pane;
     use crate::app::strip_app::Flow;
     use crate::app::strip_app::rig::{
@@ -229,6 +236,7 @@ mod tests {
         app_with_two_terminals, ask, ask_until, end_session, focused_hints_open, home, last_start,
         lost, open_hints, open_page, pane_ids, press, run_make,
     };
+    use crate::domain::pane_id::PaneId;
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
     use crate::port::column_request::{Answer, Wanted};
@@ -268,15 +276,45 @@ mod tests {
         assert_eq!(app.strip().focused().and_then(Pane::id), Some(before[2]));
     }
 
+    /// Has the page opened first ask for another, naming the one that asked.
+    fn request_page(app: &mut App, pages: &Shared<PageLog>) -> PaneId {
+        let (opener, _) = pages.borrow().opened[0].clone();
+        app.handle(AppEvent::PageRequested { opener });
+        assert_eq!(pages.borrow().opened_for.len(), 1);
+        opener
+    }
+
     #[test]
-    fn a_page_that_opens_for_the_focused_page_clears_its_hints() {
+    fn a_page_that_asks_for_another_leaves_the_prompt_over_it_to_the_user() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        press(&mut app, Modifiers::default(), "o");
+        *app.prompt_mut().unwrap() = "exam".to_owned();
+        let opener = request_page(&mut app, &pages);
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(opener));
+        assert_eq!(app.prompt_mut().map(|text| text.as_str()), Some("exam"));
+    }
+
+    #[test]
+    fn a_page_that_asks_for_another_leaves_its_hints_to_the_user() {
         let (mut app, _log, pages) = app_with_pages(&[]);
         open_page(&mut app);
         open_hints(&mut app, &pages);
-        let (opener, _) = pages.borrow().opened[0].clone();
-        app.handle(AppEvent::PageRequested { opener });
-        press(&mut app, ALT, "h");
-        assert!(!focused_hints_open(&app));
+        request_page(&mut app, &pages);
+        assert!(focused_hints_open(&app));
+    }
+
+    #[test]
+    fn a_page_under_the_finder_or_the_terminal_over_the_columns_does_not_move_the_focus() {
+        for key in ["g", "t"] {
+            let (mut app, _log, pages) = app_with_pages(&[]);
+            open_page(&mut app);
+            press(&mut app, ALT, key);
+            let opener = request_page(&mut app, &pages);
+            press(&mut app, ALT, key);
+            let focused = app.strip().focused().and_then(Pane::id);
+            assert_eq!(focused, Some(opener), "{key}");
+        }
     }
 
     #[test]

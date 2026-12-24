@@ -97,6 +97,11 @@ impl Copying {
         });
     }
 
+    /// Whether text is typed to look for.
+    pub fn is_asking(&self) -> bool {
+        self.prompt.is_some()
+    }
+
     /// The text typed to look for and the way it is looked for, for the UI to edit in place, or `None` while none is asked for.
     pub fn prompt_mut(&mut self) -> Option<(Direction, &mut String)> {
         self.prompt
