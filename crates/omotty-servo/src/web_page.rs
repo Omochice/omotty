@@ -257,16 +257,8 @@ impl WebPage {
         ask_editable_focused(&self.webview, self.shared.editable_focused.clone());
     }
 
-    /// Runs `script` in the page and hands its value to `done`, or nothing when it could not be run, redrawing the window afterwards so that whatever `done` keeps is shown.
     fn evaluate(&self, script: impl ToString, done: impl FnOnce(Option<JSValue>) + 'static) {
-        let events = Arc::clone(&self.events);
-        self.webview.evaluate_javascript(script, move |result| {
-            if let Err(err) = &result {
-                eprintln!("omotty: run a script in the page: {err:?}");
-            }
-            done(result.ok());
-            let _ = events.send(AppEvent::Redraw);
-        });
+        evaluate(&self.webview, &self.events, script, done);
     }
 }
 
@@ -372,16 +364,7 @@ impl Page for WebPage {
     }
 
     fn read_field(&self, request: FieldRequest) {
-        let pane = self.pane;
-        let events = Arc::clone(&self.events);
-        self.evaluate(scripts::read_field(request), move |value| {
-            let text = value.and_then(scripts::field_text);
-            let _ = events.send(AppEvent::FieldRead {
-                pane,
-                request,
-                text,
-            });
-        });
+        read_field(&self.webview, self.pane, &self.events, request);
     }
 
     fn write_field(&self, request: FieldRequest, text: &str, focus: bool) {
@@ -398,6 +381,41 @@ impl Page for WebPage {
         });
         self.ask_editable_focused();
     }
+}
+
+/// Runs `script` in the page in `webview` and hands its value to `done`, or nothing when it could not be run, redrawing the window afterwards so that whatever `done` keeps is shown.
+fn evaluate(
+    webview: &WebView,
+    events: &Arc<dyn EventSink>,
+    script: impl ToString,
+    done: impl FnOnce(Option<JSValue>) + 'static,
+) {
+    let events = Arc::clone(events);
+    webview.evaluate_javascript(script, move |result| {
+        if let Err(err) = &result {
+            eprintln!("omotty: run a script in the page: {err:?}");
+        }
+        done(result.ok());
+        let _ = events.send(AppEvent::Redraw);
+    });
+}
+
+/// Asks the page in `webview`, which is that of the column `pane`, for the text of the field that holds the focus.
+fn read_field(webview: &WebView, pane: PaneId, events: &Arc<dyn EventSink>, request: FieldRequest) {
+    let answers = Arc::clone(events);
+    evaluate(
+        webview,
+        events,
+        scripts::read_field(request),
+        move |value| {
+            let text = value.and_then(scripts::field_text);
+            let _ = answers.send(AppEvent::FieldRead {
+                pane,
+                request,
+                text,
+            });
+        },
+    );
 }
 
 /// Asks the page in `webview` whether an element it made editable holds the focus, and keeps the answer in `answer`.
