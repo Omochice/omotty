@@ -11,7 +11,7 @@ pub enum SelectStep {
     Press {
         /// Where the pointer was.
         spot: Spot,
-        /// How many times in a row it was by now, 2 for a double click.
+        /// How many times in a row it was by now, up to 3 for a triple click.
         clicks: u32,
     },
     /// The pointer is here with the button held.
@@ -43,7 +43,7 @@ impl TerminalControl {
     /// Takes one step towards a selection on `terminal`, telling whether that changed anything.
     ///
     /// Dragging selects characters in copy mode, which it starts unless it is on, and which stays on with the selection once the button is let go.
-    /// A double click selects the word it is on and a triple click the row, and the fourth click starts over.
+    /// A double click selects the word it is on and a triple click the row.
     /// A single click without a drag leaves copy mode when the pointer had started it.
     pub fn select(&mut self, terminal: &mut impl Terminal, step: SelectStep) -> bool {
         match (step, self.selecting.drag) {
@@ -55,9 +55,9 @@ impl TerminalControl {
             }
             (SelectStep::Press { spot, clicks }, _) => {
                 let cell = spot.cell();
-                match clicks % 3 {
+                match clicks {
                     2 => self.copy_mode_for_pointer(terminal).select_word_at(cell),
-                    0 => self.copy_mode_for_pointer(terminal).select_row_at(cell),
+                    3 => self.copy_mode_for_pointer(terminal).select_row_at(cell),
                     _ => {
                         self.selecting.drag = Some(Drag::Pressed(spot));
                         return false;
