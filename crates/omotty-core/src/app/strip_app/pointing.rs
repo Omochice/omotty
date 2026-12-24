@@ -88,7 +88,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     fn terminal_mut(&mut self, pane: PaneId) -> Option<(&mut T::Terminal, &mut TerminalControl)> {
-        match self.pane_mut(pane)? {
+        // In the workspace alone, as the pointer reaches nothing that is closed.
+        let mut panes = self.workspace.panes_mut();
+        match panes.find(|item| item.id() == Some(pane))? {
             Pane::Terminal { view, control, .. } => Some((view.as_mut(), control.as_mut())),
             Pane::Page { .. } | Pane::Dashboard => None,
         }
