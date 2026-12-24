@@ -28,6 +28,9 @@
 //! "alt+left" = "focus-left"
 //! "alt+b" = "unbind"
 //! "ctrl+shift+up" = "font-larger"
+//! # A symbol typed with Shift can be written alone.
+//! # On macOS one held with Option alone cannot, unless macos_option_as_alt is on in the felis config: there "alt+?" has to be "alt+shift+/".
+//! "cmd+?" = "find-column"
 //!
 //! [keys.terminal]
 //! "cmd+shift+c" = "copy-mode"

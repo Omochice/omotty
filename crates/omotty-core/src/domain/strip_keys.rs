@@ -34,12 +34,18 @@ pub struct Chord<'a> {
     pub modifiers: Modifiers,
     /// The text the key types with modifiers left out, such as `"h"` for Alt-Shift-H, or its [`crate::domain::key_input::Key::name`].
     pub key: &'a str,
+    /// The text the key types with Shift alone, such as `"?"`, while Shift is held and where that text is known.
+    pub shifted: Option<&'a str>,
 }
 
 impl<'a> Chord<'a> {
     /// The chord of `key` pressed with `modifiers`.
     pub const fn new(modifiers: Modifiers, key: &'a str) -> Self {
-        Self { modifiers, key }
+        Self {
+            modifiers,
+            key,
+            shifted: None,
+        }
     }
 }
 
