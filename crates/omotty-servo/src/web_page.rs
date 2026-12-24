@@ -23,6 +23,7 @@ use servo::{
 };
 
 use crate::context::PageContext;
+use crate::editable_focus::EditableFocus;
 use crate::field_reads::FieldReads;
 use crate::keys::keyboard_event;
 use crate::scripts;
@@ -75,7 +76,7 @@ pub(crate) struct Shared {
     /// The text input that holds the focus, while one does.
     pub editing: Rc<Cell<Option<EmbedderControlId>>>,
     /// Whether an element the page made editable holds the focus, as last asked of the page.
-    pub editable_focused: Rc<Cell<bool>>,
+    pub editable_focus: Rc<EditableFocus>,
     /// The clicks and keys on their way to the page, which may move the focus there.
     pub moving_focus: Rc<RefCell<HashSet<InputEventId>>>,
     /// The requests for the text of a field, which wait for those clicks and keys.
@@ -258,7 +259,7 @@ impl WebPage {
     // Asked after whatever may move the focus, because a script can only be asked, not listened to.
     // Asking before each key instead would hold every key back until the page answers.
     fn ask_editable_focused(&self) {
-        ask_editable_focused(&self.webview, self.shared.editable_focused.clone());
+        ask_editable_focused(&self.webview, self.shared.editable_focus.clone());
     }
 
     fn evaluate(&self, script: impl ToString, done: impl FnOnce(Option<JSValue>) + 'static) {
@@ -359,11 +360,11 @@ impl Page for WebPage {
     }
 
     fn editing(&self) -> bool {
-        self.shared.editing.get().is_some() || self.shared.editable_focused.get()
+        self.shared.editing.get().is_some() || self.shared.editable_focus.held()
     }
 
     fn leave_editing(&self) {
-        self.shared.editable_focused.set(false);
+        self.shared.editable_focus.released();
         self.evaluate(scripts::BLUR, |_| {});
     }
 
@@ -424,12 +425,12 @@ fn read_field(webview: &WebView, pane: PaneId, events: &Arc<dyn EventSink>, requ
     );
 }
 
-/// Asks the page in `webview` whether an element it made editable holds the focus, and keeps the answer in `answer`.
-fn ask_editable_focused(webview: &WebView, answer: Rc<Cell<bool>>) {
+/// Asks the page in `webview` whether an element it made editable holds the focus, and has `focus` keep the answer.
+fn ask_editable_focused(webview: &WebView, focus: Rc<EditableFocus>) {
     webview.evaluate_javascript(scripts::EDITABLE_FOCUSED, move |result| {
         // A page that cannot answer, such as one still loading, keeps the last answer.
-        if let Ok(JSValue::Boolean(focused)) = result {
-            answer.set(focused);
+        if let Ok(JSValue::Boolean(held)) = result {
+            focus.answered(held);
         }
     });
 }
@@ -452,13 +453,13 @@ impl WebViewDelegate for Delegate {
             // Servo hides no control of a document that is gone, so an input method shown for the old document would otherwise be remembered forever.
             LoadStatus::Started => {
                 self.shared.editing.set(None);
-                self.shared.editable_focused.set(false);
+                self.shared.editable_focus.released();
                 if let Some(request) = self.shared.field_reads.forget_events() {
                     read_field(&webview, self.pane, &self.events, request);
                 }
             }
             LoadStatus::Complete => {
-                ask_editable_focused(&webview, self.shared.editable_focused.clone())
+                ask_editable_focused(&webview, self.shared.editable_focus.clone())
             }
             _ => {}
         }
@@ -466,7 +467,7 @@ impl WebViewDelegate for Delegate {
 
     fn notify_input_event_handled(&self, page: WebView, event: InputEventId, _: InputEventResult) {
         if self.shared.moving_focus.borrow_mut().remove(&event) {
-            ask_editable_focused(&page, self.shared.editable_focused.clone());
+            ask_editable_focused(&page, self.shared.editable_focus.clone());
         }
         if let Some(request) = self.shared.field_reads.handled(event) {
             read_field(&page, self.pane, &self.events, request);
