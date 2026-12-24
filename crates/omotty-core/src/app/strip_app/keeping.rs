@@ -294,7 +294,6 @@ mod tests {
         let pages = Rc::default();
         let (mut app, _, _) = app_that_recalls(&store, &[1, 2], &pages);
         open_page(&mut app);
-        *page_states(&pages)[0].url.borrow_mut() = Some(home());
         press(&mut app, ALT_SHIFT, "h");
         press(&mut app, ALT, "f");
         press(&mut app, ALT, "1");
@@ -307,7 +306,6 @@ mod tests {
         assert_eq!(pages.borrow().opened[1].1, home());
         assert_eq!(again.strip().focused_index(), 1);
         assert_eq!(again.strip().columns()[2].share, Share::TwoThirds);
-        *page_states(&pages)[1].url.borrow_mut() = Some(home());
         again.settle_all_pages();
         again.keep_columns().unwrap();
         assert_eq!(store.borrow().kept, [left]);
@@ -481,12 +479,10 @@ mod tests {
         let pages: Shared<PageLog> = Rc::default();
         let (mut app, _, _) = app_that_recalls(&store, &[1], &pages);
         open_page(&mut app);
-        *page_states(&pages)[0].url.borrow_mut() = Some(home());
         app.settle_pages(Instant::now());
         app.keep_columns().unwrap();
         close_window(&store);
         let (app, _, _) = app_that_recalls(&store, &[1], &pages);
-        *page_states(&pages)[1].url.borrow_mut() = Some(blank());
         (app, store, pages)
     }
 
@@ -525,7 +521,6 @@ mod tests {
         assert_eq!(pages.borrow().calls, []);
         assert_eq!(told_of_page(&app), None);
         assert_eq!(app.strip().len(), columns);
-        *page_states(&pages)[2].url.borrow_mut() = Some(home());
         app.settle_pages(Instant::now());
         app.keep_columns().unwrap();
         assert_eq!(kept_page(&store), (home().to_string(), false));
@@ -590,7 +585,6 @@ mod tests {
         app.keep_columns().unwrap();
         assert_eq!(kept_page(&store), (home().to_string(), false));
         press_enter(&mut app);
-        *page_states(&pages)[2].url.borrow_mut() = Some(home());
         app.settle_pages(start);
         app.keep_columns().unwrap();
         assert_eq!(kept_page(&store), (home().to_string(), false));
@@ -607,7 +601,6 @@ mod tests {
         let (mut app, store, pages) = app_after_a_crash();
         press_enter(&mut app);
         let page = page_states(&pages).remove(2);
-        *page.url.borrow_mut() = Some(home());
         page.waiting.set(true);
         app.settle_all_pages();
         app.keep_columns().unwrap();
@@ -625,7 +618,6 @@ mod tests {
         assert_eq!(told_of_page(&app), None);
         let there = Url::parse("https://other.test/").unwrap();
         assert_eq!(pages.borrow().opened[2].1, there);
-        *page_states(&pages)[2].url.borrow_mut() = Some(there.clone());
         app.settle_pages(Instant::now());
         app.keep_columns().unwrap();
         assert_eq!(kept_page(&store), (there.to_string(), false));
@@ -647,7 +639,6 @@ mod tests {
         let pages = Rc::default();
         let (mut app, _, _) = app_that_recalls(&store, &[], &pages);
         press_enter(&mut app);
-        *page_states(&pages)[1].url.borrow_mut() = Some(blank());
         app.settle_pages(Instant::now());
         assert!(app.pages_settle_at().is_some());
     }
@@ -667,7 +658,6 @@ mod tests {
         let (mut app, _store, pages) = app_after_a_crash();
         app.settings.bring_back_within = MINUTE;
         press_enter(&mut app);
-        *page_states(&pages)[2].url.borrow_mut() = Some(home());
         press(&mut app, CMD, "w");
         press(&mut app, CMD_SHIFT, "t");
         assert_eq!(pages.borrow().opened[3].1, home());

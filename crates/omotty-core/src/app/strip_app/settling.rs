@@ -64,21 +64,19 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use crate::app::strip_app::rig::{MINUTE, app_with_pages, home, open_page, page_states};
+    use crate::app::strip_app::rig::{MINUTE, app_with, app_with_pages, open_page, page_states};
 
     const TEN_SECONDS: Duration = Duration::from_secs(10);
 
     #[test]
     fn the_first_page_to_settle_says_when_to_look_again() {
-        let (mut app, _log, pages) = app_with_pages(&[]);
-        open_page(&mut app);
-        open_page(&mut app);
+        let (mut app, _log) = app_with(&[]);
         let start = Instant::now();
         app.settle_pages(start);
         assert_eq!(app.pages_settle_at(), None);
         let second = Duration::from_secs(1);
-        for (page, now) in page_states(&pages).iter().zip([start, start + second]) {
-            *page.url.borrow_mut() = Some(home());
+        for now in [start, start + second] {
+            open_page(&mut app);
             app.settle_pages(now);
         }
         let first = app.pages_settle_at().unwrap();
@@ -94,7 +92,6 @@ mod tests {
         let (mut app, _log, pages) = app_with_pages(&[]);
         open_page(&mut app);
         let page = page_states(&pages).remove(0);
-        *page.url.borrow_mut() = Some(home());
         page.waiting.set(true);
         let start = Instant::now();
         app.settle_pages(start);
@@ -110,7 +107,6 @@ mod tests {
         let (mut app, _log, pages) = app_with_pages(&[]);
         open_page(&mut app);
         let page = page_states(&pages).remove(0);
-        *page.url.borrow_mut() = Some(home());
         let start = Instant::now();
         app.settle_pages(start);
         app.settle_pages(start + TEN_SECONDS);

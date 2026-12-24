@@ -1023,7 +1023,6 @@ mod tests {
         )
         .unwrap_or_else(|_| panic!("the fake opens every terminal"));
         open_page(&mut app);
-        *page_states(&pages)[0].url.borrow_mut() = Some(home());
         press(&mut app, Modifiers::default(), "g");
         press(&mut app, Modifiers::default(), "x");
         assert_eq!(*shown.borrow(), vec![home()]);
