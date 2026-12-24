@@ -176,6 +176,7 @@ fn named<A: NamedAction>(name: &str) -> Result<Option<A>, BadBinding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::axis::Side;
     use crate::domain::copy_mode_keys::CopyCommand;
     use crate::domain::page_keys::PageCommand;
     use crate::domain::scroll::Scroll;
@@ -200,10 +201,16 @@ mod tests {
         keys.set(KeyPlace::Strip, "alt+left", "focus-left").unwrap();
         keys.set(KeyPlace::Strip, "alt+c", "close").unwrap();
         keys.set(KeyPlace::Strip, "alt+b", "unbind").unwrap();
-        assert_eq!(keys.strip.action(alt("left")), Some(StripAction::FocusLeft));
+        assert_eq!(
+            keys.strip.action(alt("left")),
+            Some(StripAction::Focus(Side::Left))
+        );
         assert_eq!(keys.strip.action(alt("c")), Some(StripAction::Close));
         assert_eq!(keys.strip.action(alt("b")), None);
-        assert_eq!(keys.strip.action(alt("h")), Some(StripAction::FocusLeft));
+        assert_eq!(
+            keys.strip.action(alt("h")),
+            Some(StripAction::Focus(Side::Left))
+        );
     }
 
     #[test]
