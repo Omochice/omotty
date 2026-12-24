@@ -79,27 +79,53 @@ impl From<Option<OnPage>> for Outcome {
     }
 }
 
+/// A terminal the pointer is on, or was when a button went down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OnTerminal {
+    /// Names the column.
+    pane: PaneId,
+    /// Where the cells were then.
+    // The program waits for the release even when the terminal is out of view by then and has no cells to go by.
+    grid: CellGrid,
+}
+
+impl OnTerminal {
+    /// The place on it of the pointer at `at` of the window.
+    fn spot(self, at: Point) -> Spot {
+        Spot {
+            at,
+            grid: self.grid,
+        }
+    }
+}
+
+/// What a press is on.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    Terminal(OnTerminal),
+    Page(PaneId),
+    /// The row of the dashboard that stands for a column.
+    Row(PaneId),
+    /// The dashboard beside its rows.
+    Dashboard,
+}
+
 /// What took the press of a button, and hears of the pointer until that is let go.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Holder {
     /// The page in this column.
     Page(PaneId),
     /// The program in a terminal.
-    Program {
-        /// Names the column.
-        pane: PaneId,
-        /// Where the cells were at the press.
-        // The program waits for the release even when the terminal is out of view by then and has no cells to go by.
-        grid: CellGrid,
-    },
-    /// The selection made in the terminal of this column.
-    Selection(PaneId),
+    Program(OnTerminal),
+    /// The selection made in a terminal.
+    Selection(OnTerminal),
 }
 
 impl Holder {
     fn pane(self) -> PaneId {
         match self {
-            Self::Page(pane) | Self::Program { pane, .. } | Self::Selection(pane) => pane,
+            Self::Page(pane) => pane,
+            Self::Program(on) | Self::Selection(on) => on.pane,
         }
     }
 }
@@ -169,23 +195,23 @@ impl Pointer {
         modifiers: Modifiers,
     ) -> Outcome {
         self.at = at;
-        let (held, pane) = match self.held.first() {
+        let (held, on) = match self.held.first() {
             Some((_, &Holder::Page(pane))) => return self.nearest(pane).into(),
-            Some((button, &Holder::Program { pane, .. })) => (Some(button), pane),
-            Some((_, &Holder::Selection(pane))) => {
-                let Some(spot) = self.spot(pane) else {
+            Some((button, &Holder::Program(on))) => (Some(button), on),
+            Some((_, &Holder::Selection(on))) => {
+                let Some(spot) = self.spot(on) else {
                     return Outcome::Nothing;
                 };
-                let outcome = select(app, pane, SelectStep::Drag(spot));
+                let outcome = select(app, on.pane, SelectStep::Drag(spot));
                 // A press that became a drag was no click for the next one to go on from.
                 if outcome == Outcome::Strip {
                     self.cell_clicks = ClickStreak::default();
                 }
                 return outcome;
             }
-            None => match self.area().map(|area| &area.shows) {
-                Some(&Shows::Terminal { pane, .. }) if app.program_has_pointer(pane, modifiers) => {
-                    (None, pane)
+            None => match self.target() {
+                Some(Target::Terminal(on)) if app.program_has_pointer(on.pane, modifiers) => {
+                    (None, on)
                 }
                 _ => {
                     self.told = None;
@@ -193,10 +219,10 @@ impl Pointer {
                 }
             },
         };
-        if let Some(spot) = self.spot(pane)
-            && self.told != Some((pane, spot.cell()))
+        if let Some(spot) = self.spot(on)
+            && self.told != Some((on.pane, spot.cell()))
         {
-            self.report(app, pane, MouseAction::Move { held }, modifiers, spot);
+            self.report(app, on.pane, MouseAction::Move { held }, modifiers, spot);
         }
         Outcome::Nothing
     }
@@ -216,44 +242,41 @@ impl Pointer {
         let pressed = MouseAction::Press(button);
         if let Some((_, &holder)) = self.held.first() {
             // Not held either, as the program would then hear of the release alone.
-            if let Holder::Program { pane, .. } = holder
-                && self.spot(pane).is_none()
+            if let Holder::Program(on) = holder
+                && self.spot(on).is_none()
             {
                 return Outcome::Nothing;
             }
             self.held.press(button, holder);
             return self.tell(app, holder, pressed, modifiers);
         }
-        let Some(area) = self.area() else {
+        let Some(on) = self.target() else {
             return Outcome::Nothing;
         };
-        match &area.shows {
-            &Shows::Terminal { pane, grid } => {
-                app.focus_pane(pane);
-                if app.program_has_pointer(pane, modifiers) {
-                    self.held.press(button, Holder::Program { pane, grid });
-                    let spot = Spot { at: self.at, grid };
-                    self.report(app, pane, pressed, modifiers, spot);
+        match on {
+            Target::Terminal(on) => {
+                app.focus_pane(on.pane);
+                let spot = on.spot(self.at);
+                if app.program_has_pointer(on.pane, modifiers) {
+                    self.held.press(button, Holder::Program(on));
+                    self.report(app, on.pane, pressed, modifiers, spot);
                 } else if button == PointerButton::Left {
-                    self.held.press(button, Holder::Selection(pane));
-                    let spot = Spot { at: self.at, grid };
-                    let clicks = self.cell_clicks.click((pane, spot.cell()), now);
-                    select(app, pane, SelectStep::Press { spot, clicks });
+                    self.held.press(button, Holder::Selection(on));
+                    let clicks = self.cell_clicks.click((on.pane, spot.cell()), now);
+                    select(app, on.pane, SelectStep::Press { spot, clicks });
                 }
             }
-            &Shows::Page { pane, .. } => {
+            Target::Page(pane) => {
                 app.focus_pane(pane);
                 if let Some(on_page) = self.under() {
                     self.held.press(button, Holder::Page(pane));
                     return Outcome::Page(on_page);
                 }
             }
-            Shows::Dashboard { rows } => {
+            Target::Dashboard => app.focus_dashboard(),
+            Target::Row(pane) => {
                 app.focus_dashboard();
-                let row = rows.iter().find(|(_, row)| row.contains(self.at));
-                if let Some(&(pane, _)) = row
-                    && button == PointerButton::Left
-                {
+                if button == PointerButton::Left {
                     app.select_on_dashboard(pane);
                     // A double click rather than a click on the row selected already, because one is selected before anybody has clicked.
                     if self.clicks.click(pane, now) == 2 {
@@ -291,11 +314,11 @@ impl Pointer {
 
     /// The step that scrolls the terminal text is being selected in, or nothing while the pointer is level with its cells.
     fn scroll_step(&self) -> Option<(PaneId, SelectStep)> {
-        let Some((_, &Holder::Selection(pane))) = self.held.first() else {
+        let Some((_, &Holder::Selection(on))) = self.held.first() else {
             return None;
         };
-        let spot = self.spot(pane)?;
-        (spot.rows_beyond() != 0).then_some((pane, SelectStep::Scroll(spot)))
+        let spot = self.spot(on)?;
+        (spot.rows_beyond() != 0).then_some((on.pane, SelectStep::Scroll(spot)))
     }
 
     /// Lets go of `button`, which the page or the program its press went to hears of wherever the pointer is, and nobody when its press reached none.
@@ -321,13 +344,13 @@ impl Pointer {
     ) -> Outcome {
         match holder {
             Holder::Page(pane) => self.nearest(pane).into(),
-            Holder::Program { pane, grid } => {
-                let spot = self.spot(pane).unwrap_or(Spot { at: self.at, grid });
-                self.report(app, pane, action, modifiers, spot);
+            Holder::Program(on) => {
+                let spot = self.spot(on).unwrap_or(on.spot(self.at));
+                self.report(app, on.pane, action, modifiers, spot);
                 Outcome::Nothing
             }
-            Holder::Selection(pane) if action == MouseAction::Release(PointerButton::Left) => {
-                select(app, pane, SelectStep::Release)
+            Holder::Selection(on) if action == MouseAction::Release(PointerButton::Left) => {
+                select(app, on.pane, SelectStep::Release)
             }
             Holder::Selection(_) => Outcome::Nothing,
         }
@@ -380,6 +403,18 @@ impl Pointer {
         self.areas.iter().find(|area| area.column.contains(self.at))
     }
 
+    /// What a press is on where the pointer is.
+    fn target(&self) -> Option<Target> {
+        Some(match &self.area()?.shows {
+            &Shows::Terminal { pane, grid } => Target::Terminal(OnTerminal { pane, grid }),
+            &Shows::Page { pane, .. } => Target::Page(pane),
+            Shows::Dashboard { rows } => rows
+                .iter()
+                .find(|(_, row)| row.contains(self.at))
+                .map_or(Target::Dashboard, |&(pane, _)| Target::Row(pane)),
+        })
+    }
+
     /// The page under the pointer.
     fn under(&self) -> Option<OnPage> {
         let Shows::Page { pane, page } = self.area()?.shows else {
@@ -391,10 +426,16 @@ impl Pointer {
         })
     }
 
-    /// Where the pointer is on the terminal in `pane`, or nothing while that is out of view.
-    fn spot(&self, pane: PaneId) -> Option<Spot> {
+    /// Where the pointer is on a terminal, or nothing while that is out of view.
+    fn spot(&self, on: OnTerminal) -> Option<Spot> {
+        let grid = self.grid(on.pane)?;
+        Some(OnTerminal { grid, ..on }.spot(self.at))
+    }
+
+    /// Where the cells of the terminal in `pane` are, or nothing while that is out of view.
+    fn grid(&self, pane: PaneId) -> Option<CellGrid> {
         self.areas.iter().find_map(|area| match area.shows {
-            Shows::Terminal { pane: id, grid } if id == pane => Some(Spot { at: self.at, grid }),
+            Shows::Terminal { pane: id, grid } if id == pane => Some(grid),
             _ => None,
         })
     }
