@@ -571,7 +571,6 @@ mod tests {
     fn a_column_whose_content_ended_by_itself_does_not_come_back() {
         let (mut app, log, pages) = app_that_brings_back(&[4, 5]);
         open_page(&mut app);
-        *page_states(&pages)[0].url.borrow_mut() = Some(home());
         let (page, _) = pages.borrow().opened[0].clone();
         app.handle(AppEvent::PageClosed { pane: page });
         let (terminal, _) = log.borrow().opened[1];
@@ -615,7 +614,6 @@ mod tests {
     fn a_column_that_cannot_be_brought_back_can_be_tried_again() {
         let (mut app, _log, pages) = app_that_brings_back(&[]);
         open_page(&mut app);
-        *page_states(&pages)[0].url.borrow_mut() = Some(home());
         press(&mut app, CMD, "w");
         pages.borrow_mut().refuse_next_open = true;
         let input = KeyInput {

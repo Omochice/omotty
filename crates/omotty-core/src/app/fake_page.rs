@@ -197,6 +197,7 @@ impl Pages for FakePages {
             return Err(NoPage);
         }
         let (page, state) = FakePage::new(pane, Rc::clone(&self.0));
+        *state.url.borrow_mut() = Some(url.clone());
         let mut log = self.0.borrow_mut();
         log.opened.push((pane, url));
         log.states.push(state);

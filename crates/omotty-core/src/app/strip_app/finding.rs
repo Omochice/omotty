@@ -95,8 +95,8 @@ mod tests {
     use std::rc::Rc;
 
     use crate::app::strip_app::rig::{
-        ALT, App, CMD, app_with, app_with_pages, chord, home, open_page, page_states, press,
-        press_enter, report_cwd, report_status, stroke,
+        ALT, App, CMD, app_with, app_with_pages, chord, open_page, page_states, press, press_enter,
+        report_cwd, report_status, stroke,
     };
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::strip_keys::Modifiers;
@@ -115,7 +115,6 @@ mod tests {
         open_page(&mut app);
         let state = Rc::clone(&page_states(&pages)[0]);
         *state.title.borrow_mut() = Some("Servo".to_owned());
-        *state.url.borrow_mut() = Some(home());
         press(&mut app, ALT, "g");
         assert_eq!(
             found(&app),
