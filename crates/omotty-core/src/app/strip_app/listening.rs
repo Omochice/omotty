@@ -4,6 +4,7 @@ use super::StripApp;
 use crate::app::page_control::Overlay;
 use crate::app::pane::Pane;
 use crate::app::terminal_control::{Reading, TerminalControl};
+use crate::domain::key_input::Key;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::PaneId;
 use crate::domain::strip_keys::{Chord, StripAction};
@@ -42,7 +43,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// A chord of the strip is not, unless a column is looked for, and neither is a key held on from a press that went elsewhere, such as the one that opened the prompt.
     /// To be asked before [`Self::key`] is handed the press.
     pub fn may_be_typed(&self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> bool {
-        self.listener_to(chord) != Listener::Strip && !self.is_left_over(chord, stroke)
+        // An input method keeps the presses it makes use of to itself, such as the first ones of Backspace, which then edits on.
+        let edits_on = !self.pressed.contains_key(&stroke.code)
+            && !matches!(stroke.input.key, Key::Enter | Key::Escape);
+        self.listener_to(chord) != Listener::Strip
+            && (edits_on || !self.is_left_over(chord, stroke))
     }
 
     /// What the keys go to now.
@@ -223,6 +228,28 @@ mod tests {
         press(&mut app, PLAIN, "o");
         assert!(app.prompt_mut().is_some());
         assert_eq!(typed_as(&app, PLAIN, "o"), [true, false]);
+    }
+
+    #[test]
+    fn a_key_whose_press_an_input_method_kept_edits_a_prompt_but_does_not_answer_it() {
+        let (mut app, _log) = app_with(&[]);
+        press(&mut app, ALT, "g");
+        for (key, name, edits) in [
+            (Key::Backspace, "backspace", true),
+            (Key::Enter, "enter", false),
+            (Key::Escape, "escape", false),
+        ] {
+            let unseen = KeyStroke {
+                code: KeyCode(2),
+                ..stroke(KeyInput {
+                    key,
+                    text: None,
+                    modifiers: PLAIN,
+                })
+            };
+            let typed = app.may_be_typed(Some(chord(PLAIN, name)), &held(&unseen));
+            assert_eq!(typed, edits, "{name}");
+        }
     }
 
     #[test]
