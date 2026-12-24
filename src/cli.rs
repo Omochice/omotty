@@ -135,13 +135,20 @@ pub fn browse(address: &OsString) -> anyhow::Result<ExitCode> {
         let request = Request::OpenPage {
             url: url.to_owned(),
         };
-        match put(request) {
-            Ok(Asked::Done { .. }) => return Ok(ExitCode::SUCCESS),
-            Ok(Asked::Refused(reason)) => anyhow::bail!(reason),
-            Ok(Asked::NobodyThere) | Err(_) => {}
+        if is_shown(put(request))? {
+            return Ok(ExitCode::SUCCESS);
         }
     }
     default_browser::hand_over(address)
+}
+
+/// Whether the page is open next to the terminal, going by what became of asking for it.
+fn is_shown(asked: anyhow::Result<Asked>) -> anyhow::Result<bool> {
+    match asked {
+        Ok(Asked::Done { .. }) => Ok(true),
+        Ok(Asked::Refused(reason)) => anyhow::bail!(reason),
+        Ok(Asked::NobodyThere) | Err(_) => Ok(false),
+    }
 }
 
 fn put(request: Request) -> anyhow::Result<Asked> {
