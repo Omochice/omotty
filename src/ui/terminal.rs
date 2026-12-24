@@ -216,6 +216,15 @@ impl Terminal for TerminalPane {
     fn keep_screen(&mut self) {
         self.session.keep_screen();
     }
+
+    fn keep_history(&mut self) {
+        self.session.keep_history();
+    }
+
+    fn take_up_history(&mut self) {
+        self.session.take_up_history();
+        self.forget_kept();
+    }
 }
 
 impl TerminalPane {

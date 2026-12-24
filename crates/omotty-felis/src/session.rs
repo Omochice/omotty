@@ -46,6 +46,10 @@ pub struct Session {
     history: Slot<ReadHistory>,
     /// What the terminal goes on with, once it goes on without the session.
     kept: Option<Kept>,
+    /// The history to go on with, whose rows are as wide as they came.
+    keeping: Slot<Arc<History>>,
+    /// Whether that is still awaited, and with it all there is to read.
+    awaited: bool,
     /// Where the scrolling asked for so far leads, which the shadow screen shows only once the daemon has answered.
     intent: Cell<ViewportIntent>,
 }
@@ -99,6 +103,8 @@ impl Session {
             pane,
             history: Slot::default(),
             kept: None,
+            keeping: Slot::default(),
+            awaited: false,
             intent: Cell::default(),
         }
     }
@@ -169,6 +175,39 @@ impl Session {
         self.kept = Some(kept);
     }
 
+    /// Goes on with the screen as [`Self::keep_screen`] does, and reads everything the session showed for [`Self::take_up_history`], telling with an event whether that worked out.
+    ///
+    /// Nothing is read of a session the daemon has not named yet.
+    pub fn keep_history(&mut self) {
+        self.keep_screen();
+        // One read for copy mode may lack what the program printed last.
+        self.forget_history();
+        let Some(session) = self.id() else {
+            return;
+        };
+        self.awaited = true;
+        let cols = self.shadow().screen().cols();
+        let (slot, events, pane) = (self.keeping.clone(), Arc::clone(&self.events), self.pane);
+        self.runtime.spawn(async move {
+            let read = History::read(session, cols).await;
+            let read = read.map(|history| slot.put(Arc::new(history)));
+            let _ = events.send(AppEvent::HistoryKept {
+                pane,
+                session,
+                read: read.map_err(|err| format!("{err:#}")),
+            });
+        });
+    }
+
+    /// Goes on with the history that [`Self::keep_history`] read, if it could be read.
+    pub fn take_up_history(&mut self) {
+        self.awaited = false;
+        let under = usize::try_from(self.shadow().viewport()).unwrap_or(usize::MAX);
+        if let (Some(kept), Some(history)) = (&mut self.kept, self.keeping.take()) {
+            kept.take_up(history, under);
+        }
+    }
+
     /// What the terminal goes on with, or `None` while it follows its session.
     pub fn kept(&self) -> Option<&Kept> {
         self.kept.as_ref()
@@ -223,8 +262,11 @@ impl Session {
 
     /// Reads everything the session showed, announcing it with an event once [`Self::take_history`] has it.
     ///
-    /// A history that cannot be read is logged and never announced.
+    /// A history that cannot be read is logged and never announced, and neither is one asked for while [`Self::keep_history`] is at it.
     pub fn read_history(&self) {
+        if self.awaited {
+            return;
+        }
         let (slot, events, pane) = (self.history.clone(), Arc::clone(&self.events), self.pane);
         if let Some(kept) = &self.kept {
             let rows = Arc::clone(kept.rows());

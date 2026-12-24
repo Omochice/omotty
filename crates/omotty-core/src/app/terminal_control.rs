@@ -224,6 +224,13 @@ impl TerminalControl {
         }
     }
 
+    /// Has copy mode go on over what `terminal` kept of its session, unless it has everything the terminal showed already.
+    pub fn history_kept(&mut self, terminal: &mut impl Terminal) {
+        if self.copy_mode().is_some_and(|mode| !mode.is_whole()) {
+            terminal.read_history();
+        }
+    }
+
     /// Notes that the terminal lost its session, whose last screen it goes on showing.
     pub fn lose(&mut self, lost: Lost) {
         self.lost = Some(lost);
@@ -351,6 +358,10 @@ mod tests {
         }
 
         fn keep_screen(&mut self) {}
+
+        fn keep_history(&mut self) {}
+
+        fn take_up_history(&mut self) {}
 
         fn set_font_size(&mut self, _: FontSize) {}
     }
@@ -862,6 +873,28 @@ mod tests {
         let up = Some(TerminalAction::Scroll(Scroll::StepUp));
         assert_eq!(rig.press(up, &typed("y", ALT)), Ok(Pressed::Scrolled));
         assert_eq!(*rig.terminal.scrolled.borrow(), [Scroll::StepUp]);
+    }
+
+    #[test]
+    fn copy_mode_goes_on_over_the_history_kept_when_the_command_ended_under_it() {
+        let mut rig = rig(two_rows());
+        rig.enter();
+        rig.control.history_kept(&mut rig.terminal);
+        assert_eq!(rig.terminal.reads.get(), 2);
+        rig.terminal.history = Some(History {
+            text: two_rows(),
+            below: 0,
+        });
+        rig.control.history_read(&mut rig.terminal);
+        rig.control.history_kept(&mut rig.terminal);
+        assert_eq!(rig.terminal.reads.get(), 2);
+    }
+
+    #[test]
+    fn a_history_kept_is_not_read_for_a_copy_mode_that_is_off() {
+        let mut rig = rig(two_rows());
+        rig.control.history_kept(&mut rig.terminal);
+        assert_eq!(rig.terminal.reads.get(), 0);
     }
 
     #[test]

@@ -154,6 +154,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Hands the content of a closed column back to the adapter that opened it.
     pub(super) fn release(&mut self, closed: Pane<T::Terminal, P::Page>) {
         match closed {
+            Pane::Terminal { ref origin, .. } if let Some(session) = origin.unread => {
+                self.terminals.destroy(session);
+            }
             // A lost session is left alone: it is gone already, or another window may have taken it over.
             Pane::Terminal { ref control, .. } if control.lost().is_some() => {}
             Pane::Terminal { .. } if let Some(session) = closed.session() => {
