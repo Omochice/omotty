@@ -18,7 +18,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.follow_focus();
     }
 
-    /// Selects the row of the dashboard that stands for the column named `pane`.
+    /// Selects the row of the dashboard that stands for the terminal named `pane`.
     pub fn select_on_dashboard(&mut self, pane: PaneId) {
         self.dashboard.select(pane);
     }
