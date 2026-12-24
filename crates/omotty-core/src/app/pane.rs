@@ -82,6 +82,8 @@ impl<V: Terminal, W: Page> Pane<V, W> {
 pub struct Origin {
     /// The session the terminal was to attach to.
     pub(super) session: Option<u128>,
+    /// Whether the daemon did not have that session any more when the window started.
+    pub(super) gone_before: bool,
     /// The command the session runs in place of a shell, as a program asked for.
     pub(super) command: Option<Command>,
     /// Whether the command has ended, which leaves nothing to come back to.
@@ -130,9 +132,14 @@ impl Origin {
             .map(String::as_str)
             .collect();
         let command = display_text::line(&words.join(" ")).unwrap_or_else(|| "it".to_owned());
+        let reason = if self.gone_before {
+            // Both, because the daemon forgets a session that ended while no window showed it, and every session when it ends itself.
+            "the command ended, or the daemon did"
+        } else {
+            &lost.reason
+        };
         Some(format!(
-            "the session is gone: {} · Enter runs {command} again · Escape starts a new shell",
-            lost.reason
+            "the session is gone: {reason} · Enter runs {command} again · Escape starts a new shell"
         ))
     }
 }
