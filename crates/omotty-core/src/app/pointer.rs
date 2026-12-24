@@ -1256,6 +1256,16 @@ mod tests {
     }
 
     #[test]
+    fn a_file_whose_name_could_press_keys_is_not_typed() {
+        let mut rig = rig();
+        rig.app.focus_pane(rig.terminals[0]);
+        for path in ["/tmp/a\u{15}b\r", "/tmp/a\nb", "/tmp/\u{1b}[201~b"] {
+            assert!(!rig.app.drop_file(path), "{path:?}");
+        }
+        assert_eq!(rig.calls(), []);
+    }
+
+    #[test]
     fn a_page_hears_of_the_wheel_and_the_dashboard_does_not() {
         let mut rig = rig();
         let on_page = OnPage {

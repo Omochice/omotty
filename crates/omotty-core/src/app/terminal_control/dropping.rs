@@ -10,8 +10,10 @@ impl TerminalControl {
     ///
     /// A terminal held still for reading goes on, so that the path shows.
     /// One without its session has nothing to type into.
+    /// A path with control characters in it is not typed.
     pub fn drop_file(&mut self, terminal: &impl Terminal, path: &str) -> bool {
-        if self.lost.is_some() {
+        // Quoting does not help against those, as a shell that does not tell a paste from typing takes them for keys, such as the one that clears the line, before it reads any quotes.
+        if self.lost.is_some() || path.contains(char::is_control) {
             return false;
         }
         self.leave();
