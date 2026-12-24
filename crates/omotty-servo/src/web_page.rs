@@ -64,8 +64,6 @@ pub struct WebPage {
     /// The texture wgpu reads the page from, and the surface generation it was made from.
     texture: Option<(u64, wgpu::Texture)>,
     size: PhysicalSize<u32>,
-    /// The address the page was opened with, or nothing when another page opened it.
-    opened_with: Option<Url>,
 }
 
 /// What a page shares with the delegate that Servo reports to.
@@ -73,6 +71,8 @@ pub struct WebPage {
 pub(crate) struct Shared {
     pub frame_ready: Rc<Cell<bool>>,
     pub title: Rc<RefCell<Option<String>>>,
+    /// The address the page was opened with, or nothing when another page opened it.
+    pub opened_with: Rc<RefCell<Option<Url>>>,
     /// The text input that holds the focus, while one does.
     pub editing: Rc<Cell<Option<EmbedderControlId>>>,
     /// Whether an element the page made editable holds the focus, as last asked of the page.
@@ -102,16 +102,13 @@ impl WebPage {
             context,
             texture: None,
             size,
-            opened_with: None,
         }
     }
 
     /// The page as opened with `url`, which it is on its way to until Servo has an address for it.
     pub(crate) fn opened_with(self, url: Url) -> Self {
-        Self {
-            opened_with: Some(url),
-            ..self
-        }
+        *self.shared.opened_with.borrow_mut() = Some(url);
+        self
     }
 
     /// Hands over the page this one asks for, if it still does.
@@ -273,7 +270,9 @@ impl Page for WebPage {
     }
 
     fn url(&self) -> Option<Url> {
-        self.webview.url().or_else(|| self.opened_with.clone())
+        self.webview
+            .url()
+            .or_else(|| self.shared.opened_with.borrow().clone())
     }
 
     fn load(&self, url: Url) {
