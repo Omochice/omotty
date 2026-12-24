@@ -15,7 +15,6 @@ use crate::domain::key_input::{Key, reaches_program};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::scroll::Scroll;
 use crate::domain::terminal_keys::TerminalAction;
-use crate::domain::text_search::Direction;
 use crate::domain::wheel::WheelRemainder;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Url;
@@ -142,8 +141,7 @@ impl TerminalControl {
             Some(TerminalAction::Search) => {
                 self.start_copy_mode(terminal);
                 if let Some(copying) = self.copying_mut() {
-                    // What is looked for from the end of the text can only be above.
-                    copying.ask(Direction::Up);
+                    copying.ask_from_below();
                 }
                 Pressed::EnteredCopyMode
             }
@@ -276,6 +274,7 @@ mod tests {
     use crate::domain::screen_text::{RowSpan, ScreenText};
     use crate::domain::scroll::PromptJump;
     use crate::domain::strip_keys::{ALT, CMD, Modifiers};
+    use crate::domain::text_search::Direction;
     use crate::port::terminals::{History, Modes, PagerKey};
 
     #[derive(Default)]
@@ -510,6 +509,39 @@ mod tests {
         rig.control.history_read(&mut rig.terminal);
         assert_eq!(rig.control.copy_mode().map(CopyMode::top), Some(0));
         assert_eq!(rig.control.notice(), None);
+    }
+
+    /// Looks for `text` with the search a chord starts, and returns where that gets: the first row shown of the history and the cursor on screen.
+    fn sought(rig: &mut Rig, text: &str) -> (usize, Option<RowSpan>) {
+        let _ = rig.press(Some(TerminalAction::Search), &typed("f", CMD));
+        let copying = rig.control.copying_mut().unwrap();
+        copying.prompt_mut().unwrap().1.push_str(text);
+        copying.submit_prompt();
+        rig.control.history_read(&mut rig.terminal);
+        let top = rig.control.copy_mode().map(CopyMode::top);
+        (top.unwrap(), rig.cursor())
+    }
+
+    #[test]
+    fn a_search_looks_up_from_the_last_row_on_screen_wherever_the_cursor_of_the_program_is() {
+        let rows = ["ab", "x", "ab", "y", "ab", "z", "ab"].map(hard);
+        for (below, text, found) in [
+            (0, "ab", (4, cursor_at(2, 0))),
+            (1, "ab", (3, cursor_at(1, 0))),
+            (2, "ab", (2, cursor_at(2, 0))),
+            // Above the screen, and so found once the history is there.
+            (1, "x", (0, cursor_at(1, 0))),
+            // Below the screen alone, which is where the search gets last.
+            (3, "z", (4, cursor_at(1, 0))),
+        ] {
+            let shown = 4 - below..7 - below;
+            let mut rig = rig(screen(4, &rows[shown]));
+            rig.terminal.history = Some(History {
+                text: screen(4, &rows),
+                below,
+            });
+            assert_eq!(sought(&mut rig, text), found, "{below} {text}");
+        }
     }
 
     #[test]

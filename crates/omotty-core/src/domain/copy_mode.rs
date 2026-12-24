@@ -97,6 +97,15 @@ struct Search {
     outcome: Outcome,
 }
 
+/// Where a search sets out from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchStart {
+    /// The cursor, leaving a match under it aside.
+    Cursor,
+    /// Right below the last row on screen.
+    BelowScreen,
+}
+
 /// How the last step of a search went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
@@ -105,7 +114,7 @@ enum Outcome {
     /// There is none.
     Missing,
     /// There is none on the way so far, which may be longer than the text.
-    Awaited(Direction),
+    Awaited(SearchStart, Direction),
 }
 
 /// What Vim tells words apart by.
@@ -192,11 +201,11 @@ impl CopyMode {
         // The program may have written over the screen since, and left the middle of a wide character under the cursor.
         self.cursor = self.lead(self.cursor.row, self.cursor.col);
         if let Some(Search {
-            outcome: Outcome::Awaited(direction),
+            outcome: Outcome::Awaited(start, direction),
             ..
         }) = self.search
         {
-            self.step(direction);
+            self.step(start, direction);
         }
     }
 
@@ -292,29 +301,29 @@ impl CopyMode {
         self.top = self.top.clamp(bottom_at_cursor, row);
     }
 
-    /// Goes to the closest match of `pattern` in `direction`, which the matches after it are looked for in as well.
+    /// Goes to the closest match of `pattern` in `direction` from `start`, which the matches after it are looked for in as well.
     ///
     /// Past the last match the search goes on from the other end, as Vim's `wrapscan` has it, but not before the text is whole.
-    pub fn search(&mut self, pattern: Pattern, direction: Direction) {
+    pub fn search(&mut self, start: SearchStart, pattern: Pattern, direction: Direction) {
         self.search = Some(Search {
             pattern,
             direction,
             outcome: Outcome::Settled,
         });
-        self.step(direction);
+        self.step(start, direction);
     }
 
     /// Goes to the next match of the last search, as `n` does, staying put when nothing was looked for.
     pub fn next_match(&mut self) {
         if let Some(Search { direction, .. }) = self.search {
-            self.step(direction);
+            self.step(SearchStart::Cursor, direction);
         }
     }
 
     /// Goes to the match before, as `N` does, staying put when nothing was looked for.
     pub fn previous_match(&mut self) {
         if let Some(Search { direction, .. }) = self.search {
-            self.step(direction.opposite());
+            self.step(SearchStart::Cursor, direction.opposite());
         }
     }
 
@@ -338,18 +347,25 @@ impl CopyMode {
         spans
     }
 
-    fn step(&mut self, direction: Direction) {
+    fn step(&mut self, start: SearchStart, direction: Direction) {
+        let from = match start {
+            SearchStart::Cursor => self.cursor,
+            SearchStart::BelowScreen => Position {
+                row: self.top + self.height,
+                col: 0,
+            },
+        };
         let Some(search) = &mut self.search else {
             return;
         };
         let next = |from| search.pattern.next(&self.text, from, direction);
-        let found = next(Some(self.cursor));
+        let found = next(Some(from));
         // Not from the other end of the screen alone, which would pass over what the history has on the way there.
         let found = found.or_else(|| self.whole.then(|| next(None)).flatten());
         search.outcome = match found {
             Some(_) => Outcome::Settled,
             None if self.whole => Outcome::Missing,
-            None => Outcome::Awaited(direction),
+            None => Outcome::Awaited(start, direction),
         };
         self.land(found);
         // In the middle rather than at the edge, because what stands around a match is what tells whether it is the one.
@@ -896,7 +912,7 @@ mod tests {
     #[test]
     fn a_search_goes_from_match_to_match_and_takes_the_screen_along() {
         let mut mode = turns();
-        mode.search(pattern("a"), Direction::Up);
+        mode.search(SearchStart::Cursor, pattern("a"), Direction::Up);
         assert_eq!((mode.top(), place(&mode)), (7, at(1, 1)));
         mode.next_match();
         assert_eq!((mode.top(), place(&mode)), (5, at(1, 1)));
@@ -907,7 +923,7 @@ mod tests {
     #[test]
     fn past_the_last_match_the_search_goes_on_from_the_other_end() {
         let mut mode = turns();
-        mode.search(pattern("a"), Direction::Down);
+        mode.search(SearchStart::Cursor, pattern("a"), Direction::Down);
         assert_eq!((mode.top(), place(&mode)), (0, at(0, 1)));
         mode.previous_match();
         assert_eq!((mode.top(), place(&mode)), (7, at(1, 1)));
@@ -916,17 +932,17 @@ mod tests {
     #[test]
     fn a_search_that_finds_nothing_leaves_the_cursor_and_says_so() {
         let mut mode = turns();
-        mode.search(pattern("c"), Direction::Up);
+        mode.search(SearchStart::Cursor, pattern("c"), Direction::Up);
         assert_eq!((mode.top(), place(&mode)), (7, at(2, 0)));
         assert!(mode.misses());
-        mode.search(pattern("b"), Direction::Up);
+        mode.search(SearchStart::Cursor, pattern("b"), Direction::Up);
         assert!(!mode.misses());
     }
 
     #[test]
     fn moving_the_cursor_gives_up_a_search_that_found_nothing() {
         let mut mode = mode_at(screen(2, &[hard("8"), hard("9")]), at(1, 0));
-        mode.search(pattern("3"), Direction::Up);
+        mode.search(SearchStart::Cursor, pattern("3"), Direction::Up);
         mode.go(Up);
         assert!(!mode.misses());
         mode.widen(numbered(10), 0);
@@ -936,7 +952,7 @@ mod tests {
     #[test]
     fn a_search_that_leaves_the_screen_goes_on_once_the_history_is_there() {
         let mut mode = mode_at(screen(2, &[hard("8"), hard("9")]), at(0, 0));
-        mode.search(pattern("9"), Direction::Up);
+        mode.search(SearchStart::Cursor, pattern("9"), Direction::Up);
         assert_eq!(place(&mode), at(0, 0));
         assert!(mode.misses());
         let mut history = numbered(8);
@@ -951,7 +967,7 @@ mod tests {
     fn the_selection_reaches_to_the_match() {
         let mut mode = turns();
         mode.toggle_selection(SelectionKind::Characters);
-        mode.search(pattern("a"), Direction::Up);
+        mode.search(SearchStart::Cursor, pattern("a"), Direction::Up);
         assert_eq!(mode.selected_text().as_deref(), Some("a\nx"));
     }
 
@@ -961,7 +977,7 @@ mod tests {
         assert_eq!(mode.matches(), []);
         mode.next_match();
         assert_eq!(place(&mode), at(2, 0));
-        mode.search(pattern("a"), Direction::Up);
+        mode.search(SearchStart::Cursor, pattern("a"), Direction::Up);
         assert_eq!(mode.matches(), [span(1, 1, 1)]);
     }
 

@@ -79,7 +79,7 @@ impl CopyMode {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Motion, SelectionKind};
+    use super::super::{Motion, SearchStart, SelectionKind};
     use super::*;
     use crate::domain::screen_text::tests::{at, hard, screen, soft};
     use crate::domain::screen_text::{RowSpan, ScreenText};
@@ -114,7 +114,11 @@ mod tests {
         ];
         for uses_pointer in uses {
             let mut mode = on_the_last_rows();
-            mode.search(Pattern::new("zz").unwrap(), Direction::Up);
+            mode.search(
+                SearchStart::Cursor,
+                Pattern::new("zz").unwrap(),
+                Direction::Up,
+            );
             assert!(mode.misses());
             uses_pointer(&mut mode);
             assert!(!mode.misses());

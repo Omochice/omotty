@@ -1,6 +1,6 @@
 //! Copy mode as the user works it, by keys alone.
 
-use crate::domain::copy_mode::CopyMode;
+use crate::domain::copy_mode::{CopyMode, SearchStart};
 use crate::domain::copy_mode_keys::{CopyCommand, CopyKeys};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::screen_text::ScreenText;
@@ -19,6 +19,7 @@ pub struct Copying {
 /// A line of text being typed to look for.
 #[derive(Debug)]
 struct SearchPrompt {
+    start: SearchStart,
     direction: Direction,
     text: String,
 }
@@ -91,9 +92,20 @@ impl Copying {
         Ok(After::Leave)
     }
 
-    /// Asks for text to look for in `direction`.
+    /// Asks for text to look for in `direction` from the cursor.
     pub fn ask(&mut self, direction: Direction) {
+        self.ask_from(SearchStart::Cursor, direction);
+    }
+
+    /// Asks for text to look for upwards from below the screen, so that all of what is shown comes first.
+    // For a search nobody has put the cursor anywhere for: it is where the program has its own, or in the corner of a terminal scrolled back.
+    pub fn ask_from_below(&mut self) {
+        self.ask_from(SearchStart::BelowScreen, Direction::Up);
+    }
+
+    fn ask_from(&mut self, start: SearchStart, direction: Direction) {
         self.prompt = Some(SearchPrompt {
+            start,
             direction,
             text: String::new(),
         });
@@ -113,11 +125,16 @@ impl Copying {
 
     /// Looks for the text typed and stops asking for more; without any text nothing is looked for.
     pub fn submit_prompt(&mut self) {
-        let Some(SearchPrompt { direction, text }) = self.prompt.take() else {
+        let Some(SearchPrompt {
+            start,
+            direction,
+            text,
+        }) = self.prompt.take()
+        else {
             return;
         };
         if let Some(pattern) = Pattern::new(&text) {
-            self.mode.search(pattern, direction);
+            self.mode.search(start, pattern, direction);
         }
     }
 
