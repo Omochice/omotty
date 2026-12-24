@@ -112,7 +112,13 @@ enum Outcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
     Blank,
-    /// Letters, digits and underscores.
+    // Japanese puts no blanks between words, and a change of script is the nearest thing to the end of one.
+    Hiragana,
+    Katakana,
+    Ideograph,
+    Hangul,
+    Emoji,
+    /// Letters of any other script, digits and underscores.
     Word,
     /// Anything else that is not blank.
     Punctuation,
@@ -589,10 +595,21 @@ fn class(cell: Option<&TextCell>) -> Class {
     let Some(TextCell::Char(text)) = cell else {
         return Class::Blank;
     };
-    match text.chars().next() {
-        Some(c) if c == '_' || c.is_alphanumeric() => Class::Word,
-        Some(c) if !c.is_whitespace() => Class::Punctuation,
-        _ => Class::Blank,
+    let Some(first) = text.chars().next() else {
+        return Class::Blank;
+    };
+    match first {
+        '\u{3040}'..='\u{309f}' => Class::Hiragana,
+        '\u{30a0}'..='\u{30ff}' => Class::Katakana,
+        '\u{3300}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}' => {
+            Class::Ideograph
+        }
+        '\u{ac00}'..='\u{d7a3}' => Class::Hangul,
+        // Those of the older blocks are left with the punctuation, as they lie scattered among symbols that are none.
+        '\u{1f000}'..='\u{1faff}' => Class::Emoji,
+        c if c == '_' || c.is_alphanumeric() => Class::Word,
+        c if c.is_whitespace() => Class::Blank,
+        _ => Class::Punctuation,
     }
 }
 
@@ -676,6 +693,20 @@ mod tests {
         mode.toggle_selection(SelectionKind::Characters);
         assert_eq!(mode.cursor(), span(0, 0, 0));
         assert_eq!(mode.selected_text().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn words_end_where_the_script_changes() {
+        let text = screen(24, &[hard("設定ファイルを読む한글ab👍!")]);
+        let starts = [0, 4, 12, 14, 16, 18, 20, 22, 23];
+        let starts = starts.map(|col| at(0, col));
+        assert_eq!(trail(&text, starts[0], NextWord, 8), starts[1..]);
+        let back: Vec<_> = starts[..8].iter().rev().copied().collect();
+        assert_eq!(trail(&text, starts[8], PreviousWord, 8), back);
+        assert_eq!(
+            trail(&text, starts[0], WordEnd, 3),
+            [at(0, 2), at(0, 10), at(0, 12)]
+        );
     }
 
     #[test]
@@ -1020,7 +1051,7 @@ mod tests {
 
     #[test]
     fn w_takes_a_word_across_the_blank_a_wide_character_left_at_the_edge_as_one() {
-        let text = screen(4, &[hard("abc"), soft("字字"), hard("d")]);
+        let text = screen(5, &[hard("字字"), soft("字字"), hard("d")]);
         assert_eq!(trail(&text, at(0, 0), NextWord, 1), vec![at(2, 0)]);
     }
 
