@@ -25,6 +25,13 @@ impl Notifier for SystemNotifier {
 
 #[cfg(target_os = "macos")]
 fn command(notification: &Notification) -> Command {
+    let Notification { title, body } = notification;
+    // Without a body, blank ones included, macOS puts the title in its place and the name of the script editor on top.
+    let (title, body) = if body.is_empty() {
+        ("omotty", title)
+    } else {
+        (title.as_str(), body)
+    };
     let mut command = Command::new("/usr/bin/osascript");
     // The text goes in as arguments rather than into the script, because it holds what programs said and would be run there.
     command.args([
@@ -35,8 +42,8 @@ fn command(notification: &Notification) -> Command {
         "-e",
         "end run",
         "--",
-        &notification.title,
-        &notification.body,
+        title,
+        body,
     ]);
     command
 }
@@ -51,4 +58,32 @@ fn command(notification: &Notification) -> Command {
         &notification.body,
     ]);
     command
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// The title and the body that macOS is handed for a notification of `title` and `body`.
+    fn handed_over(title: &str, body: &str) -> Vec<String> {
+        let command = command(&Notification {
+            title: title.to_owned(),
+            body: body.to_owned(),
+        });
+        let words = command.get_args().skip_while(|arg| *arg != "--").skip(1);
+        words.map(|arg| arg.to_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_notification_keeps_its_title_over_its_body() {
+        assert_eq!(handed_over("make", "build done"), ["make", "build done"]);
+    }
+
+    #[test]
+    fn a_notification_of_only_a_title_goes_under_the_name_of_the_app() {
+        assert_eq!(
+            handed_over("claude waits for you", ""),
+            ["omotty", "claude waits for you"]
+        );
+    }
 }
