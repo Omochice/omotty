@@ -28,6 +28,8 @@ pub(super) struct Edit {
 /// A text that a page was given and has not answered for.
 pub(super) struct Written {
     page: PaneId,
+    /// The request the field was read for, which the answer names.
+    request: FieldRequest,
     draft: Draft,
     text: String,
 }
@@ -145,14 +147,19 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             draft,
             ..
         } = edit;
-        // Settled first, as an answer does not say which text it is for, and the clipboard holds only one when the page closes.
-        if let Some(earlier) = self.take_written(page) {
+        // Settled first, as the clipboard holds only one when the page closes.
+        if let Some(earlier) = self.take_written(|text| text.page == page) {
             self.leave_on_clipboard(
                 earlier,
                 "the page may not have taken the text before this one",
             );
         }
-        let written = Written { page, draft, text };
+        let written = Written {
+            page,
+            request,
+            draft,
+            text,
+        };
         let view = self.workspace.panes().find_map(|item| match item {
             Pane::Page { id, view, .. } if *id == page => Some(view),
             _ => None,
@@ -166,9 +173,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
     }
 
-    /// Lets go of the text `page` was given when the page has it, and leaves it where the user finds it otherwise.
-    pub(super) fn field_written(&mut self, page: PaneId, outcome: FieldOutcome) {
-        let Some(written) = self.take_written(page) else {
+    /// Lets go of the text a page was given for the field read for `request` when the page has it, and leaves it where the user finds it otherwise.
+    ///
+    /// An answer for a text that was settled without it is ignored.
+    pub(super) fn field_written(&mut self, request: FieldRequest, outcome: FieldOutcome) {
+        let Some(written) = self.take_written(|text| text.request == request) else {
             return;
         };
         match outcome {
@@ -184,14 +193,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Leaves the text that `page` was closed without answering for where the user finds it.
     pub(super) fn page_gone(&mut self, page: PaneId) {
-        if let Some(written) = self.take_written(page) {
+        if let Some(written) = self.take_written(|text| text.page == page) {
             self.leave_on_clipboard(written, PAGE_GONE);
         }
     }
 
-    /// Takes out the text `page` was given and has not answered for, of which there is one at most.
-    fn take_written(&mut self, page: PaneId) -> Option<Written> {
-        let at = self.written.iter().position(|text| text.page == page)?;
+    /// Takes out the `wanted` text that no page has answered for yet, of which every page has one at most.
+    fn take_written(&mut self, wanted: impl Fn(&Written) -> bool) -> Option<Written> {
+        let at = self.written.iter().position(wanted)?;
         Some(self.written.remove(at))
     }
 
@@ -322,10 +331,14 @@ mod tests {
             });
         }
 
-        /// Has the page answer what became of the text it was given.
+        /// Has the page answer what became of the text it was given last.
         fn answer(&mut self, outcome: FieldOutcome) {
-            let pane = self.page;
-            self.app.handle(AppEvent::FieldWritten { pane, outcome });
+            self.answer_for(self.app.field_request, outcome);
+        }
+
+        /// Has the page answer what became of the text it was given for `request`.
+        fn answer_for(&mut self, request: FieldRequest, outcome: FieldOutcome) {
+            self.app.handle(AppEvent::FieldWritten { request, outcome });
         }
 
         /// Ends the editor after it saved `text`.
@@ -558,6 +571,23 @@ mod tests {
         let pane = editing.page;
         editing.app.handle(AppEvent::PageClosed { pane });
         assert_eq!(editing.clipboard.borrow().copied, ["first"]);
+    }
+
+    #[test]
+    fn a_late_answer_for_a_text_settles_no_newer_one() {
+        let mut editing = beside_a_field();
+        let mut requests = Vec::new();
+        for text in ["first", "second"] {
+            press(&mut editing.app, ALT, "e");
+            requests.push(editing.app.field_request);
+            editing.read(Some("old"));
+            editing.end(text, false);
+        }
+        editing.answer_for(requests[0], FieldOutcome::Taken);
+        assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
+        editing.answer_for(requests[1], FieldOutcome::Refused);
+        assert_eq!(editing.clipboard.borrow().copied, ["first", "second"]);
+        assert_eq!(editing.editor.borrow().discarded, [draft(1), draft(2)]);
     }
 
     #[test]

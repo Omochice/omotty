@@ -76,10 +76,10 @@ pub enum AppEvent {
         /// The text of the field, or `None` when nothing that can be edited as text has the focus.
         text: Option<String>,
     },
-    /// The page in column `pane` was given a text for the field read last.
+    /// A page was given a text for one of its fields.
     FieldWritten {
-        /// The column of the page.
-        pane: PaneId,
+        /// The request the field was read for.
+        request: FieldRequest,
         /// What became of the text.
         outcome: FieldOutcome,
     },
