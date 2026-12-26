@@ -24,11 +24,7 @@ pub fn screen_text(screen: &ScreenBuffer) -> ScreenText {
 
 fn written_cells(screen: &ScreenBuffer, row: u16) -> Vec<TextCell> {
     let mut cells: Vec<TextCell> = (0..screen.cols())
-        .map(|col| {
-            screen
-                .cell(row, col)
-                .map_or(TextCell::Blank, |cell| text_cell(screen, cell.grapheme))
-        })
+        .map(|col| text_cell(screen, row, col))
         .collect();
     let written = cells.iter().rposition(|cell| *cell != TextCell::Blank);
     cells.truncate(written.map_or(0, |last| last + 1));
@@ -37,22 +33,43 @@ fn written_cells(screen: &ScreenBuffer, row: u16) -> Vec<TextCell> {
     cells
 }
 
-fn text_cell(screen: &ScreenBuffer, grapheme: Grapheme) -> TextCell {
-    match grapheme {
+fn text_cell(screen: &ScreenBuffer, row: u16, col: u16) -> TextCell {
+    let Some(cell) = screen.cell(row, col) else {
+        return TextCell::Blank;
+    };
+    match cell.grapheme {
         Grapheme::Empty => TextCell::Blank,
         Grapheme::Ascii(byte) => TextCell::Char(char::from(byte).to_string()),
         Grapheme::Char(character) => TextCell::Char(character.to_string()),
         Grapheme::Cluster(id) => {
             TextCell::Char(screen.cluster_str(id).unwrap_or_default().to_owned())
         }
+        Grapheme::Spacer => TextCell::Spacer,
         // An OSC 66 sized character's other cells too, as the cursor should no more rest on them than on a wide character's second half.
-        Grapheme::Spacer | Grapheme::SizedSpacer => TextCell::Spacer,
+        Grapheme::SizedSpacer if is_reached_from_the_left(screen, row, col) => TextCell::Spacer,
+        // Not led back to the character in a row above, as a selection goes by rows and would hold the character once for every row it is tall.
+        // More would not last in copy mode anyway, as the daemon sends the history that soon takes the place of the screen without any sizing.
+        Grapheme::SizedSpacer => TextCell::Blank,
     }
+}
+
+/// Whether the sized character that takes up the cell starts on `row` rather than above it.
+fn is_reached_from_the_left(screen: &ScreenBuffer, row: u16, col: u16) -> bool {
+    // By value, as the daemon's client gives every cell a handle of its own.
+    let sizing = screen.cell_sizing(row, col);
+    (0..col)
+        .rev()
+        .take_while(|&col| screen.cell_sizing(row, col) == sizing)
+        .filter_map(|col| screen.cell(row, col))
+        .any(|cell| !matches!(cell.grapheme, Grapheme::Spacer | Grapheme::SizedSpacer))
 }
 
 #[cfg(test)]
 mod tests {
-    use felis_grid::Grid;
+    use felis_client_core::ShadowScreen;
+    use felis_grid::{Cell, Grid, RowEncode, encode_row};
+    use felis_protocol::RowPayload;
+    use felis_protocol::messages::GridMsg;
     use omotty_core::domain::screen_text::{Position, TextCell, TextRow};
 
     use super::*;
@@ -61,6 +78,31 @@ mod tests {
         let mut grid = Grid::new(rows, cols);
         felis_vt::Parser::new().advance(&mut grid, bytes);
         grid
+    }
+
+    /// `grid` as the daemon passes it on to a client.
+    fn mirrored(grid: &Grid) -> ShadowScreen {
+        let screen = grid.screen();
+        let rows = (0..screen.rows())
+            .map(|row| {
+                let cells: Vec<Cell> = (0..screen.cols())
+                    .filter_map(|col| screen.cell(row, col).copied())
+                    .collect();
+                let encoded = encode_row(
+                    RowEncode {
+                        cells: &cells,
+                        pad_to: cells.len(),
+                        sized_cells: &screen.row_sized_cells(row),
+                        soft_wrap_continued: false,
+                    },
+                    screen.style_table(),
+                );
+                (row, RowPayload(encoded.unwrap()))
+            })
+            .collect();
+        let mut mirror = ShadowScreen::new(screen.rows(), screen.cols());
+        mirror.apply(&GridMsg::RowDelta { rows }).unwrap();
+        mirror
     }
 
     fn char(text: &str) -> TextCell {
@@ -96,6 +138,23 @@ mod tests {
             text.rows[0].cells,
             vec![char("字"), TextCell::Spacer, char("b")]
         );
+    }
+
+    #[test]
+    fn a_scaled_character_reaches_over_the_cells_of_its_own_row_alone() {
+        let grid = grid_with(3, 6, b"\r\na\x1b[1;2H\x1b]66;s=2;XY\x07");
+        let text = screen_text(mirrored(&grid).screen());
+        assert_eq!(
+            text.rows[0].cells,
+            vec![
+                TextCell::Blank,
+                char("X"),
+                TextCell::Spacer,
+                char("Y"),
+                TextCell::Spacer
+            ]
+        );
+        assert_eq!(text.rows[1].cells, vec![char("a")]);
     }
 
     #[test]
