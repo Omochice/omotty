@@ -101,11 +101,6 @@ impl FieldRequest {
     pub(crate) fn next(self) -> Self {
         Self(self.0 + 1)
     }
-
-    /// What tells this request from the others of the window.
-    pub fn number(self) -> u64 {
-        self.0
-    }
 }
 
 /// Opens and closes the pages of a window.
