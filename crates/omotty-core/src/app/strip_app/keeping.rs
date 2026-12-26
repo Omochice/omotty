@@ -3,13 +3,14 @@
 use std::fmt;
 
 use super::{PaneOf, StripApp};
+use crate::app::closed_columns::Place;
 use crate::app::drop_down::Slot;
 use crate::app::page_control::{PageControl, blank};
 use crate::app::pane::Pane;
 use crate::app::restore::{Opening, PageAgain};
 use crate::domain::strip::{Column, Strip};
 use crate::port::clipboard::Clipboard;
-use crate::port::pages::Pages;
+use crate::port::pages::{Pages, Url};
 use crate::port::strip_store::{SavedPage, SavedPane, SavedStrip, SavedTerminal, StripStore};
 use crate::port::terminals::{Start, Terminals};
 
@@ -48,6 +49,27 @@ impl Keeper {
     }
 }
 
+/// A page that could not be opened again when the window started, kept for the next start to try.
+pub(super) struct Unopened {
+    page: PageAgain,
+    /// Where its column would be.
+    place: Place,
+}
+
+impl Unopened {
+    /// What it takes to show the page again.
+    fn saved(&self) -> Column<SavedPane> {
+        let PageAgain { url, held_back } = self.page.clone();
+        Column {
+            item: SavedPane::Page(SavedPage {
+                url,
+                settled: !held_back,
+            }),
+            share: self.place.share,
+        }
+    }
+}
+
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Opens the columns of `strip` in place of those there are, telling which could not be opened.
     pub(super) fn restore(&mut self, strip: Strip<Opening>) -> Result<Vec<String>, T::Error>
@@ -71,8 +93,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                     Ok(page) => page,
                     // The window is of use without the page.
                     Err(err) => {
-                        let url = page.url;
+                        let url = &page.url;
                         problems.push(format!("{url} could not be opened again: {err:#}"));
+                        let place = Place::after(&opened, share, Pane::id);
+                        self.unopened.push(Unopened { page, place });
                         continue;
                     }
                 },
@@ -91,15 +115,32 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// # Errors
     /// Fails with a reason for the user to read when they cannot be kept, and says so once until it works again.
     pub fn keep_columns(&mut self) -> Result<(), String> {
+        self.give_up_reopened();
         self.keeper.keep(self.saved_strip())
     }
 
-    /// The columns as they are now, without those of which nothing is known yet to come back to.
+    /// Forgets the pages that could not be opened again whose address the user has opened by now.
+    fn give_up_reopened(&mut self) {
+        let strip = self.workspace.strip();
+        let is_open = |url: &Url| {
+            strip.items().any(|pane| match pane {
+                Pane::Page { view, control, .. } => {
+                    control.address(view.as_ref()).as_ref() == Some(url)
+                }
+                Pane::Terminal { .. } | Pane::Dashboard => false,
+            })
+        };
+        self.unopened
+            .retain(|unopened| !is_open(&unopened.page.url));
+    }
+
+    /// The columns as they are now, without those of which nothing is known yet to come back to, but with the pages that could not be opened again.
     fn saved_strip(&self) -> SavedStrip {
         let strip = self.workspace.strip();
         let mut columns = Vec::new();
         let mut focused = 0;
         for (index, column) in strip.columns().iter().enumerate() {
+            columns.extend(self.unopened_at(index));
             let Some(item) = self.saved(&column.item) else {
                 continue;
             };
@@ -111,6 +152,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 share: column.share,
             });
         }
+        columns.extend(self.unopened_at(strip.len()));
         let over = self.workspace.drop_down().held(Slot::Shell);
         SavedStrip {
             columns,
@@ -118,6 +160,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             drop_down: over.and_then(|pane| self.saved_terminal(pane)),
             closing: self.saved_closed_terminals(),
         }
+    }
+
+    /// The pages that could not be opened again and belong before the column at `index` of the strip, or after all of them.
+    fn unopened_at(&self, index: usize) -> impl Iterator<Item = Column<SavedPane>> {
+        let strip = self.workspace.strip();
+        let belongs = move |place: Place| place.index_in(strip, Pane::id).min(strip.len()) == index;
+        self.unopened
+            .iter()
+            .filter(move |unopened| belongs(unopened.place))
+            .map(Unopened::saved)
     }
 
     /// Shows the session of `saved` again.
@@ -768,5 +820,103 @@ mod tests {
         assert_eq!(problems.len(), 2);
         assert_eq!(problems[0], "torn");
         assert!(problems[1].starts_with("https://example.test/ could not be opened again"));
+    }
+
+    /// A store that recalls a window of `pages`, given with whether they had settled, between the dashboard and the terminal of session 1.
+    fn store_with_pages(pages: &[(&str, bool)]) -> Shared<StoreLog> {
+        let page = |&(address, settled): &(&str, bool)| Column {
+            item: SavedPane::Page(SavedPage {
+                url: Url::parse(address).unwrap(),
+                settled,
+            }),
+            share: Share::OneThird,
+        };
+        let half = |item| Column {
+            item,
+            share: Share::Half,
+        };
+        let mut columns = vec![half(SavedPane::Dashboard)];
+        columns.extend(pages.iter().map(page));
+        columns.push(half(SavedPane::attached_to(1)));
+        let store: Shared<StoreLog> = Rc::default();
+        store.borrow_mut().recalled.strips = vec![SavedStrip {
+            columns,
+            ..SavedStrip::default()
+        }];
+        store
+    }
+
+    /// An app started from what `store` recalls, whose first page cannot be opened.
+    fn app_missing_a_page(store: &Shared<StoreLog>) -> (App, Shared<PageLog>) {
+        let pages: Shared<PageLog> = Rc::default();
+        pages.borrow_mut().refuse_next_open = true;
+        let (app, _, _) = app_that_recalls(store, &[1], &pages);
+        (app, pages)
+    }
+
+    /// The addresses of the pages `store` was asked to keep last.
+    fn kept_addresses(store: &Shared<StoreLog>) -> Vec<String> {
+        let columns = last_kept(store).columns.into_iter();
+        columns
+            .filter_map(|column| match column.item {
+                SavedPane::Page(page) => Some(page.url.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_page_that_cannot_come_back_is_kept_where_it_was_for_the_next_start() {
+        let store = store_with_pages(&[("https://a.test/", true), ("https://b.test/", true)]);
+        let left = store.borrow().recalled.strips[0].columns.clone();
+        let (mut app, _) = app_missing_a_page(&store);
+        app.settle_all_pages();
+        app.keep_columns().unwrap();
+        assert_eq!(last_kept(&store).columns, left);
+        close_window(&store);
+        let pages: Shared<PageLog> = Rc::default();
+        let (_, _, problems) = app_that_recalls(&store, &[1], &pages);
+        assert_eq!(problems, Vec::<String>::new());
+        let pages = pages.borrow();
+        let opened = pages.opened.iter().map(|(_, url)| url.to_string());
+        assert_eq!(
+            opened.collect::<Vec<_>>(),
+            ["https://a.test/", "https://b.test/"]
+        );
+    }
+
+    #[test]
+    fn a_page_that_cannot_come_back_is_still_kept_once_the_columns_changed_and_does_not_take_the_focus()
+     {
+        let store = store_with_pages(&[("https://a.test/", true)]);
+        store.borrow_mut().recalled.strips[0].focused = 2;
+        let (mut app, _) = app_missing_a_page(&store);
+        press(&mut app, ALT_SHIFT, "h");
+        app.keep_columns().unwrap();
+        let kept = last_kept(&store);
+        assert_eq!(kept.columns[kept.focused].item, SavedPane::attached_to(1));
+        assert_eq!(kept.columns.len(), 3);
+    }
+
+    #[test]
+    fn a_page_held_back_that_cannot_come_back_is_held_back_at_the_next_start_too() {
+        let store = store_with_pages(&[("https://a.test/", false)]);
+        let (mut app, _) = app_missing_a_page(&store);
+        app.settle_all_pages();
+        app.keep_columns().unwrap();
+        assert_eq!(kept_page(&store), ("https://a.test/".to_owned(), false));
+    }
+
+    #[test]
+    fn a_page_that_could_not_come_back_is_given_up_once_the_user_opens_its_address() {
+        let store = store_with_pages(&[(home().as_str(), true)]);
+        let (mut app, pages) = app_missing_a_page(&store);
+        open_page(&mut app);
+        app.keep_columns().unwrap();
+        assert_eq!(kept_addresses(&store), [home().as_str()]);
+        let elsewhere = Url::parse("https://b.test/").unwrap();
+        *page_states(&pages)[0].url.borrow_mut() = Some(elsewhere.clone());
+        app.keep_columns().unwrap();
+        assert_eq!(kept_addresses(&store), [elsewhere.as_str()]);
     }
 }
