@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard};
@@ -484,15 +485,28 @@ pub(super) fn app_with_two_terminals() -> (App, Shared<Log>, Shared<PageLog>) {
     (app, log, pages)
 }
 
-/// Has a program in the terminal of session `asker` ask for `wanted`.
+/// Has a program in the terminal of session `asker` ask for `wanted`, handing back what it is told at once.
 pub(super) fn ask(app: &mut App, asker: u128, wanted: Wanted) -> Option<Answer> {
+    let answered = ask_until(app, asker, wanted, Instant::now() + MINUTE);
+    answered.try_recv().ok()
+}
+
+/// The same as [`ask`] for a program that waits until `until`, handing back where it hears the answer.
+pub(super) fn ask_until(
+    app: &mut App,
+    asker: u128,
+    wanted: Wanted,
+    until: Instant,
+) -> Receiver<Answer> {
     let (answer, answered) = std::sync::mpsc::channel();
     app.handle(AppEvent::ColumnRequested(ColumnRequest {
         asker,
         wanted,
-        reply: Reply::new(move |said| answer.send(said).unwrap()),
+        until,
+        // Nobody listens any more in the tests that are about something else.
+        reply: Reply::new(move |said| drop(answer.send(said))),
     }));
-    answered.try_recv().ok()
+    answered
 }
 
 pub(super) fn run_make() -> Start {

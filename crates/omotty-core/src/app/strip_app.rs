@@ -17,6 +17,7 @@ use std::fmt;
 use editing::{Edit, Written};
 use keeping::Keeper;
 use opening::InPlace;
+use requesting::Waiting;
 
 use crate::app::closed_columns::ClosedColumns;
 use crate::app::column_finder::ColumnFinder;
@@ -41,7 +42,6 @@ use crate::domain::strip::Strip;
 use crate::domain::strip_keys::{Chord, ColumnNumber, StripAction};
 use crate::domain::working_dir::Locality;
 use crate::port::clipboard::Clipboard;
-use crate::port::column_request::ColumnRequest;
 use crate::port::desktop::Desktop;
 use crate::port::event::AppEvent;
 use crate::port::pages::Pages;
@@ -141,6 +141,8 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     ids: PaneIds,
     /// The columns opened because a program asked, some of which may be closed by now.
     requested: Vec<PaneId>,
+    /// The programs that wait to hear of the terminals they asked for.
+    waiting: Vec<Waiting>,
     clipboard: C,
     desktop: Desktop,
     attention: Attention,
@@ -195,6 +197,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             terminals,
             ids: PaneIds::default(),
             requested: Vec::new(),
+            waiting: Vec::new(),
             clipboard,
             desktop,
             attention: Attention::default(),
@@ -310,6 +313,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     pub fn handle(&mut self, event: AppEvent) -> Flow
     where
         T::Error: fmt::Display,
+        P::Error: fmt::Display,
     {
         match event {
             AppEvent::Redraw => Flow::Continue,
@@ -392,12 +396,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.open_requested_page(opener);
                 Flow::Continue
             }
-            AppEvent::ColumnRequested(ColumnRequest {
-                asker,
-                wanted,
-                reply,
-            }) => {
-                reply.send(self.open_for_program(asker, wanted));
+            AppEvent::ColumnRequested(request) => {
+                self.column_requested(request);
                 Flow::Continue
             }
             AppEvent::PageClosed { pane } => self.page_closed(pane),

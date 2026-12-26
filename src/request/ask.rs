@@ -12,7 +12,7 @@ use tokio::net::UnixStream;
 
 use crate::request::sockets::{own_uid, places};
 pub use crate::request::wire::Request;
-use crate::request::wire::{Answer, LONGEST, encode};
+use crate::request::wire::{Answer, LONGEST, encode, session_id};
 
 /// How long a window may take to answer.
 // Longer than a window gives a program, so that its refusal is what the user reads.
@@ -22,7 +22,10 @@ const PATIENCE: Duration = Duration::from_secs(8);
 #[derive(Debug, PartialEq, Eq)]
 pub enum Asked {
     /// A window did what was asked.
-    Done,
+    Done {
+        /// The felis session of the terminal that was opened, as far as the window told of one.
+        session: Option<u128>,
+    },
     /// The window that shows the terminal did not, for the reason given.
     Refused(String),
     /// No running window shows the terminal.
@@ -49,7 +52,10 @@ async fn first_to_know(
     let mut failed = None;
     for answer in answers {
         match answer.await {
-            Ok(Answer::Done) => return Ok(Asked::Done),
+            Ok(Answer::Done { session }) => {
+                let session = session.as_deref().and_then(session_id);
+                return Ok(Asked::Done { session });
+            }
             Ok(Answer::Refused { reason }) => return Ok(Asked::Refused(reason)),
             Ok(Answer::NotHere) => {}
             Err(err) => failed = failed.or(Some(err)),
@@ -131,10 +137,29 @@ mod tests {
         let asked = |answers: Vec<anyhow::Result<Answer>>| {
             first_to_know(answers.into_iter().map(std::future::ready))
         };
-        let answers = vec![hangs(), Ok(Answer::NotHere), Ok(Answer::Done)];
-        assert_eq!(asked(answers).await.unwrap(), Asked::Done);
+        let answers = vec![hangs(), Ok(Answer::NotHere), Ok(Answer::done(None))];
+        assert_eq!(asked(answers).await.unwrap(), Asked::Done { session: None });
         let answers = vec![hangs(), Ok(Answer::NotHere)];
         assert_eq!(asked(answers).await.unwrap_err().to_string(), "no answer");
+    }
+
+    #[tokio::test]
+    async fn only_what_can_be_a_session_is_taken_for_one() {
+        let told = |session: &str| Answer::Done {
+            session: Some(session.to_owned()),
+        };
+        for (answer, session) in [
+            (Answer::done(Some(255)), Some(255)),
+            (told("ff"), Some(255)),
+            (told("the session"), None),
+            (told(""), None),
+        ] {
+            let answers = std::iter::once(std::future::ready(Ok(answer)));
+            assert_eq!(
+                first_to_know(answers).await.unwrap(),
+                Asked::Done { session }
+            );
+        }
     }
 
     #[tokio::test]
