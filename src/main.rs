@@ -273,7 +273,7 @@ impl App {
         if let Some(mut running) = self.running.take() {
             running.app.settle_all_pages();
             // Nobody sees a notice any more.
-            if let Err(err) = running.app.keep_columns() {
+            if let Err(err) = running.app.keep_columns_at_last() {
                 eprintln!("omotty: {err}");
             }
             let daemon = running.app.into_terminals().daemon;
