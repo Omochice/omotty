@@ -47,6 +47,13 @@ impl Keeper {
         let refused_before = std::mem::replace(&mut self.refused, kept.is_err());
         if refused_before { Ok(()) } else { kept }
     }
+
+    /// Has the next [`Self::keep`] ask the store again for what it refused.
+    fn forget_refused(&mut self) {
+        if self.refused {
+            self.asked = None;
+        }
+    }
 }
 
 /// A page that could not be opened again when the window started, kept for the next start to try.
@@ -117,6 +124,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     pub fn keep_columns(&mut self) -> Result<(), String> {
         self.give_up_reopened();
         self.keeper.keep(self.saved_strip())
+    }
+
+    /// Does as [`Self::keep_columns`] does for a window about to close, once more for columns that could not be kept before.
+    ///
+    /// # Errors
+    /// Fails as [`Self::keep_columns`] does.
+    pub fn keep_columns_at_last(&mut self) -> Result<(), String> {
+        self.keeper.forget_refused();
+        self.keep_columns()
     }
 
     /// Forgets the pages that could not be opened again whose address the user has opened by now.
@@ -744,6 +760,30 @@ mod tests {
         assert_eq!(keep_after("2", Some("full")), Ok(()));
         assert_eq!(keep_after("1", None), Ok(()));
         assert_eq!(keep_after("2", Some("full")), Err("full".to_owned()));
+    }
+
+    #[test]
+    fn columns_the_store_refused_are_tried_once_more_when_the_window_closes() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, _, _) = app_that_recalls(&store, &[1, 2], &Rc::default());
+        press(&mut app, ALT, "1");
+        store.borrow_mut().refusal = Some("full".to_owned());
+        assert_eq!(app.keep_columns(), Err("full".to_owned()));
+        store.borrow_mut().refusal = None;
+        store.borrow_mut().kept.clear();
+        assert_eq!(app.keep_columns(), Ok(()));
+        assert_eq!(store.borrow().kept, []);
+        assert_eq!(app.keep_columns_at_last(), Ok(()));
+        assert_eq!(last_kept(&store).focused, 1);
+    }
+
+    #[test]
+    fn columns_already_kept_are_not_kept_again_when_the_window_closes() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, _, _) = app_that_recalls(&store, &[1, 2], &Rc::default());
+        store.borrow_mut().kept.clear();
+        assert_eq!(app.keep_columns_at_last(), Ok(()));
+        assert_eq!(store.borrow().kept, []);
     }
 
     /// A store that recalls a window of a page that had settled and the terminal of session 1.
