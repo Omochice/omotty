@@ -1032,14 +1032,15 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_that_lost_its_session_scrolls_in_copy_mode_alone() {
+    fn a_terminal_that_lost_its_session_scrolls_like_any_other() {
         let mut rig = rig();
         lose_first(&mut rig);
         let turn = Turn::Notches(1.0);
-        assert_eq!(rig.wheel_at(FIRST, turn), Outcome::Nothing);
+        assert_eq!(rig.wheel_at(FIRST, turn), Outcome::Strip);
+        assert_eq!(rig.log.borrow().calls.len(), 1);
         copy_mode_on(&mut rig, 0);
         assert_eq!(rig.wheel_at(FIRST, turn), Outcome::Strip);
-        assert!(rig.log.borrow().calls.is_empty());
+        assert_eq!(rig.log.borrow().calls.len(), 1);
     }
 
     /// The strip with programs that asked for the mouse in its terminals.

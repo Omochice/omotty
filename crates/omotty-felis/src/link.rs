@@ -8,8 +8,8 @@ use anyhow::Context as _;
 use felis_client_core::env_base;
 use felis_client_core::local_socket::resolve_local_socket;
 use felis_client_core::{
-    AttachIntent, Carrier, CarrierConnection, CarrierReader, ConnectError, Connection, DialError,
-    ImageShadow, Offer, ReconnectError, Reconnector, ShadowScreen,
+    AttachIntent, Carrier, CarrierConnection, ConnectError, Connection, DialError, ImageShadow,
+    Offer, ReconnectError, Reconnector, ShadowScreen,
 };
 use felis_protocol::MessageKind;
 use felis_protocol::messages::{
@@ -21,6 +21,7 @@ use omotty_core::domain::parked_sessions::SESSION_TAG;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::{Command, Lost, SessionEnd, Start};
+use tokio::io::AsyncRead;
 use tokio::sync::{SetOnce, mpsc};
 use tokio::time::Instant;
 
@@ -80,7 +81,7 @@ pub(crate) async fn run(
     environment: Vec<(String, String)>,
     dims: RequestedDims,
 ) -> Option<SessionEnd> {
-    let mut outbox = Outbox::new(input, dims);
+    let mut outbox = Outbox::new(input);
     let mut opened = match open(id, start, environment, dims).await {
         Ok(opened) => opened,
         Err(NotOpened { reason, may_go_on }) => return Some(lost(&reason, may_go_on)),
@@ -90,7 +91,7 @@ pub(crate) async fn run(
         let served_since = Instant::now();
         // At the size the daemon has the session in rather than the one the pane asked for, as that is what the daemon goes on sending until it has heard of the other.
         mirror.expect_screen(opened.dims);
-        let broken = match serve(opened.conn, &mirror, &mut outbox, events).await {
+        let broken = match serve(opened, &mirror, &mut outbox, events).await {
             Served::Exited { failed } => return Some(SessionEnd::Exited { failed }),
             Served::TakenAway(reason) => {
                 return Some(SessionEnd::Lost(Lost {
@@ -123,6 +124,9 @@ struct Opened {
     conn: CarrierConnection,
     /// The size the daemon has the session in.
     dims: GridDims,
+    /// Whether the session's shell exited before the connection was made.
+    // The daemon does not say so again to a connection that asked for the session all the same.
+    exited: bool,
 }
 
 /// A connection that broke this soon after it was made counts against making another.
@@ -144,6 +148,7 @@ async fn redial(session: u128) -> Result<Opened, SessionEnd> {
         Ok(landed) => Ok(Opened {
             conn: landed.conn,
             dims: landed.attach.dims,
+            exited: landed.attach.exited,
         }),
         Err(ReconnectError::SessionGone(err)) if shell_exited(&err) => {
             Err(SessionEnd::Exited { failed: false })
@@ -169,33 +174,36 @@ fn shell_exited(err: &DialError) -> bool {
 /// What the pane wants written to the daemon.
 struct Outbox {
     input: mpsc::UnboundedReceiver<InputMsg>,
-    /// The size the pane asked for last.
-    dims: RequestedDims,
+    /// The size the pane asked for last, or `None` for one that was never in view.
+    // The size the session started with does not count, as it is no more than a guess, and one attached to has a size of its own.
+    size: Option<RequestedDims>,
     /// Whether the size is to be told before anything else, to a connection that has not heard of it.
     size_untold: bool,
 }
 
 impl Outbox {
-    /// What arrives on `input`, from a pane whose session starts with `dims`.
-    fn new(input: mpsc::UnboundedReceiver<InputMsg>, dims: RequestedDims) -> Self {
+    /// What arrives on `input`.
+    fn new(input: mpsc::UnboundedReceiver<InputMsg>) -> Self {
         Self {
             input,
-            dims,
+            size: None,
             size_untold: false,
         }
     }
 
     /// The next message to write, or `None` once the pane is gone.
     async fn next(&mut self) -> Option<InputMsg> {
-        if std::mem::take(&mut self.size_untold) {
-            return Some(InputMsg::Resize { dims: self.dims });
+        if std::mem::take(&mut self.size_untold)
+            && let Some(dims) = self.size
+        {
+            return Some(InputMsg::Resize { dims });
         }
         let msg = self.input.recv().await?;
         self.note(&msg);
         Some(msg)
     }
 
-    /// Gets ready for a new connection, which is to be told the size first.
+    /// Gets ready for a new connection, which is to be told the size first if there is one to tell.
     ///
     /// Whatever else was asked for while there was no connection is dropped.
     // Dropped rather than written late, as keys pressed at a screen that did not answer would act on whatever is there by then.
@@ -208,7 +216,7 @@ impl Outbox {
 
     fn note(&mut self, msg: &InputMsg) {
         if let InputMsg::Resize { dims } = msg {
-            self.dims = *dims;
+            self.size = Some(*dims);
         }
     }
 }
@@ -263,6 +271,7 @@ async fn open(
             return Ok(Opened {
                 conn,
                 dims: info.dims,
+                exited: info.exited,
             });
         }
     };
@@ -278,6 +287,8 @@ async fn open(
     Ok(Opened {
         conn,
         dims: info.dims,
+        // One whose program is over this soon is told of like any other.
+        exited: false,
     })
 }
 
@@ -287,17 +298,24 @@ fn spawn_args(cwd: Option<PathBuf>, command: Option<Command>, dims: RequestedDim
     let (command, args) = command
         .map(|command| (command.program, command.args))
         .unwrap_or_default();
+    let cwd = cwd.and_then(|dir| dir.into_os_string().into_string().ok());
     SpawnArgs {
         command,
         args,
-        cwd: cwd
-            .and_then(|dir| dir.into_os_string().into_string().ok())
-            .unwrap_or_default(),
+        env_base: env_base::capture().map(|variables| moved_to(variables, cwd.as_deref())),
+        cwd: cwd.unwrap_or_default(),
         dims: Some(dims),
-        env_base: env_base::capture(),
         tags: vec![SESSION_TAG.to_owned()],
         ..SpawnArgs::default()
     }
+}
+
+/// The environment `variables` of this process as a program that starts in `cwd` is to have them.
+// A shell would put this right by itself, but the daemon starts a command without one, and a makefile that says `$(PWD)` takes the variable at its word.
+fn moved_to(mut variables: Vec<(Vec<u8>, Vec<u8>)>, cwd: Option<&str>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    variables.retain(|(name, _)| name != b"PWD" && name != b"OLDPWD");
+    variables.extend(cwd.map(|cwd| (b"PWD".to_vec(), cwd.into())));
+    variables
 }
 
 /// Whether a program that ended with `status` says that it failed, which one the daemon knows no status of does not.
@@ -317,13 +335,14 @@ enum Served {
     Unwatched,
 }
 
-/// Mirrors what arrives over `conn` and writes what `outbox` asks for, until either ends.
+/// Mirrors what arrives over the connection `opened` and writes what `outbox` asks for, until either ends.
 async fn serve(
-    conn: CarrierConnection,
+    opened: Opened,
     mirror: &Mirror,
     outbox: &mut Outbox,
     events: &dyn EventSink,
 ) -> Served {
+    let Opened { conn, exited, .. } = opened;
     let Connection {
         mut reader,
         mut writer,
@@ -346,7 +365,7 @@ async fn serve(
         Served::Unwatched
     };
     let read = async {
-        let read = mirror_frames(&mut reader, &mut driver, mirror, events).await;
+        let read = mirror_frames(&mut reader, &mut driver, mirror, events, exited).await;
         read.unwrap_or_else(Served::Broken)
     };
     tokio::select! {
@@ -358,11 +377,13 @@ async fn serve(
 /// How long a connection that can no longer be written to is still read from.
 const LAST_WORDS: Duration = Duration::from_secs(1);
 
+/// Mirrors what arrives over `reader` until the session ends, which one that has `exited` before does with its last screen.
 async fn mirror_frames(
-    reader: &mut FrameReader<CarrierReader>,
+    reader: &mut FrameReader<impl AsyncRead + Unpin>,
     driver: &mut ClientDriver,
     mirror: &Mirror,
     events: &dyn EventSink,
+    exited: bool,
 ) -> anyhow::Result<Served> {
     while let Some(frame) = reader.next_frame().await? {
         let Incoming::Payload(payload) = driver.classify(&frame)? else {
@@ -380,6 +401,10 @@ async fn mirror_frames(
                 };
                 if let Some(text) = written.and_then(clipboard_text) {
                     let _ = events.send(AppEvent::ProgramCopied { text });
+                }
+                if exited && delivered.msg == GridMsg::RehydrateEnd {
+                    // Whether the program failed is not among what the daemon tells of a session it has.
+                    return Ok(Served::Exited { failed: false });
                 }
             }
             MessageKind::Image => {
@@ -421,9 +446,14 @@ fn clipboard_text(write: ClipboardWrite) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use felis_protocol::PROTOCOL_MINOR;
+    use felis_protocol::caps::ConnectionMode;
+    use felis_transport::FrameWriter;
+    use omotty_core::port::event_sink::Disconnected;
+
     use super::*;
     use crate::screen_text::screen_text;
-    use crate::screen_text::tests::{grid_with, mirrored};
+    use crate::screen_text::tests::{grid_with, mirrored, row_delta};
 
     fn dims(rows: u32, cols: u32) -> RequestedDims {
         RequestedDims {
@@ -473,6 +503,26 @@ mod tests {
     }
 
     #[test]
+    fn a_program_is_told_the_directory_it_starts_in_and_not_the_one_of_the_app() {
+        let variable = |name: &str, value: &str| (name.into(), value.into());
+        let of_the_app = || {
+            vec![
+                variable("PWD", "/app"),
+                variable("HOME", "/home"),
+                variable("OLDPWD", "/before"),
+            ]
+        };
+        let home = variable("HOME", "/home");
+        assert_eq!(
+            moved_to(of_the_app(), Some("/srv")),
+            [home.clone(), variable("PWD", "/srv")]
+        );
+        assert_eq!(moved_to(of_the_app(), None), [home]);
+        let args = spawn_args(Some("/srv".into()), None, dims(24, 80));
+        assert!(args.env_base.unwrap().contains(&variable("PWD", "/srv")));
+    }
+
+    #[test]
     fn a_command_takes_the_place_of_the_shell() {
         let command = Command {
             program: "make".to_owned(),
@@ -488,9 +538,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn what_the_pane_asks_for_goes_out_in_order_without_the_size_it_started_with() {
+    async fn what_the_pane_asks_for_goes_out_in_order() {
         let (pane, input) = mpsc::unbounded_channel();
-        let mut outbox = Outbox::new(input, dims(24, 80));
+        let mut outbox = Outbox::new(input);
         pane.send(typed(b'a')).unwrap();
         pane.send(typed(b'b')).unwrap();
         drop(pane);
@@ -502,7 +552,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_connection_hears_the_latest_size_and_nothing_typed_without_one() {
         let (pane, input) = mpsc::unbounded_channel();
-        let mut outbox = Outbox::new(input, dims(24, 80));
+        let mut outbox = Outbox::new(input);
         pane.send(typed(b'a')).unwrap();
         pane.send(InputMsg::Resize { dims: dims(30, 90) }).unwrap();
         pane.send(typed(b'b')).unwrap();
@@ -513,6 +563,58 @@ mod tests {
             Some(InputMsg::Resize { dims: dims(30, 90) })
         );
         assert_eq!(outbox.next().await, Some(typed(b'c')));
+    }
+
+    #[tokio::test]
+    async fn a_new_connection_hears_of_no_size_the_pane_never_asked_for() {
+        let (pane, input) = mpsc::unbounded_channel();
+        let mut outbox = Outbox::new(input);
+        outbox.start_over();
+        pane.send(typed(b'c')).unwrap();
+        assert_eq!(outbox.next().await, Some(typed(b'c')));
+    }
+
+    /// An app that takes every event.
+    struct Listening;
+
+    impl EventSink for Listening {
+        fn send(&self, _: AppEvent) -> Result<(), Disconnected> {
+            Ok(())
+        }
+    }
+
+    /// Mirrors `messages` from a connection to a session that has `exited` or not, which the daemon closes after them.
+    async fn mirror_all(
+        messages: &[GridMsg],
+        mirror: &Mirror,
+        exited: bool,
+    ) -> anyhow::Result<Served> {
+        let mut sent = Vec::new();
+        let mut writer = FrameWriter::new(&mut sent, PROTOCOL_MINOR);
+        for message in messages {
+            writer.send(message).await?;
+        }
+        let mut driver = ClientDriver::client(ConnectionMode::Window);
+        driver.preface_done();
+        driver.handshake_done(ConnectionMode::Window);
+        driver.attached();
+        let mut reader = FrameReader::new(sent.as_slice());
+        mirror_frames(&mut reader, &mut driver, mirror, &Listening, exited).await
+    }
+
+    #[tokio::test]
+    async fn a_session_that_exited_before_ends_once_its_last_screen_is_there() {
+        let last = grid_with(1, 4, b"last");
+        let messages = [
+            GridMsg::RehydrateBegin,
+            row_delta(&last),
+            GridMsg::RehydrateEnd,
+        ];
+        let mirror = Mirror::new(1, 4);
+        let served = mirror_all(&messages, &mirror, true).await.unwrap();
+        assert!(matches!(served, Served::Exited { failed: false }));
+        assert_eq!(screen_text(mirror.screen().screen()).rows[0].cells.len(), 4);
+        assert!(mirror_all(&messages, &mirror, false).await.is_err());
     }
 
     #[test]

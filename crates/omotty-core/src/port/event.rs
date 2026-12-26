@@ -27,6 +27,15 @@ pub enum AppEvent {
         /// The column of the terminal.
         pane: PaneId,
     },
+    /// The terminal in column `pane` is done reading everything `session` showed, which it was to keep.
+    HistoryKept {
+        /// The column of the terminal.
+        pane: PaneId,
+        /// The session that was read.
+        session: u128,
+        /// Whether [`Terminal::take_up_history`](crate::port::terminals::Terminal::take_up_history) has it now, or why it could not be read, for the user to read.
+        read: Result<(), String>,
+    },
     /// The program in some terminal wants `text` on the clipboard.
     ProgramCopied {
         /// What it wants there.

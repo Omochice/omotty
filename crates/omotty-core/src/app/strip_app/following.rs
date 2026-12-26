@@ -79,6 +79,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         })
     }
 
+    /// The pane named `pane`, wherever it is, or `None` once it is gone.
+    pub(super) fn pane_mut(&mut self, pane: PaneId) -> Option<&mut PaneOf<T, P>> {
+        let mut panes = self.workspace.panes_mut();
+        panes.find(|item| item.id() == Some(pane))
+    }
+
     /// Closes the terminal named `pane` when its shell exited, and keeps it with its last screen when the session was lost or ran a command.
     ///
     /// A pane that is gone, such as one already closed by the user, is ignored.
@@ -89,13 +95,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 if !lost.may_go_on {
                     self.forget_status_of(pane);
                 }
-                for item in self.workspace.panes_mut() {
-                    if let Pane::Terminal { id, control, .. } = item
-                        && *id == pane
-                    {
-                        control.lose(lost);
-                        break;
-                    }
+                if let Some(Pane::Terminal { view, control, .. }) = self.pane_mut(pane) {
+                    view.keep_screen();
+                    control.lose(lost);
                 }
                 return Flow::Continue;
             }
@@ -108,14 +110,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.close_drop_down(slot);
             return Flow::Continue;
         }
-        let Some(index) = self
-            .workspace
-            .strip()
-            .items()
-            .position(|item| item.terminal_id() == Some(pane))
-        else {
-            return Flow::Continue;
-        };
         // Kept, because what a command printed is what it was run for, and nobody typed `exit` to have it gone.
         if let Some(Pane::Terminal {
             view,
@@ -124,15 +118,19 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 Origin {
                     command: Some(_),
                     ended,
+                    unread,
                     ..
                 },
             ..
-        }) = self.workspace.strip_mut().items_mut().nth(index)
+        }) = self.pane_mut(pane)
         {
-            if let Some(session) = view.session() {
-                self.terminals.destroy(session);
-            }
             *ended = true;
+            *unread = view.session();
+            if unread.is_some() {
+                view.keep_history();
+            } else {
+                view.keep_screen();
+            }
             control.lose(Lost {
                 reason: "its command ended".to_owned(),
                 may_go_on: false,
@@ -140,7 +138,37 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             return Flow::Continue;
         }
         // Closed as the user would close it, because the daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
-        self.close_column(index)
+        let index = self.workspace.strip().items().position(ended);
+        match index {
+            Some(index) => self.close_column(index),
+            None => Flow::Continue,
+        }
+    }
+
+    /// Has the terminal named `pane` go on with everything `session` showed, telling the user why when it could not be read, and ends the session.
+    ///
+    /// One whose session was ended before, as its column was closed or shows another by now, is ignored.
+    pub(super) fn history_kept(&mut self, pane: PaneId, session: u128, read: Result<(), String>) {
+        let Some(Pane::Terminal {
+            view,
+            control,
+            origin,
+            ..
+        }) = self.pane_mut(pane)
+        else {
+            return;
+        };
+        if origin.unread.take_if(|unread| *unread == session).is_none() {
+            return;
+        }
+        view.take_up_history();
+        control.history_kept(view.as_mut());
+        self.terminals.destroy(session);
+        if let Err(reason) = read {
+            self.notice.tell_soon(format!(
+                "what the command printed before its last screen could not be read: {reason}"
+            ));
+        }
     }
 
     /// Forgets what the session of the terminal named `pane`, which is gone for good, reported.
@@ -183,10 +211,10 @@ mod tests {
     use crate::app::pane::Pane;
     use crate::app::strip_app::Flow;
     use crate::app::strip_app::rig::{
-        ALT, App, CMD, MINUTE, app_running_a_command, app_that_calls, app_that_calls_with_its_log,
-        app_with, app_with_two_terminals, ask, end_session, enter_copy_mode, last_start, lost,
-        press, press_enter, report, report_at, report_status, root_record, run_make, say, say_at,
-        shown_state, stroke,
+        ALT, App, CMD, MINUTE, app_after_a_command, app_running_a_command, app_that_calls,
+        app_that_calls_with_its_log, app_with, app_with_two_terminals, ask, end_session,
+        enter_copy_mode, history_kept, last_start, lost, press, press_enter, report, report_at,
+        report_status, root_record, run_make, say, say_at, shown_state, stroke,
     };
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::program_status::{Record, State, StatusEvent};
@@ -529,18 +557,77 @@ mod tests {
     }
 
     #[test]
-    fn a_command_that_ends_keeps_its_column_and_leaves_no_session_behind() {
-        let (mut app, log, _pages) = app_with_two_terminals();
-        ask(&mut app, 5, Wanted::Terminal(run_make()));
-        log.borrow().sessions[2].set(Some(6));
-        let (pane, _) = log.borrow().opened[2].clone();
-        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
-        assert_eq!(app.strip().len(), 4);
-        assert_eq!(log.borrow().destroyed, vec![6]);
-        press(&mut app, ALT, "l");
-        press(&mut app, CMD, "w");
+    fn a_command_that_ends_keeps_its_column_and_the_session_until_its_history_is_read() {
+        let (mut app, log, pane) = app_after_a_command();
         assert_eq!(app.strip().len(), 3);
-        assert_eq!(log.borrow().destroyed.len(), 1);
+        assert_eq!(log.borrow().keeping, [5]);
+        assert!(log.borrow().destroyed.is_empty());
+        history_kept(&mut app, pane, 5, Ok(()));
+        assert_eq!(log.borrow().taken_up, [5]);
+        assert_eq!(log.borrow().destroyed, [5]);
+        press(&mut app, CMD, "w");
+        assert_eq!(app.strip().len(), 2);
+        assert_eq!(log.borrow().destroyed, [5]);
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_read_is_told_and_leaves_no_session_behind() {
+        let (mut app, log, pane) = app_after_a_command();
+        history_kept(&mut app, pane, 5, Err("why".to_owned()));
+        assert_eq!(log.borrow().destroyed, [5]);
+        app.notice_mut().keep_up(Instant::now());
+        assert_eq!(
+            app.notice().text(),
+            Some("what the command printed before its last screen could not be read: why")
+        );
+    }
+
+    #[test]
+    fn a_command_whose_column_is_closed_before_its_history_is_read_leaves_no_session_behind() {
+        let (mut app, log, pane) = app_after_a_command();
+        press(&mut app, CMD, "w");
+        assert_eq!(log.borrow().destroyed, [5]);
+        history_kept(&mut app, pane, 5, Ok(()));
+        assert_eq!(log.borrow().destroyed, [5]);
+    }
+
+    #[test]
+    fn a_shell_started_in_place_of_a_command_is_left_alone_by_the_history_of_that() {
+        let (mut app, log, pane) = app_after_a_command();
+        press_enter(&mut app);
+        log.borrow().sessions[2].set(Some(6));
+        assert_eq!(log.borrow().destroyed, [5]);
+        history_kept(&mut app, pane, 5, Err("why".to_owned()));
+        assert_eq!(log.borrow().destroyed, [5]);
+        assert!(log.borrow().taken_up.is_empty());
+        app.notice_mut().keep_up(Instant::now());
+        assert_eq!(app.notice().text(), None);
+    }
+
+    #[test]
+    fn a_command_whose_terminal_cannot_be_opened_anew_still_waits_for_its_history() {
+        let (mut app, log, pane) = app_after_a_command();
+        log.borrow_mut().refuse_next_open = true;
+        let enter = KeyInput {
+            key: Key::Enter,
+            text: None,
+            modifiers: Modifiers::default(),
+        };
+        assert!(app.key(None, &stroke(enter)).is_err());
+        assert!(log.borrow().destroyed.is_empty());
+        history_kept(&mut app, pane, 5, Ok(()));
+        assert_eq!(log.borrow().destroyed, [5]);
+    }
+
+    #[test]
+    fn a_terminal_that_tells_nothing_more_goes_on_with_its_last_screen() {
+        for end in [lost(true), lost(false), SessionEnd::Exited { failed: true }] {
+            let (mut app, log, _pages) = app_with_two_terminals();
+            ask(&mut app, 5, Wanted::Terminal(run_make()));
+            let (pane, _) = log.borrow().opened[2].clone();
+            end_session(&mut app, pane, end);
+            assert_eq!(log.borrow().kept_screens, 1);
+        }
     }
 
     #[test]

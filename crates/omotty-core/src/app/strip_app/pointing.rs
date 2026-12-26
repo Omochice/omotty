@@ -88,12 +88,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     fn terminal_mut(&mut self, pane: PaneId) -> Option<(&mut T::Terminal, &mut TerminalControl)> {
-        let mut items = self.workspace.panes_mut();
-        items.find_map(|item| match item {
-            Pane::Terminal {
-                id, view, control, ..
-            } if *id == pane => Some((view.as_mut(), control.as_mut())),
-            _ => None,
-        })
+        match self.pane_mut(pane)? {
+            Pane::Terminal { view, control, .. } => Some((view.as_mut(), control.as_mut())),
+            Pane::Page { .. } | Pane::Dashboard => None,
+        }
     }
 }
