@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::domain::pane_id::PaneId;
-use crate::domain::strip::{Share, Strip};
+use crate::domain::strip::{Column, Share, Strip};
 
 /// Where in the strip a column was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,14 +22,21 @@ impl Place {
         strip: &Strip<T>,
         name: impl Fn(&T) -> Option<PaneId>,
     ) -> Option<Self> {
-        let columns = strip.columns();
-        Some(Self {
-            index,
-            before: index
-                .checked_sub(1)
-                .and_then(|before| name(&columns[before].item)),
-            share: columns.get(index)?.share,
-        })
+        let (before, from) = strip.columns().split_at_checked(index)?;
+        Some(Self::after(before, from.first()?.share, name))
+    }
+
+    /// The place right after `columns`, the first of a strip whose panes `name` tells apart, of a column that takes `share` of the viewport.
+    pub fn after<T>(
+        columns: &[Column<T>],
+        share: Share,
+        name: impl Fn(&T) -> Option<PaneId>,
+    ) -> Self {
+        Self {
+            index: columns.len(),
+            before: columns.last().and_then(|before| name(&before.item)),
+            share,
+        }
     }
 
     /// Where the column goes in `strip` as it is now.
@@ -121,7 +128,6 @@ impl<T> ClosedColumns<T> {
 mod tests {
     use super::*;
     use crate::domain::pane_id::PaneIds;
-    use crate::domain::strip::Column;
 
     const SECOND: Duration = Duration::from_secs(1);
 
