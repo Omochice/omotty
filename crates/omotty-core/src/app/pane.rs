@@ -106,6 +106,8 @@ pub struct Origin {
     pub(super) gone_before: bool,
     /// The command the session runs in place of a shell, as a program asked for.
     pub(super) command: Option<Command>,
+    /// Whether the command is the editor that a text of a page is in, which no shell can stand in for.
+    pub(super) edits: bool,
     /// Whether the command has ended, which leaves nothing to come back to.
     pub(super) ended: bool,
     /// The session of the command that ended, while its history is still being read, after which the session is to be ended.
@@ -158,8 +160,13 @@ impl Origin {
         } else {
             &lost.reason
         };
+        let escape = if self.edits {
+            "gives the edit up"
+        } else {
+            "starts a new shell"
+        };
         Some(format!(
-            "the session is gone: {reason} · Enter runs {command} again · Escape starts a new shell"
+            "the session is gone: {reason} · Enter runs {command} again · Escape {escape}"
         ))
     }
 }
