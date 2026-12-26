@@ -7,10 +7,10 @@ use crate::domain::program_status::{Kind, State, Summary};
 use crate::domain::row_selection::RowSelection;
 use crate::domain::strip_keys::{Chord, Modifiers};
 
-/// One column of the strip as the dashboard lists it.
+/// One terminal as the dashboard lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    /// Names the column the row stands for.
+    /// Names the terminal the row stands for.
     pub key: PaneId,
     /// What the row shows.
     pub content: RowContent,
@@ -27,7 +27,7 @@ pub struct Dashboard {
 impl Dashboard {
     /// Replaces the rows, listing the terminals that wait on the user first and otherwise keeping the order given.
     ///
-    /// The selection stays on the column it was on while that column is still listed.
+    /// The selection stays on the terminal it was on while that is still listed.
     pub fn set_rows(&mut self, mut rows: Vec<Row>) {
         rows.sort_by_key(|row| place(&row.content));
         let selected = self.selected().map(|index| self.rows[index].key);
@@ -43,7 +43,7 @@ impl Dashboard {
         self.unavailable = reason;
     }
 
-    /// Moves the selection on `j` and `k`, and on `enter` returns the column of the selected row.
+    /// Moves the selection on `j` and `k`, and on `enter` returns the terminal of the selected row.
     ///
     /// Any modifier leaves the key alone.
     pub fn key(&mut self, chord: Chord<'_>) -> Option<PaneId> {
@@ -60,7 +60,7 @@ impl Dashboard {
         None
     }
 
-    /// Selects the row of the column named `key`, as long as it is still listed.
+    /// Selects the row of the terminal named `key`, as long as it is still listed.
     pub fn select(&mut self, key: PaneId) {
         if let Some(index) = self.rows.iter().position(|row| row.key == key) {
             self.selection.select(index);
@@ -99,7 +99,23 @@ fn place(content: &RowContent) -> u8 {
     }
 }
 
-/// The headline of a terminal's row, from the status its program reported and the directory its shell is in.
+/// The headline of a row that shows `content`.
+pub fn row_headline(content: &RowContent) -> String {
+    let RowContent::Terminal {
+        status,
+        directory,
+        over_columns,
+    } = content;
+    let headline = terminal_headline(status.as_ref(), directory.as_deref());
+    // Said first, because what does not fit on the row is cut off at its end.
+    if *over_columns {
+        format!("drop-down · {headline}")
+    } else {
+        headline
+    }
+}
+
+/// What a terminal is called by, from the status its program reported and the directory its shell is in.
 pub fn terminal_headline(status: Option<&Summary>, directory: Option<&str>) -> String {
     let directory = directory.map(without_bidi_controls);
     let Some(summary) = status else {
@@ -169,6 +185,18 @@ mod tests {
             terminal_headline(Some(&blocked()), Some("~/src")),
             "blocked · claude · permission · ~/src"
         );
+    }
+
+    #[test]
+    fn the_row_of_the_terminal_over_the_columns_says_so() {
+        for (over_columns, headline) in [(false, "~/src"), (true, "drop-down · ~/src")] {
+            let content = RowContent::Terminal {
+                status: None,
+                directory: Some("~/src".to_owned()),
+                over_columns,
+            };
+            assert_eq!(row_headline(&content), headline);
+        }
     }
 
     #[test]
@@ -251,6 +279,7 @@ mod tests {
                     msg: None,
                 }),
                 directory: None,
+                over_columns: false,
             },
         }
     }
@@ -311,6 +340,7 @@ mod tests {
                 content: RowContent::Terminal {
                     status: None,
                     directory: None,
+                    over_columns: false,
                 },
             })
             .collect()

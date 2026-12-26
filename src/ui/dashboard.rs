@@ -1,10 +1,10 @@
-//! Painting of the pane listing the other columns of the strip with the status of each.
+//! Painting of the pane listing the terminals of the window with the status of each.
 
 use std::sync::Arc;
 
 use egui::text::{Galley, LayoutJob, TextWrapping};
 use egui::{Color32, FontId, Painter, Rect, pos2};
-use omotty_core::app::dashboard::{Dashboard, Row, terminal_headline, terminal_progress};
+use omotty_core::app::dashboard::{Dashboard, Row, row_headline, terminal_progress};
 use omotty_core::app::workspace::RowContent;
 use omotty_core::domain::display_text::without_bidi_controls;
 use omotty_core::domain::pane_id::PaneId;
@@ -32,7 +32,7 @@ const PROGRESS_HEIGHT: f32 = 2.0;
 
 /// Paints `dashboard` into `rect`, given in points, on a background as opaque as `opacity` says, from 0 to 1.
 ///
-/// Returns where each row went, in points, with the column it stands for.
+/// Returns where each row went, in points, with the terminal it stands for.
 pub fn paint(
     dashboard: &Dashboard,
     painter: &Painter,
@@ -119,11 +119,11 @@ fn font() -> FontId {
 /// The dot colour, the headline and the optional detail line `content` is shown with.
 fn row_text(content: &RowContent) -> (Color32, String, Option<String>) {
     match content {
-        RowContent::Terminal { status, directory } => (
+        RowContent::Terminal { status, .. } => (
             status
                 .as_ref()
                 .map_or(NO_STATUS, |status| state_color(status.state)),
-            terminal_headline(status.as_ref(), directory.as_deref()),
+            row_headline(content),
             status
                 .as_ref()
                 .and_then(|status| status.msg.as_deref())

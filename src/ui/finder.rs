@@ -157,11 +157,16 @@ mod tests {
 
     /// What a finder over no columns comes to when `frames` of input follow the frame it opens in.
     fn after(frames: Vec<Vec<Event>>) -> (String, Option<PromptAction>) {
+        over([Vec::new()].into_iter().chain(frames).collect())
+    }
+
+    /// What a finder over no columns comes to over `frames` of input, in the first of which it opens.
+    fn over(frames: Vec<Vec<Event>>) -> (String, Option<PromptAction>) {
         let ctx = egui::Context::default();
         let mut view = FinderView::default();
         let mut finder = ColumnFinder::over(Vec::new());
         let mut action = None;
-        for events in [Vec::new()].into_iter().chain(frames) {
+        for events in frames {
             let mut output = ctx.run_ui(input(events), |ui| action = view.show(&mut finder, ui));
             output.textures_delta.clear();
         }
@@ -169,15 +174,24 @@ mod tests {
     }
 
     #[test]
-    fn what_the_chord_that_opens_it_types_is_not_taken_for_a_name() {
-        let ctx = egui::Context::default();
-        let mut finder = ColumnFinder::over(Vec::new());
-        let mut view = FinderView::default();
-        let mut output = ctx.run_ui(input(vec![text("©")]), |ui| {
-            view.show(&mut finder, ui);
-        });
-        output.textures_delta.clear();
-        assert_eq!(finder.typed(), "");
+    fn what_is_typed_before_it_is_first_painted_counts() {
+        for (events, came_to) in [
+            (vec![text("a"), text("b")], ("ab", None)),
+            (
+                vec![text("a"), text("b"), key(Key::Enter)],
+                ("ab", Some(PromptAction::Submit)),
+            ),
+            (vec![key(Key::Escape)], ("", Some(PromptAction::Dismiss))),
+        ] {
+            let (typed, action) = over(vec![events]);
+            assert_eq!((typed.as_str(), action), came_to);
+        }
+    }
+
+    #[test]
+    fn typing_goes_on_after_the_frame_it_is_first_painted_in() {
+        let frames = vec![vec![text("a")], vec![text("b")], vec![key(Key::Enter)]];
+        assert_eq!(over(frames), ("ab".to_owned(), Some(PromptAction::Submit)));
     }
 
     #[test]

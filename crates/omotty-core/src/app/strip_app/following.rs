@@ -9,7 +9,7 @@ use crate::app::pane::{Origin, Pane};
 use crate::domain::attention::Gaze;
 use crate::domain::pane_id::PaneId;
 use crate::domain::program_notification::ProgramNotification;
-use crate::domain::program_status::Record;
+use crate::domain::program_status::{Record, Summary};
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Pages;
 use crate::port::terminals::{Lost, SessionEnd, Terminal, Terminals};
@@ -18,6 +18,18 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Keeps `records` as what `session` reports now, and calls the user when that is worth it.
     pub(super) fn status_changed(&mut self, session: u128, records: Vec<Record>, at: Instant) {
         let news = self.workspace.record_status(session, records);
+        self.call_for(session, news, at);
+    }
+
+    /// Keeps `held` as what all sessions report now, and calls the user for what changed during a break of the feed when that is worth it.
+    pub(super) fn statuses_listed(&mut self, held: Vec<(u128, Vec<Record>)>, at: Instant) {
+        for (session, news) in self.workspace.hold_statuses(held) {
+            self.call_for(session, news, at);
+        }
+    }
+
+    /// Calls the user for the `news` a change in `session` brought `at` some time, when that is worth it.
+    fn call_for(&mut self, session: u128, news: Option<Summary>, at: Instant) {
         // The daemon tells of every session it has, and one without a column here is some other window's to call for.
         let Some(gaze) = self.gaze(session) else {
             return;
@@ -74,6 +86,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let failed = match end {
             SessionEnd::Exited { failed } => failed,
             SessionEnd::Lost(lost) => {
+                if !lost.may_go_on {
+                    self.forget_status_of(pane);
+                }
                 for item in self.workspace.panes_mut() {
                     if let Pane::Terminal { id, control, .. } = item
                         && *id == pane
@@ -128,6 +143,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.close_column(index)
     }
 
+    /// Forgets what the session of the terminal named `pane`, which is gone for good, reported.
+    // Not done for one that ended by itself, because the daemon tells of what is over then, and a result is still to be read.
+    fn forget_status_of(&mut self, pane: PaneId) {
+        let named = |item: &&PaneOf<T, P>| item.terminal_id() == Some(pane);
+        let gone = self.workspace.panes().find(named);
+        if let Some(session) = gone.and_then(Pane::session) {
+            self.workspace.forget_status(session);
+        }
+    }
+
     /// Notes that the user has looked at the terminal showing `session`.
     pub(super) fn see(&mut self, session: u128) {
         self.workspace.see_status(session);
@@ -164,7 +189,7 @@ mod tests {
         shown_state, stroke,
     };
     use crate::domain::key_input::{Key, KeyInput};
-    use crate::domain::program_status::{State, StatusEvent};
+    use crate::domain::program_status::{Record, State, StatusEvent};
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
     use crate::port::column_request::Wanted;
@@ -172,6 +197,17 @@ mod tests {
     use crate::port::notifier::Notification;
     use crate::port::pages::Scroll;
     use crate::port::terminals::{SessionEnd, Start};
+
+    /// Has the status feed start, or go on after a break, with what the sessions hold by then.
+    fn list_held(app: &mut App, held: Vec<(u128, Vec<Record>)>) {
+        let at = Instant::now();
+        app.handle(AppEvent::Status(StatusEvent::Available { held, at }));
+    }
+
+    fn break_the_feed(app: &mut App) {
+        let gone = StatusEvent::Unavailable("gone".to_owned());
+        app.handle(AppEvent::Status(gone));
+    }
 
     fn unavailable(app: &mut App) -> Option<String> {
         app.panes_mut().1.unavailable().map(str::to_owned)
@@ -394,9 +430,39 @@ mod tests {
     #[test]
     fn what_sessions_held_before_the_status_feed_started_calls_nobody() {
         let (mut app, raised) = app_that_calls();
-        app.handle(AppEvent::Status(StatusEvent::Available {
-            held: vec![(4, vec![root_record("blocked")])],
-        }));
+        list_held(&mut app, vec![(4, vec![root_record("blocked")])]);
+        assert!(raised.borrow().is_empty());
+    }
+
+    #[test]
+    fn what_sessions_held_when_the_status_feed_started_late_calls_nobody() {
+        let (mut app, raised) = app_that_calls();
+        break_the_feed(&mut app);
+        list_held(&mut app, vec![(4, vec![root_record("blocked")])]);
+        assert!(raised.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_program_that_began_to_wait_during_a_break_of_the_status_feed_calls() {
+        let (mut app, raised) = app_that_calls();
+        list_held(&mut app, vec![(4, vec![root_record("working")])]);
+        break_the_feed(&mut app);
+        let waiting = || vec![root_record("blocked")];
+        list_held(
+            &mut app,
+            vec![(4, waiting()), (5, waiting()), (6, waiting())],
+        );
+        assert_eq!(raised.borrow().len(), 2);
+    }
+
+    #[test]
+    fn what_did_not_change_during_a_break_of_the_status_feed_calls_nobody() {
+        let (mut app, raised) = app_that_calls();
+        let held = || vec![(5, vec![root_record("blocked")])];
+        list_held(&mut app, held());
+        press(&mut app, Modifiers::default(), "y");
+        break_the_feed(&mut app);
+        list_held(&mut app, held());
         assert!(raised.borrow().is_empty());
     }
 
@@ -412,7 +478,7 @@ mod tests {
             unavailable(&mut app).as_deref(),
             Some("the daemon went away")
         );
-        app.handle(AppEvent::Status(StatusEvent::Available { held: vec![] }));
+        list_held(&mut app, vec![]);
         assert_eq!(unavailable(&mut app), None);
     }
 
@@ -421,9 +487,7 @@ mod tests {
         let (mut app, log) = app_with(&[]);
         report_status(&mut app, &log, "done");
         press(&mut app, Modifiers::default(), "a");
-        app.handle(AppEvent::Status(StatusEvent::Available {
-            held: vec![(4, vec![root_record("done")])],
-        }));
+        list_held(&mut app, vec![(4, vec![root_record("done")])]);
         assert_eq!(shown_state(&mut app), None);
         report_status(&mut app, &log, "done");
         assert_eq!(shown_state(&mut app), Some(State::Done));
@@ -433,9 +497,7 @@ mod tests {
     fn what_a_session_reported_before_the_status_feed_started_is_shown() {
         let (mut app, log) = app_with(&[4]);
         log.borrow().sessions[0].set(Some(4));
-        app.handle(AppEvent::Status(StatusEvent::Available {
-            held: vec![(4, vec![root_record("working")])],
-        }));
+        list_held(&mut app, vec![(4, vec![root_record("working")])]);
         assert_eq!(shown_state(&mut app), Some(State::Working));
     }
 
@@ -443,8 +505,27 @@ mod tests {
     fn a_status_the_daemon_no_longer_holds_is_dropped_when_the_feed_starts_over() {
         let (mut app, log) = app_with(&[]);
         report_status(&mut app, &log, "working");
-        app.handle(AppEvent::Status(StatusEvent::Available { held: vec![] }));
+        list_held(&mut app, vec![]);
         assert_eq!(shown_state(&mut app), None);
+    }
+
+    #[test]
+    fn a_session_that_is_gone_takes_its_status_off_the_dashboard_and_one_that_may_go_on_keeps_it() {
+        for (may_go_on, shown) in [(false, None), (true, Some(State::Working))] {
+            let (mut app, log) = app_with(&[]);
+            report_status(&mut app, &log, "working");
+            let (pane, _) = log.borrow().opened[0];
+            end_session(&mut app, pane, lost(may_go_on));
+            assert_eq!(shown_state(&mut app), shown, "{may_go_on}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_ends_keeps_what_it_reported_last_on_the_dashboard() {
+        let (mut app, _log, pane) = app_running_a_command();
+        report(&mut app, 5, "error");
+        end_session(&mut app, pane, SessionEnd::Exited { failed: true });
+        assert_eq!(shown_state(&mut app), Some(State::Error));
     }
 
     #[test]

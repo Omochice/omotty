@@ -113,10 +113,8 @@ impl PageControl {
             self.typing.cancel();
             return self.run(page, browser, command);
         }
-        let modifiers = stroke.input.modifiers;
-        let chorded = modifiers.control || modifiers.alt || modifiers.platform;
         let typed = match &stroke.input.key {
-            Key::Character(text) if !chorded => text.as_str(),
+            Key::Character(text) if !stroke.input.modifiers.make_command() => text.as_str(),
             _ => {
                 if escape {
                     self.typing.cancel();

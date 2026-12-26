@@ -48,10 +48,11 @@ async fn follow(dial: Dial, events: Arc<dyn EventSink>) -> anyhow::Result<()> {
         })
         .collect();
     drop(ops);
-    if events
-        .send(AppEvent::Status(StatusEvent::Available { held }))
-        .is_err()
-    {
+    let available = StatusEvent::Available {
+        held,
+        at: Instant::now(),
+    };
+    if events.send(AppEvent::Status(available)).is_err() {
         return Ok(());
     }
     loop {

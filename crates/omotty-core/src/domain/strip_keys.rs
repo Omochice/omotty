@@ -20,6 +20,13 @@ pub struct Modifiers {
     pub function: bool,
 }
 
+impl Modifiers {
+    /// Whether one is held that makes a key ask for something rather than type its text.
+    pub fn make_command(self) -> bool {
+        self.control || self.alt || self.platform
+    }
+}
+
 /// A key pressed together with modifier keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chord<'a> {
@@ -58,6 +65,16 @@ pub enum StripAction {
     BringBack,
     /// Asks for the terminal over the columns, or for it to go out of sight.
     DropDown,
+}
+
+impl StripAction {
+    /// Whether asking for the action a second time takes back what the first did.
+    pub fn takes_itself_back(self) -> bool {
+        matches!(
+            self,
+            Self::FocusPrevious | Self::FindColumn | Self::DropDown
+        )
+    }
 }
 
 /// The place of a column counted from the start of the strip, with the dashboard left out.

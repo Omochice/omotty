@@ -80,22 +80,34 @@ fn show(
                     ui.set_width(bar.width() - 12.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(caption).monospace().color(CAPTION));
+                        let field = id.with("text");
+                        if wants_focus {
+                            // Before the field is added, which passes over all that was typed while it lacks the focus: a busy page can keep the window from painting for several letters.
+                            ui.memory_mut(|memory| memory.request_focus(field));
+                            select_all(ui.ctx(), field, text);
+                        }
                         let response = ui.add(
                             egui::TextEdit::singleline(text)
+                                .id(field)
                                 .font(egui::TextStyle::Monospace)
                                 .frame(egui::Frame::NONE)
                                 .desired_width(f32::INFINITY),
                         );
-                        if wants_focus {
-                            response.request_focus();
-                            select_all(ui.ctx(), response.id, text);
-                        } else if response.lost_focus() {
-                            let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
-                            outcome = Some(if entered {
+                        let pressed = |key| ui.input(|input| input.key_pressed(key));
+                        let left = if wants_focus {
+                            pressed(egui::Key::Enter) || pressed(egui::Key::Escape)
+                        } else {
+                            response.lost_focus()
+                        };
+                        if left {
+                            outcome = Some(if pressed(egui::Key::Enter) {
                                 PromptAction::Submit
                             } else {
                                 PromptAction::Dismiss
                             });
+                        } else if wants_focus {
+                            // Once more, as egui takes the focus from a field whose size it is only finding out.
+                            response.request_focus();
                         }
                     });
                 });

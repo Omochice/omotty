@@ -18,14 +18,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.window_axis = self.window_axis.in_window(width, height);
     }
 
-    /// Has the columns `take` the step that leads to `side`, or leaves them as they are when that lies across the strip.
+    /// Has the columns `take` the step that leads to `side`, which tells whether there was one to take, or leaves them as they are when that lies across the strip.
     pub(super) fn step_towards(
         &mut self,
         side: Side,
-        take: impl FnOnce(&mut Strip<PaneOf<T, P>>, Step),
+        take: impl FnOnce(&mut Strip<PaneOf<T, P>>, Step) -> bool,
     ) {
-        if let Some(step) = self.axis().step(side) {
-            take(self.workspace.strip_mut(), step);
+        if let Some(step) = self.axis().step(side)
+            && take(self.workspace.strip_mut(), step)
+        {
+            self.workspace.drop_down_mut().put_away();
         }
     }
 }
