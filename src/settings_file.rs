@@ -3,6 +3,7 @@
 //! Everything in it is optional.
 //! A key in it is added to those omotty has from the start or takes the place of one, and `unbind` gives one back.
 //! The keys of the strip come before all others, so one that it has, such as Alt with H, J, K or L, does something else elsewhere only once `[keys.strip]` gives it back.
+//! Escape alone cannot be bound, as it always leaves copy mode and the field of a page.
 //!
 //! ```toml
 //! home = "https://example.com/"
