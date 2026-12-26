@@ -1,6 +1,6 @@
 //! Copy mode as the user works it, by keys alone.
 
-use crate::domain::copy_mode::CopyMode;
+use crate::domain::copy_mode::{CopyMode, Miss};
 use crate::domain::copy_mode_keys::{CopyCommand, CopyKeys};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::screen_text::ScreenText;
@@ -130,8 +130,13 @@ impl Copying {
 
     /// What to tell the user of the last search, if it needs telling.
     pub fn notice(&self) -> Option<&'static str> {
-        let told = self.mode.miss().is_some() && self.prompt.is_none();
-        told.then_some("nothing found")
+        let miss = self.mode.miss().filter(|_| self.prompt.is_none())?;
+        Some(match miss {
+            Miss::Everywhere => "nothing found",
+            // By direction rather than of the screen as a whole, which may well have a match on the other side of the cursor.
+            Miss::OnScreen(Direction::Up) => "nothing found further up on the screen",
+            Miss::OnScreen(Direction::Down) => "nothing found further down on the screen",
+        })
     }
 
     /// The cursor and the selection over the text.
@@ -255,6 +260,23 @@ mod tests {
         assert!(copying.notice().is_some());
         copying.ask(Direction::Down);
         assert_eq!(copying.notice(), None);
+    }
+
+    #[test]
+    fn nothing_is_said_of_the_history_before_it_was_searched() {
+        for (direction, on_screen) in [
+            (Direction::Up, "nothing found further up on the screen"),
+            (Direction::Down, "nothing found further down on the screen"),
+        ] {
+            let mut copying = copying();
+            copying.ask(direction);
+            copying.prompt_mut().unwrap().1.push_str("zz");
+            copying.submit_prompt();
+            assert_eq!(copying.notice(), Some(on_screen));
+            let history = screen(4, &[hard("old"), hard("ab"), hard("x"), hard("ab")]);
+            copying.mode_mut().widen(history, 0);
+            assert_eq!(copying.notice(), Some("nothing found"));
+        }
     }
 
     #[test]
