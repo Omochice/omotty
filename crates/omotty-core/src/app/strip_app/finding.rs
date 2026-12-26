@@ -81,6 +81,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     ///
     /// The UI edits the text from the same key events, and submits it on Enter so that all typed before counts.
     pub(super) fn press_in_finder(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) {
+        // The column picked is focused with the next frame, and what is pressed until then must not undo that.
+        if self.finder.as_ref().is_some_and(ColumnFinder::is_submitted) {
+            return;
+        }
         let action = chord.and_then(|chord| self.settings.keys.strip.action(chord));
         if stroke.input.key == Key::Escape || action == Some(StripAction::FindColumn) {
             self.dismiss_finder();
@@ -96,7 +100,7 @@ mod tests {
 
     use crate::app::strip_app::rig::{
         ALT, App, CMD, app_with, app_with_pages, chord, open_page, page_states, press, press_enter,
-        report_cwd, report_status, stroke,
+        press_escape, report_cwd, report_status, stroke,
     };
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::strip_keys::Modifiers;
@@ -143,6 +147,25 @@ mod tests {
         assert!(log.borrow().keys.is_empty());
         press(&mut app, ALT, "a");
         assert_eq!(app.strip().focused_index(), 2);
+    }
+
+    #[test]
+    fn enter_picks_what_was_selected_when_it_was_pressed_whatever_follows_before_the_next_frame() {
+        let down = |app: &mut App| {
+            press(app, Modifiers::default(), "down");
+        };
+        let after: [&dyn Fn(&mut App); 2] = [&down, &press_escape];
+        for after in after {
+            let (mut app, _) = app_with(&[1, 2, 3]);
+            press(&mut app, ALT, "g");
+            press(&mut app, Modifiers::default(), "t");
+            down(&mut app);
+            press_enter(&mut app);
+            after(&mut app);
+            app.finder_mut().unwrap().narrow("t".to_owned());
+            app.submit_finder();
+            assert_eq!(app.strip().focused_index(), 2);
+        }
     }
 
     #[test]
