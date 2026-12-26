@@ -15,6 +15,35 @@ pub struct Candidate {
     pub name: String,
 }
 
+/// One move of the selection.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Up,
+    Down,
+}
+
+impl Step {
+    /// The move `chord` asks for, if any.
+    fn of(chord: Chord<'_>) -> Option<Self> {
+        const CONTROL: Modifiers = Modifiers {
+            control: true,
+            alt: false,
+            shift: false,
+            platform: false,
+            function: false,
+        };
+        let plain = chord.modifiers == Modifiers::default();
+        let control = chord.modifiers == CONTROL;
+        match chord.key {
+            "down" if plain => Some(Self::Down),
+            "up" if plain => Some(Self::Up),
+            "n" if control => Some(Self::Down),
+            "p" if control => Some(Self::Up),
+            _ => None,
+        }
+    }
+}
+
 /// A list of columns narrowed down by what the user types, one of which is selected.
 #[derive(Debug)]
 pub struct ColumnFinder {
@@ -73,22 +102,16 @@ impl ColumnFinder {
 
     /// Moves the selection on the vertical arrows and on Ctrl+N and Ctrl+P.
     pub fn key(&mut self, chord: Chord<'_>) {
-        const CONTROL: Modifiers = Modifiers {
-            control: true,
-            alt: false,
-            shift: false,
-            platform: false,
-            function: false,
-        };
+        if let Some(step) = Step::of(chord) {
+            self.step(step);
+        }
+    }
+
+    fn step(&mut self, step: Step) {
         let len = self.matches().len();
-        let plain = chord.modifiers == Modifiers::default();
-        let control = chord.modifiers == CONTROL;
-        match chord.key {
-            "down" if plain => self.selection.down(len),
-            "up" if plain => self.selection.up(len),
-            "n" if control => self.selection.down(len),
-            "p" if control => self.selection.up(len),
-            _ => {}
+        match step {
+            Step::Up => self.selection.up(len),
+            Step::Down => self.selection.down(len),
         }
     }
 }
