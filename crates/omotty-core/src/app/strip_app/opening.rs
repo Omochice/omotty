@@ -104,7 +104,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 session: Some(session),
                 ..origin.clone()
             },
-            _ => Origin::of(&start),
+            _ => Origin {
+                edits: origin.edits,
+                ..Origin::of(&start)
+            },
         };
         **view = self.terminals.open(*id, start, self.font_size)?;
         **control = TerminalControl::default();

@@ -25,6 +25,7 @@ use servo::{
 use crate::after_input::AfterInput;
 use crate::context::PageContext;
 use crate::editable_focus::EditableFocus;
+use crate::field_names::FieldNames;
 use crate::keys::keyboard_event;
 use crate::scripts;
 
@@ -81,6 +82,8 @@ pub(crate) struct Shared {
     pub moving_focus: Rc<RefCell<HashSet<InputEventId>>>,
     /// What is to happen to the field that holds the focus, which waits for those clicks and keys.
     pub after_input: Rc<AfterInput<InputEventId, FieldAction>>,
+    /// The name of the field that was read last.
+    pub field_names: Rc<FieldNames>,
     /// Whether the page has held the focus ever since it was asked for the text of a field.
     pub field_just_read: Rc<Cell<bool>>,
     /// The page this one asks for, until the app opens it; dropping it tells the page that none opened.
@@ -421,16 +424,20 @@ impl Page for WebPage {
     }
 
     fn write_field(&self, request: FieldRequest, text: &str, focus: bool) {
-        let pane = self.pane;
         let events = Arc::clone(&self.events);
+        let Some(name) = self.shared.field_names.of(request) else {
+            let outcome = FieldOutcome::Refused;
+            let _ = events.send(AppEvent::FieldWritten { request, outcome });
+            return;
+        };
         if focus {
             self.evaluate(scripts::NOTE_FIELD, |_| {});
             // Before the text goes in, because the field is told of the focus once more when the page gains it, and may empty itself at that.
             self.set_focused(true);
         }
-        self.evaluate(scripts::write_field(request, text, focus), move |value| {
+        self.evaluate(scripts::write_field(&name, text, focus), move |value| {
             let outcome = value.map_or(FieldOutcome::Refused, scripts::field_outcome);
-            let _ = events.send(AppEvent::FieldWritten { pane, outcome });
+            let _ = events.send(AppEvent::FieldWritten { request, outcome });
         });
         self.ask_editable_focused();
     }
@@ -467,26 +474,36 @@ fn act(
             shared.editable_focus.released();
             evaluate(webview, events, scripts::BLUR, |_| {});
         }
-        FieldAction::Read(request) => read_field(webview, pane, events, request),
+        FieldAction::Read(request) => {
+            read_field(webview, pane, events, &shared.field_names, request)
+        }
     }
 }
 
 /// Asks the page in `webview`, which is that of the column `pane`, for the text of the field that holds the focus.
-fn read_field(webview: &WebView, pane: PaneId, events: &Arc<dyn EventSink>, request: FieldRequest) {
+fn read_field(
+    webview: &WebView,
+    pane: PaneId,
+    events: &Arc<dyn EventSink>,
+    names: &FieldNames,
+    request: FieldRequest,
+) {
     let answers = Arc::clone(events);
-    evaluate(
-        webview,
-        events,
-        scripts::read_field(request),
-        move |value| {
-            let text = value.and_then(scripts::field_text);
-            let _ = answers.send(AppEvent::FieldRead {
-                pane,
-                request,
-                text,
-            });
-        },
-    );
+    let answer = move |text| {
+        let _ = answers.send(AppEvent::FieldRead {
+            pane,
+            request,
+            text,
+        });
+    };
+    let Some(name) = names.make(request) else {
+        eprintln!("omotty: read the text of a field: the system gives no random bytes");
+        answer(None);
+        return;
+    };
+    evaluate(webview, events, scripts::read_field(&name), move |value| {
+        answer(value.and_then(scripts::field_text));
+    });
 }
 
 /// Asks the page in `webview` whether an element it made editable holds the focus, and has `focus` keep the answer.

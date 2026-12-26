@@ -63,7 +63,7 @@ pub trait Page {
     /// Asks the page for the text of the field that holds the focus; the answer arrives as [`crate::port::event::AppEvent::FieldRead`] carrying `request`.
     fn read_field(&self, request: FieldRequest);
 
-    /// Puts `text` in the field read for `request`, unless that holds another text by now; the page answers with [`crate::port::event::AppEvent::FieldWritten`], or never when it does not answer any more.
+    /// Puts `text` in the field read for `request`, unless that holds another text by now; the page answers with [`crate::port::event::AppEvent::FieldWritten`], carrying `request`, or never when it does not answer any more.
     ///
     /// The field gains the focus when `focus` is set, and whatever on the page has it keeps it otherwise.
     fn write_field(&self, request: FieldRequest, text: &str, focus: bool);
@@ -100,11 +100,6 @@ impl FieldRequest {
     /// The request made after this one.
     pub(crate) fn next(self) -> Self {
         Self(self.0 + 1)
-    }
-
-    /// What tells this request from the others of the window.
-    pub fn number(self) -> u64 {
-        self.0
     }
 }
 
