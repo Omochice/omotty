@@ -130,7 +130,7 @@ impl Copying {
 
     /// What to tell the user of the last search, if it needs telling.
     pub fn notice(&self) -> Option<&'static str> {
-        let told = self.mode.misses() && self.prompt.is_none();
+        let told = self.mode.miss().is_some() && self.prompt.is_none();
         told.then_some("nothing found")
     }
 
