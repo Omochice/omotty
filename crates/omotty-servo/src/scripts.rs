@@ -307,7 +307,8 @@ const WRITE_FIELD: &str = concat!(
     field.dispatchEvent(new view.InputEvent("input", { bubbles: true, composed: true, inputType }));
     field.dispatchEvent(new view.Event("change", { bubbles: true }));
     // Compared with what it was rather than with the text, as a page may well bring the text into a form of its own.
-    return field.value !== before;
+    // A field that the page replaced at the event holds the text as well, but not where the user or the page would find it.
+    return field.value !== before && onPage(field);
   }
   if ("#,
     text_of!(),
@@ -330,7 +331,7 @@ const WRITE_FIELD: &str = concat!(
   // An editor that keeps the text itself cancels this and makes the change from what the event carries, but so does one that wants no change.
   if (!field.dispatchEvent(new view.InputEvent("beforeinput", { ...change, cancelable: true }))) {
     if (elsewhere) leaveSelection();
-    return field.innerHTML !== before;
+    return field.innerHTML !== before && onPage(field);
   }
   // A break at the very end shows no line of its own, so a last empty line takes one more.
   const lines = text.replace(/\n$/, "\n\n");
@@ -354,7 +355,7 @@ const WRITE_FIELD: &str = concat!(
   }
   leaveSelection();
   field.dispatchEvent(new view.InputEvent("input", change));
-  return field.innerHTML !== before;
+  return field.innerHTML !== before && onPage(field);
 }"#
 );
 
