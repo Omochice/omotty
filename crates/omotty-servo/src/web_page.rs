@@ -424,11 +424,10 @@ impl Page for WebPage {
     }
 
     fn write_field(&self, request: FieldRequest, text: &str, focus: bool) {
-        let pane = self.pane;
         let events = Arc::clone(&self.events);
         let Some(name) = self.shared.field_names.of(request) else {
             let outcome = FieldOutcome::Refused;
-            let _ = events.send(AppEvent::FieldWritten { pane, outcome });
+            let _ = events.send(AppEvent::FieldWritten { request, outcome });
             return;
         };
         if focus {
@@ -438,7 +437,7 @@ impl Page for WebPage {
         }
         self.evaluate(scripts::write_field(&name, text, focus), move |value| {
             let outcome = value.map_or(FieldOutcome::Refused, scripts::field_outcome);
-            let _ = events.send(AppEvent::FieldWritten { pane, outcome });
+            let _ = events.send(AppEvent::FieldWritten { request, outcome });
         });
         self.ask_editable_focused();
     }

@@ -415,8 +415,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.field_read(pane, request, text);
                 Flow::Continue
             }
-            AppEvent::FieldWritten { pane, outcome } => {
-                self.field_written(pane, outcome);
+            AppEvent::FieldWritten { request, outcome } => {
+                self.field_written(request, outcome);
                 Flow::Continue
             }
             AppEvent::PageRequested { opener } => {
