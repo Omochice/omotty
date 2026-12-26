@@ -15,12 +15,50 @@ pub struct Candidate {
     pub name: String,
 }
 
+/// One move of the selection.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Up,
+    Down,
+}
+
+impl Step {
+    /// The move `chord` asks for, if any.
+    fn of(chord: Chord<'_>) -> Option<Self> {
+        const CONTROL: Modifiers = Modifiers {
+            control: true,
+            alt: false,
+            shift: false,
+            platform: false,
+            function: false,
+        };
+        let plain = chord.modifiers == Modifiers::default();
+        let control = chord.modifiers == CONTROL;
+        match chord.key {
+            "down" if plain => Some(Self::Down),
+            "up" if plain => Some(Self::Up),
+            "n" if control => Some(Self::Down),
+            "p" if control => Some(Self::Up),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `chord` is Enter as the text takes it, which Control and Command keep from it.
+fn submits(chord: Chord<'_>) -> bool {
+    chord.key == "enter" && !chord.modifiers.control && !chord.modifiers.platform
+}
+
 /// A list of columns narrowed down by what the user types, one of which is selected.
 #[derive(Debug)]
 pub struct ColumnFinder {
     candidates: Vec<Candidate>,
     typed: String,
     selection: RowSelection,
+    /// The moves since the last key that may have changed the text.
+    // Text comes with the next frame but keys at once, so the moves made after it was typed have to be made again in the list it leaves.
+    steps: Vec<Step>,
+    submitted: bool,
 }
 
 impl ColumnFinder {
@@ -30,6 +68,8 @@ impl ColumnFinder {
             candidates,
             typed: String::new(),
             selection: RowSelection::default(),
+            steps: Vec::new(),
+            submitted: false,
         }
     }
 
@@ -39,10 +79,17 @@ impl ColumnFinder {
     }
 
     /// Lists the columns whose name holds every word of `typed`, whatever the case, and selects the first unless `typed` is what was typed already.
+    ///
+    /// The keys pressed since the last call count in the order they were pressed, before or after what was typed.
     pub fn narrow(&mut self, typed: String) {
+        self.submitted = false;
+        let steps = std::mem::take(&mut self.steps);
         if typed != self.typed {
             self.typed = typed;
             self.selection = RowSelection::default();
+            for step in steps {
+                self.step(step);
+            }
         }
     }
 
@@ -71,24 +118,31 @@ impl ColumnFinder {
         Some(matches[index].pane)
     }
 
-    /// Moves the selection on the vertical arrows and on Ctrl+N and Ctrl+P.
+    /// Whether Enter was pressed since the last [`Self::narrow`], after which no key changes what is picked.
+    pub fn is_submitted(&self) -> bool {
+        self.submitted
+    }
+
+    /// Moves the selection on the vertical arrows and on Ctrl+N and Ctrl+P, unless [`Self::is_submitted`].
     pub fn key(&mut self, chord: Chord<'_>) {
-        const CONTROL: Modifiers = Modifiers {
-            control: true,
-            alt: false,
-            shift: false,
-            platform: false,
-            function: false,
-        };
+        if self.submitted {
+            return;
+        }
+        match Step::of(chord) {
+            Some(step) => {
+                self.step(step);
+                self.steps.push(step);
+            }
+            None if submits(chord) => self.submitted = true,
+            None => self.steps.clear(),
+        }
+    }
+
+    fn step(&mut self, step: Step) {
         let len = self.matches().len();
-        let plain = chord.modifiers == Modifiers::default();
-        let control = chord.modifiers == CONTROL;
-        match chord.key {
-            "down" if plain => self.selection.down(len),
-            "up" if plain => self.selection.up(len),
-            "n" if control => self.selection.down(len),
-            "p" if control => self.selection.up(len),
-            _ => {}
+        match step {
+            Step::Up => self.selection.up(len),
+            Step::Down => self.selection.down(len),
         }
     }
 }
@@ -167,6 +221,48 @@ mod tests {
         press(&mut finder, true, "p");
         assert_eq!(finder.selected(), Some(1));
         press(&mut finder, false, "n");
+        assert_eq!(finder.selected(), Some(1));
+    }
+
+    /// Presses `keys` in turn and hands over the `typed` text with the frame after them.
+    fn in_one_frame(finder: &mut ColumnFinder, keys: &[&str], typed: &str) {
+        for key in keys {
+            press(finder, false, key);
+        }
+        finder.narrow(typed.to_owned());
+    }
+
+    #[test]
+    fn keys_of_one_frame_count_in_the_order_they_were_pressed() {
+        for (keys, typed, selected) in [
+            (&["f", "down"][..], "f", 1),
+            (&["down", "f"], "f", 0),
+            (&["f", "down", "e", "down"], "fe", 1),
+            (&["f", "down", "down", "up"], "f", 0),
+            (&["f", "down", "enter"], "f", 1),
+            (&["f", "enter", "down"], "f", 0),
+            (&["down", "enter", "down"], "", 1),
+        ] {
+            let (mut finder, _) = finder();
+            in_one_frame(&mut finder, keys, typed);
+            assert_eq!(finder.selected(), Some(selected), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn moves_of_an_earlier_frame_do_not_count_for_text_typed_since() {
+        let (mut finder, _) = finder();
+        in_one_frame(&mut finder, &["down"], "");
+        assert_eq!(finder.selected(), Some(1));
+        finder.narrow("felis".to_owned());
+        assert_eq!(finder.selected(), Some(0));
+    }
+
+    #[test]
+    fn an_enter_that_picked_nothing_leaves_the_arrows_working() {
+        let (mut finder, _) = finder();
+        in_one_frame(&mut finder, &["enter"], "");
+        press(&mut finder, false, "down");
         assert_eq!(finder.selected(), Some(1));
     }
 

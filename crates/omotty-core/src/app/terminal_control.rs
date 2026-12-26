@@ -933,7 +933,10 @@ mod tests {
         let copying = rig.control.copying_mut().unwrap();
         copying.prompt_mut().unwrap().1.push_str("absent");
         copying.submit_prompt();
-        assert_eq!(rig.control.notice().as_deref(), Some("nothing found"));
+        assert_eq!(
+            rig.control.notice().as_deref(),
+            Some("nothing found further up on the screen")
+        );
         let _ = rig.press(None, &escape());
         assert_eq!(rig.control.notice(), told);
         let _ = rig.press(Some(TerminalAction::Links), &typed("o", ALT));
