@@ -1,7 +1,7 @@
 //! The scripts omotty runs in a page on demand, for what only the page's own DOM can answer, and how their answers are read.
 
 use omotty_core::domain::geometry::Rect;
-use omotty_core::port::pages::{FieldOutcome, FieldRequest};
+use omotty_core::port::pages::FieldOutcome;
 use servo::JSValue;
 
 /// Lists the part in view of what can be clicked, as `[left, top, width, height, ...]` in CSS pixels from the viewport's top-left corner.
@@ -209,11 +209,11 @@ macro_rules! on_page {
     };
 }
 
-/// Answers the text of the field that holds the focus and keeps the field under the number it is called with, or answers `null` when nothing that can be edited as text holds it.
+/// Answers the text of the field that holds the focus and keeps the field under the name it is called with, or answers `null` when nothing that can be edited as text holds it.
 ///
 /// Without a field to answer for, the one kept before stays kept, since the text for it may still be on its way.
 const READ_FIELD: &str = concat!(
-    r#"(request) => {
+    r#"(name) => {
   let field = "#,
     focused_element!(),
     r#"();
@@ -232,16 +232,16 @@ const READ_FIELD: &str = concat!(
   const text = "#,
     text_of!(),
     r#"(field);
-  window.__omottyField = { request, field, text };
+  window.__omottyField = { name, field, text };
   return text;
 }"#
 );
 
-/// Asks for the text of the field that holds the focus, which is kept for the [`write_field`] of the same `request`.
+/// Asks for the text of the field that holds the focus, which is kept for the [`write_field`] of the same `name`.
 ///
 /// The answer is for [`field_text`].
-pub fn read_field(request: FieldRequest) -> String {
-    format!("({READ_FIELD})({})", request.number())
+pub fn read_field(name: &str) -> String {
+    format!("({READ_FIELD})({})", string_literal(name))
 }
 
 /// Takes note of whether the field [`read_field`] kept still holds the text that was read, for [`write_field`] and [`SETTLE_FIELD`].
@@ -272,11 +272,13 @@ pub const SETTLE_FIELD: &str = concat!(
 })()"#
 );
 
-/// Puts the text it is called with in the field [`READ_FIELD`] kept under the number, which gains the focus when the last argument says so, and answers whether the field holds it now, or `"changed"` when the field holds another text than the one that was read.
+/// Puts the text it is called with in the field [`READ_FIELD`] kept under the name, which gains the focus when the last argument says so, and answers whether the field holds it now, or `"changed"` when the field holds another text than the one that was read.
+// Another document can have a field of its own there, and must learn neither the name nor the text from being asked for it.
+// So the name is compared before the text is used, and this stays an arrow function: from within a property that is read here, a page can look up the arguments of a `function`.
 const WRITE_FIELD: &str = concat!(
-    r#"(request, text, focus) => {
+    r#"(name, text, focus) => {
   const kept = window.__omottyField;
-  if (!kept || kept.request !== request) return false;
+  if (!kept || kept.name !== name) return false;
   const { field } = kept;
   const onPage = "#,
     on_page!(),
@@ -356,12 +358,12 @@ const WRITE_FIELD: &str = concat!(
 }"#
 );
 
-/// Puts `text` in the field [`read_field`] kept for `request`, telling the page of the change as if the user had made it, and gives the field the focus when `focus` is set.
+/// Puts `text` in the field [`read_field`] kept under `name`, telling the page of the change as if the user had made it, and gives the field the focus when `focus` is set.
 ///
 /// The answer is for [`field_outcome`].
-pub fn write_field(request: FieldRequest, text: &str, focus: bool) -> String {
-    let (request, text) = (request.number(), string_literal(text));
-    format!("({WRITE_FIELD})({request}, {text}, {focus})")
+pub fn write_field(name: &str, text: &str, focus: bool) -> String {
+    let (name, text) = (string_literal(name), string_literal(text));
+    format!("({WRITE_FIELD})({name}, {text}, {focus})")
 }
 
 /// The text the script of [`read_field`] answered with, or `None` when there is no field to edit.
@@ -501,8 +503,8 @@ mod tests {
 
     #[test]
     fn the_text_to_write_reaches_the_script_as_a_literal() {
-        let script = write_field(FieldRequest::default(), "a\"b", true);
-        assert!(script.ends_with("(0, \"a\\u0022b\", true)"));
+        let script = write_field("7f", "a\"b", true);
+        assert!(script.ends_with("(\"7f\", \"a\\u0022b\", true)"));
     }
 
     #[test]

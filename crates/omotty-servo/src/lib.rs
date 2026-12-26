@@ -6,6 +6,7 @@ mod after_input;
 mod browser;
 mod context;
 mod editable_focus;
+mod field_names;
 mod keys;
 #[cfg(target_os = "macos")]
 mod metal_import;
