@@ -82,7 +82,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             command: draft.command.clone(),
         };
         match self.terminal(start) {
-            Ok(editor) => {
+            Ok(mut editor) => {
+                if let Pane::Terminal { origin, .. } = &mut editor {
+                    origin.edits = true;
+                }
                 self.workspace.drop_down_mut().open(Slot::Editor, editor);
                 self.edit = Some(Edit {
                     page,
@@ -192,6 +195,20 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         Some(self.written.remove(at))
     }
 
+    /// Closes the editor, whose session is gone, and tells the user where the file of the text is.
+    // The file is kept even when nothing was saved to it, because editors keep what was not saved beside it.
+    pub(super) fn give_edit_up(&mut self) {
+        self.close_drop_down(Slot::Editor);
+        let Some(edit) = self.edit.take() else {
+            return;
+        };
+        self.focus_pane(edit.page);
+        self.notice.tell_soon(format!(
+            "the session of the editor is gone, so the page keeps its text; what was saved is in {}",
+            edit.draft.path.display()
+        ));
+    }
+
     /// Gives up the text being edited, whatever the editor saved.
     pub(super) fn drop_edit(&mut self) {
         if let Some(edit) = self.edit.take() {
@@ -233,7 +250,8 @@ mod tests {
     use crate::app::fake_page::{Call, PageLog};
     use crate::app::pane::Pane;
     use crate::app::strip_app::rig::{
-        ALT, App, CMD, Log, Shared, app_with_clipboard, end_session, last_start, open_page, press,
+        ALT, App, CMD, Log, Shared, app_with_clipboard, end_session, hold_escape, last_start, lost,
+        open_page, press, press_enter, press_escape,
     };
     use crate::domain::pane_id::PaneId;
     use crate::port::event::AppEvent;
@@ -315,6 +333,22 @@ mod tests {
             self.editor.borrow_mut().saved = text.to_owned();
             let (pane, _) = *self.log.borrow().opened.last().unwrap();
             end_session(&mut self.app, pane, SessionEnd::Exited { failed });
+        }
+
+        /// Has the editor lose its session, which `may_go_on` or not.
+        fn lose(&mut self, may_go_on: bool) {
+            let (pane, _) = *self.log.borrow().opened.last().unwrap();
+            end_session(&mut self.app, pane, lost(may_go_on));
+        }
+
+        /// What the user is told over the editor.
+        fn told_over_the_editor(&self) -> Option<String> {
+            match self.app.drop_down() {
+                Some(Pane::Terminal {
+                    control, origin, ..
+                }) => origin.notice(control),
+                _ => None,
+            }
         }
 
         fn told(&mut self) -> Option<String> {
@@ -399,6 +433,56 @@ mod tests {
         assert_eq!(changed.pages.borrow().calls, []);
         assert!(changed.told().unwrap().ends_with("is in /drafts/1"));
         assert_eq!(changed.editor.borrow().discarded, []);
+    }
+
+    #[test]
+    fn escape_on_an_editor_whose_session_is_gone_gives_the_edit_up_and_keeps_the_file() {
+        let mut editing = editing();
+        editing.lose(false);
+        press_escape(&mut editing.app);
+        hold_escape(&mut editing.app);
+        assert!(editing.app.drop_down().is_none());
+        assert_eq!(editing.focused(), Some(editing.page));
+        assert_eq!(editing.log.borrow().opened.len(), 2);
+        assert_eq!(
+            editing.told().as_deref(),
+            Some(
+                "the session of the editor is gone, so the page keeps its text; what was saved is in /drafts/1"
+            )
+        );
+        assert_eq!(editing.pages.borrow().calls, []);
+        assert_eq!(editing.editor.borrow().discarded, []);
+        editing.read(Some("other"));
+        assert_eq!(editing.editor.borrow().begun, ["old", "other"]);
+    }
+
+    #[test]
+    fn enter_on_an_editor_whose_session_is_gone_opens_the_same_text_again() {
+        let mut editing = editing();
+        for _ in 0..2 {
+            editing.lose(false);
+            assert_eq!(
+                editing.told_over_the_editor().as_deref(),
+                Some(
+                    "the session is gone: why · Enter runs edit /drafts/1 again · Escape gives the edit up"
+                )
+            );
+            press_enter(&mut editing.app);
+        }
+        editing.end("new", false);
+        assert!(matches!(
+            editing.pages.borrow().calls[..],
+            [Call::WriteField { .. }]
+        ));
+    }
+
+    #[test]
+    fn escape_on_an_editor_that_may_go_on_leaves_it_there() {
+        let mut editing = editing();
+        editing.lose(true);
+        press_escape(&mut editing.app);
+        assert!(editing.app.drop_down().is_some());
+        assert_eq!(editing.told(), None);
     }
 
     #[test]

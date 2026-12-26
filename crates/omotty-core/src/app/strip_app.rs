@@ -504,6 +504,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
         let mut typed_into = None;
         let mut reopen = None;
+        let mut gives_edit_up = false;
         let mut follow = None;
         let mut asks = PageAsks::Nothing;
         let picked = match self.workspace.focused_mut() {
@@ -532,9 +533,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                     | Pressed::Links => view.session(),
                     Pressed::Nowhere => {
                         // Only Escape, because a key typed without looking would otherwise take the last screen of the command away.
-                        reopen = (stroke.input.key == Key::Escape
-                            && origin.cut_off(control).is_some())
-                        .then_some(InPlace::Shell);
+                        if stroke.input.key == Key::Escape && origin.cut_off(control).is_some() {
+                            gives_edit_up = origin.edits;
+                            reopen = (!origin.edits).then_some(InPlace::Shell);
+                        }
                         None
                     }
                     Pressed::CopyMode => None,
@@ -579,6 +581,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             // The new session may be lost as well while the key is still held, which then must not answer that.
             self.pressed.remove(&stroke.code);
             self.reopen_focused(in_place).map_err(KeyFailed::Terminal)?;
+        }
+        if gives_edit_up {
+            self.give_edit_up();
         }
         if let Some(url) = follow {
             self.open_page(url).map_err(KeyFailed::Page)?;
