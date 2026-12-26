@@ -2,6 +2,8 @@
 
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::process::{Command, Stdio};
 use std::{fs, io};
 
 const PRIVATE: u32 = 0o700;
@@ -17,7 +19,27 @@ pub fn make_private(directory: &Path) -> io::Result<()> {
         .create(directory)?;
     // Set as well as created with, because creating leaves a directory that already exists as it is.
     // This also fails for a directory the user does not own, where the first write to it would fail otherwise.
-    fs::set_permissions(directory, fs::Permissions::from_mode(PRIVATE))
+    fs::set_permissions(directory, fs::Permissions::from_mode(PRIVATE))?;
+    #[cfg(target_os = "macos")]
+    remove_access_list(directory)?;
+    Ok(())
+}
+
+/// Takes away the access control list of `directory`, which may allow others in whatever its mode says.
+// Only on macOS, as elsewhere the mode also limits what such a list allows.
+// By way of a program, because the standard library does not reach these lists and the calls of the system would take unsafe code.
+#[cfg(target_os = "macos")]
+fn remove_access_list(directory: &Path) -> io::Result<()> {
+    let output = Command::new("/bin/chmod")
+        .arg("-N")
+        .arg(directory)
+        .stdin(Stdio::null())
+        .output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let told = String::from_utf8_lossy(&output.stderr);
+    Err(io::Error::other(told.trim().to_owned()))
 }
 
 #[cfg(test)]
@@ -62,6 +84,30 @@ mod tests {
         fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o755)).unwrap();
         make_private(&scratch.0).unwrap();
         assert_eq!(mode(&scratch.0), 0o700);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_directory_does_not_keep_what_the_one_above_allows_others() {
+        const FOR_ALL_BELOW: &str =
+            "everyone allow list,search,read,file_inherit,directory_inherit";
+        let run = |program: &str, options: &[&str], path: &Path| {
+            let output = Command::new(program).args(options).arg(path).output();
+            let output = output.unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let access_list = |path: &Path| run("/bin/ls", &["-led"], path).lines().count() - 1;
+        let scratch = Scratch::new("inherited");
+        fs::create_dir_all(&scratch.0).unwrap();
+        run("/bin/chmod", &["+a", FOR_ALL_BELOW], &scratch.0);
+        let there_before = scratch.0.join("drafts");
+        fs::create_dir(&there_before).unwrap();
+        assert_eq!(access_list(&there_before), 1);
+        for directory in [there_before, scratch.0.join("pages")] {
+            make_private(&directory).unwrap();
+            assert_eq!(access_list(&directory), 0, "{}", directory.display());
+        }
     }
 
     #[test]
