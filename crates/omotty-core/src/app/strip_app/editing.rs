@@ -12,6 +12,9 @@ use crate::port::editor::Draft;
 use crate::port::pages::{Page as _, Pages};
 use crate::port::terminals::{Start, Terminals};
 
+/// Why a text is in no field when its page was closed.
+const PAGE_GONE: &str = "the page is gone";
+
 /// A text that is being edited.
 pub(super) struct Edit {
     /// The page it was taken from and is to go back to.
@@ -89,11 +92,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Takes the text back from the editor, which has ended and `failed` or not, and puts it in the field when it changed.
+    ///
+    /// Called while the editor is still held, because the focus goes to the page only from an editor in sight.
     pub(super) fn edited(&mut self, failed: bool) {
         let Some(edit) = self.edit.take() else {
             return;
         };
-        self.focus_pane(edit.page);
+        // The user may have gone elsewhere since the text was saved.
+        if self.workspace.drop_down().shown_slot() == Some(Slot::Editor) {
+            self.focus_pane(edit.page);
+        }
         let text = match self.desktop.editor.read(&edit.draft) {
             Ok(text) => without_added_break(&edit.before, text),
             Err(problem) => {
@@ -120,6 +128,13 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             return;
         }
         let Edit { page, draft, .. } = edit;
+        // Settled first, as an answer does not say which text it is for, and the clipboard holds only one when the page closes.
+        if let Some(earlier) = self.take_written(page) {
+            self.leave_on_clipboard(
+                earlier,
+                "the page may not have taken the text before this one",
+            );
+        }
         let written = Written { page, draft, text };
         let view = self.workspace.panes().find_map(|item| match item {
             Pane::Page { id, view, .. } if *id == page => Some(view),
@@ -130,21 +145,33 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 view.write_field(&written.text);
                 self.written.push(written);
             }
-            None => self.leave_on_clipboard(written, "the page is gone"),
+            None => self.leave_on_clipboard(written, PAGE_GONE),
         }
     }
 
     /// Lets go of the text `page` was given when the page has it, and leaves it where the user finds it otherwise.
     pub(super) fn field_written(&mut self, page: PaneId, taken: bool) {
-        let Some(at) = self.written.iter().position(|text| text.page == page) else {
+        let Some(written) = self.take_written(page) else {
             return;
         };
-        let written = self.written.remove(at);
         if taken {
             self.desktop.editor.discard(written.draft);
         } else {
             self.leave_on_clipboard(written, "the page may not have taken the text");
         }
+    }
+
+    /// Leaves the text that `page` was closed without answering for where the user finds it.
+    pub(super) fn page_gone(&mut self, page: PaneId) {
+        if let Some(written) = self.take_written(page) {
+            self.leave_on_clipboard(written, PAGE_GONE);
+        }
+    }
+
+    /// Takes out the text `page` was given and has not answered for, of which there is one at most.
+    fn take_written(&mut self, page: PaneId) -> Option<Written> {
+        let at = self.written.iter().position(|text| text.page == page)?;
+        Some(self.written.remove(at))
     }
 
     /// Gives up the text being edited, whatever the editor saved.
@@ -258,7 +285,7 @@ mod tests {
         /// Ends the editor after it saved `text`.
         fn end(&mut self, text: &str, failed: bool) {
             self.editor.borrow_mut().saved = text.to_owned();
-            let (pane, _) = self.log.borrow().opened[1];
+            let (pane, _) = *self.log.borrow().opened.last().unwrap();
             end_session(&mut self.app, pane, SessionEnd::Exited { failed });
         }
 
@@ -292,6 +319,20 @@ mod tests {
         editing.answer(true);
         assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
         assert_eq!(editing.told(), None);
+    }
+
+    #[test]
+    fn a_text_edited_out_of_sight_is_put_back_and_leaves_the_focus() {
+        let mut editing = editing();
+        press(&mut editing.app, ALT, "h");
+        let (terminal, _) = editing.log.borrow().opened[0];
+        assert_eq!(editing.focused(), Some(terminal));
+        editing.end("new", false);
+        assert_eq!(
+            editing.pages.borrow().calls,
+            [Call::WriteField("new".to_owned())]
+        );
+        assert_eq!(editing.focused(), Some(terminal));
     }
 
     #[test]
@@ -348,6 +389,42 @@ mod tests {
             assert!(editing.told().unwrap().ends_with("on the clipboard"));
             assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
         }
+    }
+
+    #[test]
+    fn a_text_whose_page_closes_before_it_answers_goes_on_the_clipboard() {
+        let mut closed_itself = editing();
+        closed_itself.end("new", false);
+        let pane = closed_itself.page;
+        closed_itself.app.handle(AppEvent::PageClosed { pane });
+        let mut closed_by_the_user = editing();
+        closed_by_the_user.end("new", false);
+        press(&mut closed_by_the_user.app, CMD, "w");
+        for mut editing in [closed_itself, closed_by_the_user] {
+            let told = editing.told().unwrap();
+            assert_eq!(told, "the page is gone, so it is on the clipboard");
+            assert_eq!(editing.editor.borrow().discarded, [draft(1)]);
+            editing.answer(false);
+            assert_eq!(editing.clipboard.borrow().copied, ["new"]);
+        }
+    }
+
+    #[test]
+    fn a_text_the_page_never_answered_for_goes_on_the_clipboard_once_it_is_given_another() {
+        let mut editing = editing();
+        editing.end("first", false);
+        editing.read(Some("old"));
+        editing.end("second", false);
+        assert_eq!(editing.clipboard.borrow().copied, ["first"]);
+        assert_eq!(
+            editing.told().as_deref(),
+            Some("the page may not have taken the text before this one, so it is on the clipboard")
+        );
+        editing.answer(true);
+        assert_eq!(editing.editor.borrow().discarded, [draft(1), draft(2)]);
+        let pane = editing.page;
+        editing.app.handle(AppEvent::PageClosed { pane });
+        assert_eq!(editing.clipboard.borrow().copied, ["first"]);
     }
 
     #[test]

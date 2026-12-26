@@ -246,6 +246,17 @@ mod tests {
     }
 
     #[test]
+    fn a_command_is_not_offered_again_over_its_last_screen_in_copy_mode() {
+        let (mut app, _log, pane) = app_running_a_command();
+        end_session(&mut app, pane, lost(false));
+        let offered = told(&app);
+        press(&mut app, ALT, "q");
+        assert_eq!(told(&app), None);
+        press_escape(&mut app);
+        assert_eq!(told(&app), offered);
+    }
+
+    #[test]
     fn escape_does_nothing_to_a_shell_that_is_gone_or_a_command_that_may_go_on() {
         let (mut app, log) = app_with(&[4]);
         let (shell, _) = log.borrow().opened[0];

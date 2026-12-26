@@ -1,6 +1,5 @@
 //! The command's end of the socket: puts a request to the window that shows the terminal it runs in.
 
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,7 +9,7 @@ use tokio::io::{
 };
 use tokio::net::UnixStream;
 
-use crate::request::sockets::{own_uid, places};
+use crate::request::sockets::{nobody_listens, own_uid, places};
 pub use crate::request::wire::Request;
 use crate::request::wire::{Answer, LONGEST, encode, session_id};
 
@@ -81,13 +80,6 @@ async fn put(place: PathBuf, line: &[u8]) -> anyhow::Result<Answer> {
     tokio::time::timeout(PATIENCE, exchange(stream, line))
         .await
         .context("omotty did not answer in time")?
-}
-
-fn nobody_listens(err: &io::Error) -> bool {
-    matches!(
-        err.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-    )
 }
 
 async fn exchange(

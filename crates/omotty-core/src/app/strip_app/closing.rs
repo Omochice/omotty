@@ -145,7 +145,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.terminals.destroy(session);
             }
             Pane::Terminal { view, .. } => self.terminals.destroy_once_known(*view),
-            Pane::Page { view, .. } => self.pages.close(*view),
+            Pane::Page { id, view, .. } => {
+                self.pages.close(*view);
+                self.page_gone(id);
+            }
             Pane::Dashboard => {}
         }
     }

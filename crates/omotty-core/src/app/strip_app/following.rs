@@ -87,10 +87,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         };
         let ended = |item: &PaneOf<T, P>| item.terminal_id() == Some(pane);
         if let Some(slot) = self.workspace.drop_down().slot_where(ended) {
-            self.close_drop_down(slot);
             if slot == Slot::Editor {
                 self.edited(failed);
             }
+            self.close_drop_down(slot);
             return Flow::Continue;
         }
         let Some(index) = self
