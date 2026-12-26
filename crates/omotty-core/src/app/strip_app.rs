@@ -1110,7 +1110,7 @@ mod tests {
         let Some(Pane::Terminal { control, .. }) = app.strip().focused() else {
             panic!("no terminal is focused");
         };
-        assert!(control.copy_mode().unwrap().misses());
+        assert!(control.copy_mode().unwrap().miss().is_some());
     }
 
     #[test]

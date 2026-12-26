@@ -117,9 +117,9 @@ mod tests {
         for uses_pointer in uses {
             let mut mode = on_the_last_rows();
             mode.search(Pattern::new("zz").unwrap(), Direction::Up);
-            assert!(mode.misses());
+            assert!(mode.miss().is_some());
             uses_pointer(&mut mode);
-            assert!(!mode.misses());
+            assert_eq!(mode.miss(), None);
         }
     }
 
