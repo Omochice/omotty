@@ -20,7 +20,7 @@ use std::fmt;
 
 use closing::Kept;
 use editing::{Edit, Written};
-use keeping::Keeper;
+use keeping::{Keeper, Unopened};
 use listening::Listener;
 use opening::InPlace;
 use requesting::Waiting;
@@ -146,6 +146,8 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     /// The texts that pages were given and have not answered for.
     written: Vec<Written>,
     keeper: Keeper,
+    /// The pages that could not be opened again when the window started, in strip order.
+    unopened: Vec<Unopened>,
     /// What the last press of each key went to that is not known to be up again.
     // By key rather than the last press alone, as Shift may go down while the one held goes on repeating.
     pressed: HashMap<KeyCode, Listener>,
@@ -203,6 +205,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             edit: None,
             written: Vec::new(),
             keeper: Keeper::over(store),
+            unopened: Vec::new(),
             pressed: HashMap::new(),
         };
         let Beginning { columns, drop_down } = restore::beginning(recalled, sessions);
