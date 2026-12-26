@@ -1,4 +1,4 @@
-//! What a program running in a terminal asks the app to open beside that terminal.
+//! What a program running in a terminal asks the app to open next to that terminal.
 
 use std::fmt;
 use std::time::Instant;

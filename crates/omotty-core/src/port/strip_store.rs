@@ -49,7 +49,7 @@ impl SavedTerminal {
 /// The strip of a window as it is kept.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SavedStrip {
-    /// The columns from left to right.
+    /// The columns in strip order.
     pub columns: Vec<Column<SavedPane>>,
     /// The position of the focused column among `columns`.
     pub focused: usize,

@@ -58,7 +58,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let mut opened = Vec::new();
         let mut focused = 0;
         let was_focused = strip.focused_index();
-        for (index, Column { item, width }) in strip.into_columns().into_iter().enumerate() {
+        for (index, Column { item, share }) in strip.into_columns().into_iter().enumerate() {
             let item = match item {
                 Opening::Dashboard => Pane::Dashboard,
                 Opening::Session(terminal) => self.attach_again(terminal)?,
@@ -78,7 +78,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             if index <= was_focused {
                 focused = opened.len();
             }
-            opened.push(Column { item, width });
+            opened.push(Column { item, share });
         }
         *self.workspace.strip_mut() = Strip::of(opened, focused);
         Ok(problems)
@@ -106,7 +106,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             }
             columns.push(Column {
                 item,
-                width: column.width,
+                share: column.share,
             });
         }
         let over = self.workspace.drop_down().held(Slot::Shell);
@@ -187,14 +187,14 @@ mod tests {
     };
     use crate::app::strip_app::{Past, StripApp};
     use crate::domain::parked_sessions::tests::listed;
-    use crate::domain::strip::{Column, Width};
+    use crate::domain::strip::{Column, Share};
     use crate::domain::strip_keys::Modifiers;
     use crate::port::column_request::Wanted;
     use crate::port::strip_store::{Recalled, SavedPane, SavedStrip, SavedTerminal};
     use crate::port::terminals::{SessionEnd, Start};
 
     #[test]
-    fn with_no_parked_session_one_new_terminal_opens_beside_the_dashboard() {
+    fn with_no_parked_session_one_new_terminal_opens_after_the_dashboard() {
         let (app, log) = app_with(&[]);
         assert_eq!(app.strip().len(), 2);
         assert_eq!(starts(&log), vec![create_in("/home/me")]);
@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(starts(&log), [Start::Attach(1), Start::Attach(2)]);
         assert_eq!(pages.borrow().opened[1].1, home());
         assert_eq!(again.strip().focused_index(), 1);
-        assert_eq!(again.strip().columns()[2].width, Width::TwoThirds);
+        assert_eq!(again.strip().columns()[2].share, Share::TwoThirds);
         *page_states(&pages)[1].url.borrow_mut() = Some(home());
         again.keep_columns().unwrap();
         assert_eq!(store.borrow().kept, [left]);
@@ -412,7 +412,7 @@ mod tests {
         let store: Shared<StoreLog> = Rc::default();
         let half = |item| Column {
             item,
-            width: Width::Half,
+            share: Share::Half,
         };
         store.borrow_mut().recalled = Recalled {
             strips: vec![SavedStrip {

@@ -20,7 +20,7 @@ pub(super) enum InPlace {
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
-    /// Opens `url` in a new page column right of the focused one.
+    /// Opens `url` in a new page column after the focused one.
     ///
     /// # Errors
     /// Fails when the page cannot be opened, leaving the strip as it was.
@@ -379,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn alt_b_opens_the_home_page_beside_the_focused_column() {
+    fn alt_b_opens_the_home_page_after_the_focused_column() {
         let (mut app, _log, pages) = app_with_pages(&[]);
         open_page(&mut app);
         assert_eq!(app.strip().len(), 3);

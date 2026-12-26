@@ -20,11 +20,11 @@ const SESSION: &str = "FELIS_SESSION_ID";
 pub const USAGE: &str = "\
 Usage:
   omotty                                  Open the window.
-  omotty open <url>                       Open a page beside this terminal.
-  omotty open <directory>                 Open a terminal in the directory beside this one.
-  omotty run [--cwd <dir>] -- <command>   Run the command in a terminal beside this one.
+  omotty open <url>                       Open a page next to this terminal.
+  omotty open <directory>                 Open a terminal next to this one, in the directory.
+  omotty run [--cwd <dir>] -- <command>   Run the command in a terminal next to this one.
   omotty <address>                        Open the address as $BROWSER is asked to:
-                                          a web address beside this terminal when omotty shows it,
+                                          a web address next to this terminal when omotty shows it,
                                           and anything else with the default application.
 
 What opens a terminal prints the id of its felis session, for 'felis sessions send <id>' and the like.
@@ -37,13 +37,13 @@ pub enum Invocation {
     Window,
     /// The text of [`USAGE`].
     Help,
-    /// Something beside the terminal.
+    /// Something next to the terminal.
     Ask(Errand),
     /// An address shown wherever it can be.
     Browse(OsString),
 }
 
-/// What to open beside the terminal.
+/// What to open next to the terminal.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Errand {
     /// A page, or a terminal in a directory.
@@ -124,7 +124,7 @@ fn tell(asked: Asked, terminal: bool, out: &mut impl Write) -> anyhow::Result<()
     }
 }
 
-/// Shows `address` beside the terminal when it is a web address and a window shows the terminal, and with the default application otherwise.
+/// Shows `address` next to the terminal when it is a web address and a window shows the terminal, and with the default application otherwise.
 ///
 /// # Errors
 /// Fails when it is shown in neither.

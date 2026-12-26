@@ -120,7 +120,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let strip = self.workspace.strip_mut();
         let column = Column {
             item,
-            width: place.width,
+            share: place.share,
         };
         let index = strip.insert(place.index_in(strip, Pane::id), column);
         strip.focus(index);
@@ -170,7 +170,7 @@ mod tests {
     use crate::app::strip_app::{Flow, KeyFailed};
     use crate::domain::key_input::KeyInput;
     use crate::domain::pane_id::PaneId;
-    use crate::domain::strip::Width;
+    use crate::domain::strip::Share;
     use crate::domain::strip_keys::Modifiers;
     use crate::port::column_request::Wanted;
     use crate::port::event::AppEvent;
@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_brought_back_shows_its_session_where_it_was_as_wide_as_it_was() {
+    fn a_terminal_brought_back_shows_its_session_where_it_was_with_the_share_it_had() {
         let (mut app, log, _pages) = app_that_brings_back(&[4, 5, 6]);
         press(&mut app, ALT, "2");
         press(&mut app, ALT, "f");
@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(last_start(&log), Some(Start::Attach(5)));
         assert_eq!(shown_sessions(&app), [Some(4), Some(5), Some(6)]);
         assert_eq!(app.strip().focused_index(), 2);
-        assert_eq!(app.strip().columns()[2].width, Width::TwoThirds);
+        assert_eq!(app.strip().columns()[2].share, Share::TwoThirds);
         app.end_closed(Instant::now() + 2 * MINUTE);
         assert!(log.borrow().destroyed.is_empty());
     }

@@ -1,20 +1,22 @@
-//! Terminals, pages and the dashboard in columns side by side that scroll horizontally to keep the focused one in view.
+//! Terminals, pages and the dashboard in columns side by side or below one another that scroll to keep the focused one in view.
 
 use std::time::Instant;
 
-use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, vec2};
 use omotty_core::app::copying::Copying;
 use omotty_core::app::pane::{Origin, Pane};
 use omotty_core::app::pointer::{Area, OnPage, Outcome, Pointer, Shows};
 use omotty_core::app::strip_app::StripApp;
 use omotty_core::app::terminal_control::TerminalControl;
+use omotty_core::domain::axis::Axis;
 use omotty_core::domain::geometry::{self, Point};
 use omotty_core::domain::pointer::PointerButton;
-use omotty_core::domain::strip::GAP;
+use omotty_core::domain::strip::{Placement, Strip, Viewport};
+use omotty_core::domain::strip_offset::StripOffset;
 use omotty_core::domain::text_search::Direction;
 use omotty_core::domain::wheel::Turn;
 use omotty_servo::{Browser, Button, WebPage, Wheel};
-use winit::dpi::PhysicalPosition;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{MouseButton, MouseScrollDelta};
 use winit::keyboard::ModifiersState;
 
@@ -39,7 +41,7 @@ const DROP_DOWN_SHARE: f32 = 0.5;
 
 /// How far the strip of one window is scrolled, what the UI keeps of its page columns, and where the pointer is.
 pub struct StripView {
-    offset: f32,
+    offset: StripOffset,
     /// How opaque the background of the dashboard is, from 0 to 1.
     opacity: f32,
     pages: PageViews,
@@ -53,7 +55,7 @@ impl StripView {
     /// The view of a strip not painted yet, with the dashboard on a background as opaque as `opacity` says, from 0 to 1, and the wheel scrolling terminals by `lines_per_notch`.
     pub fn new(opacity: f32, lines_per_notch: f64) -> Self {
         Self {
-            offset: 0.0,
+            offset: StripOffset::default(),
             opacity,
             pages: PageViews::default(),
             search: Prompt::default(),
@@ -68,17 +70,20 @@ impl StripView {
         let area = ui.max_rect();
         let painter = ui.painter().with_clip_rect(area);
         let pixels_per_point = ui.ctx().pixels_per_point();
-        let strip = app.strip();
-        // Kept while a button is held, because the press may have focused a column partly out of view, and scrolling to it at once would move it from under the pointer in the middle of a click.
-        if !self.pointer.is_held() {
-            self.offset = strip.view_offset(self.offset, area.width());
-        }
-        let layout = strip.layout(area.width());
+        let (strip, axis) = (app.strip(), app.axis());
+        let viewport = Viewport {
+            width: area.width(),
+            height: area.height(),
+        };
+        self.offset
+            .follow(strip, axis, viewport, self.pointer.is_held());
+        let (right, down) = self.offset.beginning();
+        let beginning = area.min + vec2(right, down);
+        let placements = strip.layout(axis, viewport);
         let focused = strip.focused_index();
-        let height = (area.height() - 2.0 * GAP).max(0.0);
         let covered = app.drop_down().is_some();
         let (panes, state) = app.panes_mut();
-        let columns = layout.columns.iter().zip(panes);
+        let columns = placements.iter().zip(panes);
         let mut prompt_action = None;
         let mut prompt_px = None;
         let mut searching = false;
@@ -89,10 +94,7 @@ impl StripView {
             if let Pane::Page { view, .. } = pane {
                 view.set_focused(is_focused);
             }
-            let outer = Rect::from_min_size(
-                pos2(area.left() + placement.x - self.offset, area.top() + GAP),
-                vec2(placement.width, height),
-            );
+            let outer = in_window(*placement, beginning);
             if !outer.intersects(area) {
                 continue;
             }
@@ -323,6 +325,27 @@ fn settle(
     false
 }
 
+/// Where in the window the column at `placement` in a strip lies that begins at `beginning`, in points.
+fn in_window(placement: Placement, beginning: Pos2) -> Rect {
+    Rect::from_min_size(
+        beginning + vec2(placement.left, placement.top),
+        vec2(placement.width, placement.height),
+    )
+}
+
+/// How large a page in a new column is shown, in a strip along `axis` in a window of the inner size `window`, both in device pixels.
+// A page opened out of view is not painted, and would run its scripts and pick its layout for whatever size it started from.
+pub fn new_page(window: PhysicalSize<u32>, scale_factor: f64, axis: Axis) -> PhysicalSize<u32> {
+    let pixels_per_point = scale_factor as f32;
+    let viewport = Viewport {
+        width: window.width as f32 / pixels_per_point,
+        height: window.height as f32 / pixels_per_point,
+    };
+    let column = Strip::new(()).layout(axis, viewport)[0];
+    let page = in_window(column, Pos2::ZERO).shrink(BORDER) * pixels_per_point;
+    PhysicalSize::new(page.width().round() as u32, page.height().round() as u32)
+}
+
 /// Where the terminal over the columns lies in the window's `area`, in points.
 fn drop_down_rect(area: Rect) -> Rect {
     Rect::from_min_size(area.min, area.size() * vec2(1.0, DROP_DOWN_SHARE))
@@ -389,6 +412,17 @@ pub fn set_scale_factor(app: &mut WindowApp, scale_factor: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_page_has_half_the_window_along_the_strip_and_all_of_it_across() {
+        for (window, axis, page) in [
+            ((3612, 1624), Axis::Horizontal, (1780, 1592)),
+            ((1624, 3612), Axis::Vertical, (1592, 1780)),
+        ] {
+            let started = new_page(PhysicalSize::from(window), 2.0, axis);
+            assert_eq!(started, PhysicalSize::from(page), "{axis:?}");
+        }
+    }
 
     #[test]
     fn a_wheel_that_shift_makes_scroll_sideways_is_still_turned() {

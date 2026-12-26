@@ -3,17 +3,17 @@
 use std::time::{Duration, Instant};
 
 use crate::domain::pane_id::PaneId;
-use crate::domain::strip::{Strip, Width};
+use crate::domain::strip::{Share, Strip};
 use crate::port::strip_store::SavedPane;
 
 /// Where in the strip a column was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
     index: usize,
-    /// The pane left of it, unless that was the dashboard or none.
-    left: Option<PaneId>,
-    /// How wide it was.
-    pub width: Width,
+    /// The pane before it, unless that was the dashboard or none.
+    before: Option<PaneId>,
+    /// How much of the viewport it took.
+    pub share: Share,
 }
 
 impl Place {
@@ -26,19 +26,19 @@ impl Place {
         let columns = strip.columns();
         Some(Self {
             index,
-            left: index
+            before: index
                 .checked_sub(1)
-                .and_then(|left| name(&columns[left].item)),
-            width: columns.get(index)?.width,
+                .and_then(|before| name(&columns[before].item)),
+            share: columns.get(index)?.share,
         })
     }
 
     /// Where the column goes in `strip` as it is now.
-    // Beside its old neighbour first, because the number of columns left of the two may be another by now.
+    // Next to its old neighbour first, because the number of columns before the two may be another by now.
     pub fn index_in<T>(self, strip: &Strip<T>, name: impl Fn(&T) -> Option<PaneId>) -> usize {
-        self.left
-            .and_then(|left| strip.items().position(|item| name(item) == Some(left)))
-            .map_or(self.index, |left| left + 1)
+        self.before
+            .and_then(|before| strip.items().position(|item| name(item) == Some(before)))
+            .map_or(self.index, |before| before + 1)
     }
 }
 
@@ -119,8 +119,8 @@ mod tests {
             }),
             place: Place {
                 index: 0,
-                left: None,
-                width: Width::Half,
+                before: None,
+                share: Share::Half,
             },
         }
     }
@@ -168,21 +168,21 @@ mod tests {
     }
 
     #[test]
-    fn a_place_is_right_of_the_same_neighbour_wherever_that_is_by_now() {
+    fn a_place_is_after_the_same_neighbour_wherever_that_is_by_now() {
         let (mut strip, mut ids) = strip(4);
         let place = Place::of(2, &strip, |pane| *pane).unwrap();
         strip.close(2);
         assert_eq!(place.index_in(&strip, |pane| *pane), 2);
         let opened = Column {
             item: Some(ids.allocate()),
-            width: Width::Half,
+            share: Share::Half,
         };
         strip.insert(1, opened);
         assert_eq!(place.index_in(&strip, |pane| *pane), 3);
     }
 
     #[test]
-    fn a_place_whose_neighbour_is_gone_or_has_no_name_is_where_it_was_counted_from_the_left() {
+    fn a_place_whose_neighbour_is_gone_or_has_no_name_is_where_it_was_counted_from_the_start() {
         let (mut strip, _) = strip(4);
         let beside_the_dashboard = Place::of(1, &strip, |pane| *pane).unwrap();
         let last = Place::of(3, &strip, |pane| *pane).unwrap();

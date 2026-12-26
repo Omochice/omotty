@@ -1,6 +1,7 @@
 //! The chords that change the strip of columns.
 
 use crate::domain::action_name::name_actions;
+use crate::domain::axis::Side;
 use crate::domain::bindings::Bindings;
 use crate::domain::font_size::FontSizeChange;
 
@@ -31,20 +32,16 @@ pub struct Chord<'a> {
 /// A change to the column strip, or to all terminals in it, that a keystroke asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StripAction {
-    /// Asks for [`crate::domain::strip::Strip::focus_left`].
-    FocusLeft,
-    /// Asks for [`crate::domain::strip::Strip::focus_right`].
-    FocusRight,
-    /// Asks for [`crate::domain::strip::Strip::move_left`].
-    MoveLeft,
-    /// Asks for [`crate::domain::strip::Strip::move_right`].
-    MoveRight,
+    /// Asks for [`crate::domain::strip::Strip::focus_neighbour`] towards a side, and for nothing when that lies across the strip.
+    Focus(Side),
+    /// Asks for [`crate::domain::strip::Strip::move_focused`] towards a side, and for nothing when that lies across the strip.
+    Move(Side),
     /// Asks for a new pane to be opened with [`crate::domain::strip::Strip::open`].
     Open,
     /// Asks for [`crate::domain::strip::Strip::close_focused`].
     Close,
-    /// Asks for [`crate::domain::strip::Strip::cycle_width`].
-    CycleWidth,
+    /// Asks for [`crate::domain::strip::Strip::cycle_share`].
+    CycleShare,
     /// Asks for a page to be opened with [`crate::domain::strip::Strip::open`].
     OpenPage,
     /// Asks for the text of every terminal in another size.
@@ -63,7 +60,7 @@ pub enum StripAction {
     DropDown,
 }
 
-/// The place of a column counted from the left, with the dashboard left out.
+/// The place of a column counted from the start of the strip, with the dashboard left out.
 // An enum rather than a number, so that the compiler can tell that every one of them has a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnNumber {
@@ -79,21 +76,26 @@ pub enum ColumnNumber {
 }
 
 impl ColumnNumber {
-    /// How many columns are left of this one, the dashboard not counted.
+    /// How many columns are before this one, the dashboard not counted.
     pub fn index(self) -> usize {
         self as usize
     }
 }
 
 name_actions!(StripAction {
-    FocusLeft => "focus-left",
-    FocusRight => "focus-right",
-    MoveLeft => "move-left",
-    MoveRight => "move-right",
+    Focus(Side::Left) => "focus-left",
+    Focus(Side::Right) => "focus-right",
+    Focus(Side::Up) => "focus-up",
+    Focus(Side::Down) => "focus-down",
+    Move(Side::Left) => "move-left",
+    Move(Side::Right) => "move-right",
+    Move(Side::Up) => "move-up",
+    Move(Side::Down) => "move-down",
     Open => "open-terminal",
     OpenPage => "open-page",
     Close => "close",
-    CycleWidth => "cycle-width",
+    // Not named after the share, as the settings files there are would lose their key.
+    CycleShare => "cycle-width",
     FontSize(FontSizeChange::Larger) => "font-larger",
     FontSize(FontSizeChange::Smaller) => "font-smaller",
     FontSize(FontSizeChange::Reset) => "font-reset",
@@ -117,11 +119,15 @@ name_actions!(StripAction {
 pub fn strip_bindings() -> Bindings<StripAction> {
     let bound = |modifiers, key, action| (Chord { modifiers, key }, action);
     Bindings::new(&[
-        bound(ALT, "h", StripAction::FocusLeft),
-        bound(ALT, "l", StripAction::FocusRight),
-        bound(ALT_SHIFT, "h", StripAction::MoveLeft),
-        bound(ALT_SHIFT, "l", StripAction::MoveRight),
-        bound(ALT, "f", StripAction::CycleWidth),
+        bound(ALT, "h", StripAction::Focus(Side::Left)),
+        bound(ALT, "j", StripAction::Focus(Side::Down)),
+        bound(ALT, "k", StripAction::Focus(Side::Up)),
+        bound(ALT, "l", StripAction::Focus(Side::Right)),
+        bound(ALT_SHIFT, "h", StripAction::Move(Side::Left)),
+        bound(ALT_SHIFT, "j", StripAction::Move(Side::Down)),
+        bound(ALT_SHIFT, "k", StripAction::Move(Side::Up)),
+        bound(ALT_SHIFT, "l", StripAction::Move(Side::Right)),
+        bound(ALT, "f", StripAction::CycleShare),
         bound(ALT, "c", StripAction::Open),
         bound(ALT, "b", StripAction::OpenPage),
         bound(CMD, "w", StripAction::Close),
@@ -194,22 +200,27 @@ mod tests {
         Chord { modifiers, key }
     }
 
+    const SIDES: [(&str, Side); 4] = [
+        ("h", Side::Left),
+        ("j", Side::Down),
+        ("k", Side::Up),
+        ("l", Side::Right),
+    ];
+
     #[test]
-    fn alt_h_and_l_move_focus() {
-        assert_eq!(asked(keystroke("h", ALT)), Some(StripAction::FocusLeft));
-        assert_eq!(asked(keystroke("l", ALT)), Some(StripAction::FocusRight));
+    fn alt_with_the_letters_vim_moves_by_moves_the_focus_to_that_side() {
+        for (key, side) in SIDES {
+            let asked = asked(keystroke(key, ALT));
+            assert_eq!(asked, Some(StripAction::Focus(side)), "{key}");
+        }
     }
 
     #[test]
     fn adding_shift_moves_the_column_instead_of_focus() {
-        assert_eq!(
-            asked(keystroke("h", ALT_SHIFT)),
-            Some(StripAction::MoveLeft)
-        );
-        assert_eq!(
-            asked(keystroke("l", ALT_SHIFT)),
-            Some(StripAction::MoveRight)
-        );
+        for (key, side) in SIDES {
+            let asked = asked(keystroke(key, ALT_SHIFT));
+            assert_eq!(asked, Some(StripAction::Move(side)), "{key}");
+        }
     }
 
     #[test]
@@ -230,8 +241,8 @@ mod tests {
     }
 
     #[test]
-    fn alt_f_cycles_the_column_width() {
-        assert_eq!(asked(keystroke("f", ALT)), Some(StripAction::CycleWidth));
+    fn alt_f_cycles_the_share_of_the_column() {
+        assert_eq!(asked(keystroke("f", ALT)), Some(StripAction::CycleShare));
     }
 
     #[test]
@@ -255,11 +266,11 @@ mod tests {
 
     #[test]
     fn alt_with_a_digit_jumps_to_the_column_of_that_number_and_with_zero_to_the_dashboard() {
-        for (key, left_of_it) in [("1", 0), ("5", 4), ("9", 8)] {
+        for (key, before_it) in [("1", 0), ("5", 4), ("9", 8)] {
             let Some(StripAction::FocusNumber(number)) = asked(keystroke(key, ALT)) else {
                 panic!("{key} jumps to no column");
             };
-            assert_eq!(number.index(), left_of_it);
+            assert_eq!(number.index(), before_it);
         }
         assert_eq!(
             asked(keystroke("0", ALT)),
