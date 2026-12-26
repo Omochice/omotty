@@ -616,10 +616,7 @@ mod tests {
                 pressed: true,
                 repeat: false,
             };
-            let chord = Chord {
-                modifiers,
-                key: text,
-            };
+            let chord = Chord::new(modifiers, text);
             assert_eq!(self.app.key(Some(chord), &stroke), Ok(Flow::Continue));
         }
 

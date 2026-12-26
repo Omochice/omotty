@@ -9,10 +9,20 @@ use crate::input::key_input::pty_key;
 ///
 /// `key` should be the key without modifiers, because macOS turns Option combinations into other characters.
 pub fn chord(key: &Key, state: ModifiersState) -> Option<Chord<'_>> {
-    Some(Chord {
-        modifiers: modifiers(state),
-        key: key_name(key)?,
-    })
+    Some(Chord::new(modifiers(state), key_name(key)?))
+}
+
+/// The text a key types with Shift alone, going by the `logical` key it is with the modifiers in `state`.
+///
+/// `alt_composes` says whether Alt picks other characters, as Option does on macOS unless a window takes it for Alt.
+/// Returns `None` when Shift is not held or the text cannot be told.
+pub fn shifted(logical: &Key, state: ModifiersState, alt_composes: bool) -> Option<&str> {
+    // winit leaves Alt out of the logical key once Control or Command is held.
+    let composed = alt_composes && state.alt_key() && !state.control_key() && !state.super_key();
+    match logical {
+        Key::Character(text) if state.shift_key() && !composed => Some(text),
+        _ => None,
+    }
 }
 
 /// The modifiers held down in `state`.
@@ -50,14 +60,14 @@ mod tests {
         let made = chord(&key, ModifiersState::CONTROL | ModifiersState::ALT);
         assert_eq!(
             made,
-            Some(Chord {
-                modifiers: Modifiers {
+            Some(Chord::new(
+                Modifiers {
                     control: true,
                     alt: true,
                     ..Modifiers::default()
                 },
-                key: "h",
-            })
+                "h"
+            ))
         );
         let key = character("t");
         let made = chord(&key, ModifiersState::SUPER | ModifiersState::SHIFT);
@@ -69,6 +79,28 @@ mod tests {
                 ..Modifiers::default()
             })
         );
+    }
+
+    #[test]
+    fn what_a_key_types_with_shift_is_known_unless_alt_changes_it() {
+        const SHIFT: ModifiersState = ModifiersState::SHIFT;
+        const ALT: ModifiersState = ModifiersState::ALT;
+        let key = character("?");
+        for (state, alt_composes, known) in [
+            (SHIFT, true, true),
+            (SHIFT | ModifiersState::SUPER, true, true),
+            (SHIFT | ModifiersState::CONTROL | ALT, true, true),
+            (SHIFT | ALT, false, true),
+            (SHIFT | ALT, true, false),
+            (ALT, false, false),
+        ] {
+            assert_eq!(
+                shifted(&key, state, alt_composes),
+                known.then_some("?"),
+                "{state:?}, {alt_composes}"
+            );
+        }
+        assert_eq!(shifted(&Key::Named(NamedKey::Enter), SHIFT, false), None);
     }
 
     #[test]

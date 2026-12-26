@@ -224,7 +224,7 @@ pub(super) fn app_with_clipboard(
 }
 
 pub(super) fn chord(modifiers: Modifiers, key: &str) -> Chord<'_> {
-    Chord { modifiers, key }
+    Chord::new(modifiers, key)
 }
 
 pub(super) const ALT: Modifiers = Modifiers {
@@ -371,10 +371,8 @@ fn escape() -> KeyInput {
 
 /// Hands `app` a press of a key that has a name.
 fn press_named(app: &mut App, stroke: &KeyStroke) {
-    let chord = stroke.input.key.name().map(|name| Chord {
-        modifiers: stroke.input.modifiers,
-        key: name,
-    });
+    let name = stroke.input.key.name();
+    let chord = name.map(|name| Chord::new(stroke.input.modifiers, name));
     assert!(app.key(chord, stroke).is_ok());
 }
 
