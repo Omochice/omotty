@@ -6,11 +6,11 @@
 //!   "columns": [
 //!     { "width": "half", "shows": "dashboard" },
 //!     { "width": "full", "shows": { "terminal": { "session": "0190…", "command": ["make", "test"], "directory": "/src" } } },
-//!     { "width": "half", "shows": { "page": "https://example.com/" } }
+//!     { "width": "half", "shows": { "page": "https://example.com/" }, "unsettled": true }
 //!   ],
 //!   "focused": 1,
 //!   "drop-down": { "session": "0190…" },
-//!   "closing": []
+//!   "closing": [{ "session": "0190…" }]
 //! }
 //! ```
 
@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use omotty_core::domain::strip::{Column, Share};
 use omotty_core::port::pages::Url;
-use omotty_core::port::strip_store::{SavedPane, SavedStrip, SavedTerminal};
+use omotty_core::port::strip_store::{SavedPage, SavedPane, SavedStrip, SavedTerminal};
 use omotty_core::port::terminals::Command;
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +39,7 @@ struct StripText {
     /// Missing in the files of a version of omotty without one.
     #[serde(default, rename = "drop-down", skip_serializing_if = "Option::is_none")]
     drop_down: Option<TerminalText>,
-    closing: Vec<String>,
+    closing: Vec<ClosingText>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -48,6 +48,10 @@ struct ColumnText {
     // Not named after the share, as the files there are could then not be read.
     width: WidthText,
     shows: PaneText,
+    /// Whether it is a page that had not settled, of which the files of an older version of omotty say nothing.
+    // Beside the page rather than in it, so that such a version can still read the files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unsettled: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -78,6 +82,15 @@ struct TerminalText {
     directory: Option<PathBuf>,
 }
 
+/// A closed terminal whose session is about to end.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ClosingText {
+    Terminal(TerminalText),
+    /// Its session alone, as in the files of a version of omotty that kept no more of it.
+    Session(String),
+}
+
 /// `strip` as text for [`strip`] to read.
 pub fn text(strip: &SavedStrip) -> String {
     let columns = strip.columns.iter().map(|column| ColumnText {
@@ -90,15 +103,20 @@ pub fn text(strip: &SavedStrip) -> String {
         shows: match &column.item {
             SavedPane::Dashboard => PaneText::Dashboard,
             SavedPane::Terminal(terminal) => PaneText::Terminal(terminal_text(terminal)),
-            SavedPane::Page(url) => PaneText::Page(url.to_string()),
+            SavedPane::Page(page) => PaneText::Page(page.url.to_string()),
         },
+        unsettled: matches!(&column.item, SavedPane::Page(page) if !page.settled),
     });
     let written = StripText {
         version: VERSION,
         columns: columns.collect(),
         focused: strip.focused,
         drop_down: strip.drop_down.as_ref().map(terminal_text),
-        closing: strip.closing.iter().copied().map(session_text).collect(),
+        closing: strip
+            .closing
+            .iter()
+            .map(|terminal| ClosingText::Terminal(terminal_text(terminal)))
+            .collect(),
     };
     serde_json::to_string_pretty(&written).expect("it holds nothing but text and numbers")
 }
@@ -140,8 +158,11 @@ pub fn strip(text: &str) -> anyhow::Result<SavedStrip> {
         drop_down: written.drop_down.map(terminal).transpose()?,
         closing: written
             .closing
-            .iter()
-            .map(|id| session(id))
+            .into_iter()
+            .map(|written| match written {
+                ClosingText::Terminal(written) => terminal(written),
+                ClosingText::Session(id) => session(&id).map(SavedTerminal::of),
+            })
             .collect::<anyhow::Result<_>>()?,
     })
 }
@@ -157,9 +178,10 @@ fn column(written: ColumnText) -> anyhow::Result<Column<SavedPane>> {
         item: match written.shows {
             PaneText::Dashboard => SavedPane::Dashboard,
             PaneText::Terminal(written) => SavedPane::Terminal(terminal(written)?),
-            PaneText::Page(address) => SavedPane::Page(
-                Url::parse(&address).with_context(|| format!("{address} is no address"))?,
-            ),
+            PaneText::Page(address) => SavedPane::Page(SavedPage {
+                url: Url::parse(&address).with_context(|| format!("{address} is no address"))?,
+                settled: !written.unsettled,
+            }),
         },
     })
 }
@@ -207,18 +229,40 @@ mod tests {
                 ),
                 column(
                     Share::Full,
-                    SavedPane::Page(Url::parse("https://example.test/a?b#c").unwrap()),
+                    SavedPane::Page(SavedPage {
+                        url: Url::parse("https://example.test/a?b#c").unwrap(),
+                        settled: false,
+                    }),
                 ),
             ],
             focused: 2,
             drop_down: Some(SavedTerminal::of(8)),
-            closing: vec![1],
+            closing: vec![SavedTerminal {
+                session: 1,
+                command: Some(Command {
+                    program: "make".to_owned(),
+                    args: Vec::new(),
+                }),
+                directory: Some(PathBuf::from("/src")),
+            }],
         }
     }
 
     #[test]
     fn a_strip_is_read_as_it_was_written() {
         assert_eq!(strip(&text(&every_kind())).unwrap(), every_kind());
+    }
+
+    #[test]
+    fn a_page_of_which_nothing_is_said_had_settled() {
+        let mut settled = every_kind();
+        let SavedPane::Page(page) = &mut settled.columns[3].item else {
+            panic!("the fourth column is a page");
+        };
+        page.settled = true;
+        assert!(text(&every_kind()).contains("unsettled"));
+        assert!(!text(&settled).contains("unsettled"));
+        assert_eq!(strip(&text(&settled)).unwrap(), settled);
     }
 
     #[test]
@@ -229,6 +273,20 @@ mod tests {
         };
         assert!(!text(&without).contains("drop-down"));
         assert_eq!(strip(&text(&without)).unwrap(), without);
+    }
+
+    #[test]
+    fn closed_terminals_written_as_nothing_but_their_sessions_are_read_too() {
+        let written = r#"{
+            "version": 1,
+            "columns": [{ "width": "half", "shows": "dashboard" }],
+            "focused": 0,
+            "closing": ["0000000000000000000000000000000a", "b"]
+        }"#;
+        assert_eq!(
+            strip(written).unwrap().closing,
+            [SavedTerminal::of(10), SavedTerminal::of(11)]
+        );
     }
 
     #[test]

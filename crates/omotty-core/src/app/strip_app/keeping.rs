@@ -4,13 +4,13 @@ use std::fmt;
 
 use super::{PaneOf, StripApp};
 use crate::app::drop_down::Slot;
-use crate::app::page_control::PageControl;
+use crate::app::page_control::{PageControl, blank};
 use crate::app::pane::Pane;
-use crate::app::restore::Opening;
+use crate::app::restore::{Opening, PageAgain};
 use crate::domain::strip::{Column, Strip};
 use crate::port::clipboard::Clipboard;
-use crate::port::pages::{Page, Pages, Url};
-use crate::port::strip_store::{SavedPane, SavedStrip, SavedTerminal, StripStore};
+use crate::port::pages::Pages;
+use crate::port::strip_store::{SavedPage, SavedPane, SavedStrip, SavedTerminal, StripStore};
 use crate::port::terminals::{Start, Terminals};
 
 /// Has a store keep the columns, asking it no more often than they change.
@@ -62,14 +62,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             let item = match item {
                 Opening::Dashboard => Pane::Dashboard,
                 Opening::Session(terminal) => self.attach_again(terminal)?,
+                Opening::Offer(terminal) => self.offer_again(terminal)?,
                 Opening::Shell(directory) => {
                     let cwd = directory.or_else(|| self.here.home.clone());
                     self.terminal(Start::Create { cwd })?
                 }
-                Opening::Page(url) => match self.load_again(url.clone()) {
+                Opening::Page(page) => match self.open_again(page.clone()) {
                     Ok(page) => page,
                     // The window is of use without the page.
                     Err(err) => {
+                        let url = page.url;
                         problems.push(format!("{url} could not be opened again: {err:#}"));
                         continue;
                     }
@@ -114,12 +116,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             columns,
             focused,
             drop_down: over.and_then(|pane| self.saved_terminal(pane)),
-            closing: self.closed.sessions().collect(),
+            closing: self.saved_closed_terminals(),
         }
     }
 
     /// Shows the session of `saved` again.
-    // Under a new name rather than its old one, as events of the terminal that showed it before may still be on their way.
     pub(super) fn attach_again(&mut self, saved: SavedTerminal) -> Result<PaneOf<T, P>, T::Error> {
         let mut terminal = self.terminal(Start::Attach(saved.session))?;
         if let Pane::Terminal { origin, .. } = &mut terminal {
@@ -129,28 +130,50 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         Ok(terminal)
     }
 
-    /// Loads the page at `url` anew.
-    pub(super) fn load_again(&mut self, url: Url) -> Result<PaneOf<T, P>, P::Error> {
+    /// Offers to run the command of `saved` again, whose session the daemon did not have when the window started.
+    // Asks for the session all the same, because a terminal opens on nothing else, and the refusal has it offer the command as when a session is lost while the window is open.
+    fn offer_again(&mut self, saved: SavedTerminal) -> Result<PaneOf<T, P>, T::Error> {
+        let mut terminal = self.attach_again(saved)?;
+        if let Pane::Terminal { origin, .. } = &mut terminal {
+            origin.gone_before = true;
+        }
+        Ok(terminal)
+    }
+
+    /// Opens `page` again, loading it anew unless it is held back.
+    pub(super) fn open_again(&mut self, page: PageAgain) -> Result<PaneOf<T, P>, P::Error> {
+        let PageAgain { url, held_back } = page;
         let id = self.ids.allocate();
-        Ok(Pane::Page {
-            id,
-            view: Box::new(self.pages.open(id, url)?),
-            control: PageControl::default(),
-            asked_by: None,
-        })
+        let shown = if held_back { blank() } else { url.clone() };
+        let mut opened = Pane::page(id, self.pages.open(id, shown)?, None);
+        if let Pane::Page { control, .. } = &mut opened
+            && held_back
+        {
+            **control = PageControl::holding_back(url);
+        }
+        Ok(opened)
     }
 
     /// What it takes to show `pane` again, or `None` while that is not known yet and once there is nothing to show.
-    pub(super) fn saved(&self, pane: &PaneOf<T, P>) -> Option<SavedPane> {
+    fn saved(&self, pane: &PaneOf<T, P>) -> Option<SavedPane> {
         match pane {
             Pane::Terminal { .. } => self.saved_terminal(pane).map(SavedPane::Terminal),
-            Pane::Page { view, .. } => view.url().map(SavedPane::Page),
+            Pane::Page {
+                view,
+                control,
+                settling,
+                ..
+            } => {
+                let url = control.address(view.as_ref())?;
+                let settled = settling.is_settled_at(&url);
+                Some(SavedPane::Page(SavedPage { url, settled }))
+            }
             Pane::Dashboard => Some(SavedPane::Dashboard),
         }
     }
 
     /// What it takes to show the terminal in `pane` again, or `None` as for [`Self::saved`] and for any other pane.
-    fn saved_terminal(&self, pane: &PaneOf<T, P>) -> Option<SavedTerminal> {
+    pub(super) fn saved_terminal(&self, pane: &PaneOf<T, P>) -> Option<SavedTerminal> {
         let Pane::Terminal { origin, .. } = pane else {
             return None;
         };
@@ -177,20 +200,25 @@ mod tests {
     use std::time::Instant;
 
     use crate::app::fake_clipboard::FakeClipboard;
-    use crate::app::fake_page::{FakePages, PageLog};
+    use crate::app::fake_page::{Call, FakePages, NoPage, PageLog};
     use crate::app::fake_strip_store::{FakeStripStore, StoreLog, left_behind};
+    use crate::app::page_control::blank;
     use crate::app::pane::Pane;
     use crate::app::strip_app::rig::{
-        ALT, ALT_SHIFT, App, CMD, FakeTerminals, Log, MINUTE, Refused, Shared, app_with, ask,
-        create_in, desktop, end_session, here, home, lost, open_page, page_states, press,
-        press_enter, report_cwd, run_make, settings, shown_sessions, starts,
+        ALT, ALT_SHIFT, App, CMD, CMD_SHIFT, FakeTerminals, Log, MINUTE, Refused, Shared, app_with,
+        ask, create_in, desktop, end_session, enter, here, hold, hold_enter, home, lost, open_page,
+        page_states, press, press_enter, report_cwd, run_make, settings, shown_sessions, starts,
+        stroke, told,
     };
-    use crate::app::strip_app::{Past, StripApp};
+    use crate::app::strip_app::{KeyFailed, Past, StripApp};
+    use crate::domain::parked_sessions::ListedSession;
     use crate::domain::parked_sessions::tests::listed;
     use crate::domain::strip::{Column, Share};
     use crate::domain::strip_keys::Modifiers;
     use crate::port::column_request::Wanted;
-    use crate::port::strip_store::{Recalled, SavedPane, SavedStrip, SavedTerminal};
+    use crate::port::event::AppEvent;
+    use crate::port::pages::Url;
+    use crate::port::strip_store::{Recalled, SavedPage, SavedPane, SavedStrip, SavedTerminal};
     use crate::port::terminals::{SessionEnd, Start};
 
     #[test]
@@ -232,6 +260,15 @@ mod tests {
         parked: &[u128],
         pages: &Shared<PageLog>,
     ) -> (App, Shared<Log>, Vec<String>) {
+        app_from(store, Some(listed(parked)), pages)
+    }
+
+    /// The same, started with the `sessions` the daemon has, if it could be asked.
+    fn app_from(
+        store: &Shared<StoreLog>,
+        sessions: Option<Vec<ListedSession>>,
+        pages: &Shared<PageLog>,
+    ) -> (App, Shared<Log>, Vec<String>) {
         let log: Shared<Log> = Rc::default();
         let (app, problems) = StripApp::start(
             FakeTerminals(Rc::clone(&log)),
@@ -242,7 +279,7 @@ mod tests {
             here(),
             Past {
                 store: Box::new(FakeStripStore(Rc::clone(store))),
-                sessions: Some(listed(parked)),
+                sessions,
             },
         )
         .unwrap_or_else(|_| panic!("the fake opens every terminal"));
@@ -261,16 +298,22 @@ mod tests {
         last
     }
 
+    /// What `store` was asked to keep last.
+    fn last_kept(store: &Shared<StoreLog>) -> SavedStrip {
+        let kept = store.borrow().kept.last().cloned();
+        kept.expect("nothing was kept")
+    }
+
     #[test]
     fn a_window_comes_back_as_it_was_left() {
         let store: Shared<StoreLog> = Rc::default();
         let pages = Rc::default();
         let (mut app, _, _) = app_that_recalls(&store, &[1, 2], &pages);
         open_page(&mut app);
-        *page_states(&pages)[0].url.borrow_mut() = Some(home());
         press(&mut app, ALT_SHIFT, "h");
         press(&mut app, ALT, "f");
         press(&mut app, ALT, "1");
+        app.settle_all_pages();
         app.keep_columns().unwrap();
         let left = close_window(&store);
         let (mut again, log, problems) = app_that_recalls(&store, &[1, 2], &pages);
@@ -279,9 +322,9 @@ mod tests {
         assert_eq!(pages.borrow().opened[1].1, home());
         assert_eq!(again.strip().focused_index(), 1);
         assert_eq!(again.strip().columns()[2].share, Share::TwoThirds);
-        *page_states(&pages)[1].url.borrow_mut() = Some(home());
+        again.settle_all_pages();
         again.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept, [left]);
+        assert_eq!(last_kept(&store), left);
     }
 
     #[test]
@@ -295,7 +338,7 @@ mod tests {
         press(&mut app, ALT, "h");
         app.keep_columns().unwrap();
         assert_eq!(store.borrow().kept.len(), 2);
-        assert_eq!(store.borrow().kept[1].focused, 1);
+        assert_eq!(last_kept(&store).focused, 1);
     }
 
     #[test]
@@ -303,16 +346,16 @@ mod tests {
         let store: Shared<StoreLog> = Rc::default();
         let (mut app, log, _) = app_that_recalls(&store, &[], &Rc::default());
         app.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept[0].columns.len(), 1);
-        assert_eq!(store.borrow().kept[0].focused, 0);
+        assert_eq!(last_kept(&store).columns.len(), 1);
+        assert_eq!(last_kept(&store).focused, 0);
         log.borrow().sessions[0].set(Some(9));
         app.keep_columns().unwrap();
         let shell = SavedPane::Terminal(SavedTerminal {
             directory: Some(PathBuf::from("/home/me")),
             ..SavedTerminal::of(9)
         });
-        assert_eq!(store.borrow().kept[1].columns[1].item, shell);
-        assert_eq!(store.borrow().kept[1].focused, 1);
+        assert_eq!(last_kept(&store).columns[1].item, shell);
+        assert_eq!(last_kept(&store).focused, 1);
     }
 
     #[test]
@@ -328,7 +371,7 @@ mod tests {
         assert_eq!(again.strip().len(), 2);
         assert!(again.drop_down().is_none());
         again.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept, [left]);
+        assert_eq!(last_kept(&store), left);
         press(&mut again, ALT, "t");
         assert_eq!(again.drop_down().and_then(Pane::session), Some(7));
     }
@@ -340,12 +383,46 @@ mod tests {
         app.settings.bring_back_within = MINUTE;
         press(&mut app, CMD, "w");
         app.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept[0].closing, [2]);
+        assert_eq!(last_kept(&store).closing, [SavedTerminal::of(2)]);
         let start = Instant::now();
         app.end_closed(start);
         app.end_closed(start + MINUTE);
         app.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept[1].closing, []);
+        assert_eq!(last_kept(&store).closing, []);
+    }
+
+    #[test]
+    fn a_command_closed_just_before_a_crash_comes_back_as_that_command() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, log, _) = app_that_recalls(&store, &[4], &Rc::default());
+        app.settings.bring_back_within = MINUTE;
+        ask(&mut app, 4, Wanted::Terminal(run_make()));
+        log.borrow().sessions[1].set(Some(5));
+        press(&mut app, ALT, "l");
+        press(&mut app, CMD, "w");
+        app.keep_columns().unwrap();
+        close_window(&store);
+        let (mut app, log, _) = app_that_recalls(&store, &[4, 5], &Rc::default());
+        assert_eq!(starts(&log), [Start::Attach(4), Start::Attach(5)]);
+        let (pane, _) = log.borrow().opened[1];
+        end_session(&mut app, pane, lost(false));
+        press(&mut app, ALT, "l");
+        let told = told(&app).unwrap();
+        assert!(told.starts_with("the session is gone: why"), "{told}");
+        press_enter(&mut app);
+        assert_eq!(log.borrow().opened[2], (pane, run_make()));
+    }
+
+    #[test]
+    fn a_terminal_closed_after_it_lost_its_session_is_not_kept_as_about_to_end() {
+        let store: Shared<StoreLog> = Rc::default();
+        let (mut app, log, _) = app_that_recalls(&store, &[1, 2], &Rc::default());
+        app.settings.bring_back_within = MINUTE;
+        let (pane, _) = log.borrow().opened[1];
+        end_session(&mut app, pane, lost(true));
+        press(&mut app, CMD, "w");
+        app.keep_columns().unwrap();
+        assert_eq!(last_kept(&store).closing, []);
     }
 
     #[test]
@@ -363,11 +440,11 @@ mod tests {
             command: Some(command),
             directory: Some(PathBuf::from("/srv")),
         });
-        assert_eq!(store.borrow().kept[0].columns[2].item, running);
+        assert_eq!(last_kept(&store).columns[2].item, running);
         let (pane, _) = log.borrow().opened[1];
         end_session(&mut app, pane, SessionEnd::Exited { failed: false });
         app.keep_columns().unwrap();
-        assert_eq!(store.borrow().kept[1].columns.len(), 2);
+        assert_eq!(last_kept(&store).columns.len(), 2);
     }
 
     #[test]
@@ -384,12 +461,222 @@ mod tests {
         assert_eq!(app.strip().focused_index(), 1);
         let (command, _) = log.borrow().opened[1];
         end_session(&mut app, command, lost(false));
-        app.keep_columns().unwrap();
-        let kept = store.borrow().kept[0].columns.last().unwrap().item.clone();
-        assert!(matches!(kept, SavedPane::Terminal(terminal) if terminal.command.is_some()));
         press(&mut app, ALT, "l");
+        assert_eq!(
+            told(&app).as_deref(),
+            Some(
+                "the session is gone: the command ended, or the daemon did · Enter runs make again · Escape starts a new shell"
+            )
+        );
+        app.keep_columns().unwrap();
+        let kept = last_kept(&store).columns.last().unwrap().item.clone();
+        assert!(matches!(kept, SavedPane::Terminal(terminal) if terminal.command.is_some()));
         press_enter(&mut app);
         assert_eq!(log.borrow().opened[2], (command, run_make()));
+        end_session(&mut app, command, lost(false));
+        let told = told(&app).unwrap();
+        assert!(told.starts_with("the session is gone: why"), "{told}");
+    }
+
+    /// The page kept last in `store`, and whether it had settled.
+    fn kept_page(store: &Shared<StoreLog>) -> (String, bool) {
+        let mut columns = last_kept(store).columns.into_iter();
+        let page = columns.find_map(|column| match column.item {
+            SavedPane::Page(page) => Some((page.url.to_string(), page.settled)),
+            _ => None,
+        });
+        page.expect("no page was kept")
+    }
+
+    /// An app started after a crash that a page at the home address had not settled before, with that page focused.
+    fn app_after_a_crash() -> (App, Shared<StoreLog>, Shared<PageLog>) {
+        let store: Shared<StoreLog> = Rc::default();
+        let pages: Shared<PageLog> = Rc::default();
+        let (mut app, _, _) = app_that_recalls(&store, &[1], &pages);
+        open_page(&mut app);
+        app.settle_pages(Instant::now());
+        app.keep_columns().unwrap();
+        close_window(&store);
+        let (app, _, _) = app_that_recalls(&store, &[1], &pages);
+        (app, store, pages)
+    }
+
+    /// What the user is told over the focused page.
+    fn told_of_page(app: &App) -> Option<String> {
+        match app.strip().focused() {
+            Some(Pane::Page { control, .. }) => control.notice(),
+            _ => panic!("no page is focused"),
+        }
+    }
+
+    #[test]
+    fn a_page_that_was_loading_when_omotty_ended_is_loaded_only_when_asked_for() {
+        let (mut app, store, pages) = app_after_a_crash();
+        assert_eq!(pages.borrow().opened[1].1, blank());
+        assert_eq!(
+            told_of_page(&app).as_deref(),
+            Some("omotty ended while https://example.test/ was loading · Enter loads it")
+        );
+        *page_states(&pages)[1].title.borrow_mut() = Some("blank".to_owned());
+        press(&mut app, ALT, "g");
+        assert_eq!(
+            app.finder().unwrap().matches()[1].name,
+            "https://example.test/"
+        );
+        app.dismiss_finder();
+        assert_eq!(app.title(), "https://example.test/");
+        press(&mut app, Modifiers::default(), "x");
+        assert!(told_of_page(&app).is_some());
+        pages.borrow_mut().calls.clear();
+        let columns = app.strip().len();
+        press_enter(&mut app);
+        hold_enter(&mut app);
+        assert_eq!(pages.borrow().opened.len(), 3);
+        assert_eq!(pages.borrow().opened[2].1, home());
+        assert_eq!(pages.borrow().calls, []);
+        assert_eq!(told_of_page(&app), None);
+        assert_eq!(app.strip().len(), columns);
+        app.settle_pages(Instant::now());
+        app.keep_columns().unwrap();
+        assert_eq!(kept_page(&store), (home().to_string(), false));
+    }
+
+    #[test]
+    fn the_blank_page_is_closed_once_the_one_held_back_is_asked_for() {
+        let (mut app, _store, pages) = app_after_a_crash();
+        let (blank, _) = pages.borrow().opened[1].clone();
+        press_enter(&mut app);
+        assert_eq!(pages.borrow().closed, [blank]);
+        let columns = app.strip().len();
+        app.handle(AppEvent::PageClosed { pane: blank });
+        assert_eq!(app.strip().len(), columns);
+        assert_eq!(told_of_page(&app), None);
+    }
+
+    #[test]
+    fn a_page_held_back_that_cannot_be_opened_stays_so() {
+        let (mut app, _store, pages) = app_after_a_crash();
+        let refuse = || pages.borrow_mut().refuse_next_open = true;
+        let held_back = told_of_page(&app);
+        refuse();
+        let failed = app.key(None, &stroke(enter()));
+        assert_eq!(failed, Err(KeyFailed::Page(NoPage)));
+        hold_enter(&mut app);
+        assert_eq!(told_of_page(&app), held_back);
+        press(&mut app, Modifiers::default(), "o");
+        *app.prompt_mut().unwrap() = "https://other.test/".to_owned();
+        refuse();
+        app.submit_prompt();
+        app.notice_mut().keep_up(Instant::now());
+        assert_eq!(
+            app.notice().text(),
+            Some("the page could not be opened: no page")
+        );
+        assert_eq!(told_of_page(&app), held_back);
+        assert_eq!(pages.borrow().opened.len(), 2);
+        assert_eq!(pages.borrow().closed, []);
+    }
+
+    #[test]
+    fn reloading_a_page_held_back_loads_it() {
+        let (mut app, _store, pages) = app_after_a_crash();
+        press(&mut app, Modifiers::default(), "r");
+        hold(&mut app, Modifiers::default(), "r");
+        assert_eq!(pages.borrow().opened.len(), 3);
+        assert_eq!(pages.borrow().opened[2].1, home());
+        assert_eq!(pages.borrow().calls, []);
+        assert_eq!(told_of_page(&app), None);
+        press(&mut app, Modifiers::default(), "r");
+        assert_eq!(pages.borrow().calls, [Call::Reload]);
+    }
+
+    #[test]
+    fn a_page_held_back_stays_so_until_it_was_loaded_and_settled() {
+        let (mut app, store, pages) = app_after_a_crash();
+        let start = Instant::now();
+        app.settle_pages(start);
+        app.settle_pages(start + MINUTE);
+        app.settle_all_pages();
+        app.keep_columns().unwrap();
+        assert_eq!(kept_page(&store), (home().to_string(), false));
+        press_enter(&mut app);
+        app.settle_pages(start);
+        app.keep_columns().unwrap();
+        assert_eq!(kept_page(&store), (home().to_string(), false));
+        app.settle_pages(start + MINUTE);
+        app.keep_columns().unwrap();
+        assert_eq!(kept_page(&store), (home().to_string(), true));
+        close_window(&store);
+        let _ = app_that_recalls(&store, &[1], &pages);
+        assert_eq!(pages.borrow().opened[3].1, home());
+    }
+
+    #[test]
+    fn a_page_asked_for_is_settled_when_omotty_ends_in_good_order_before_it_arrives() {
+        let (mut app, store, pages) = app_after_a_crash();
+        press_enter(&mut app);
+        let page = page_states(&pages).remove(2);
+        page.waiting.set(true);
+        app.settle_all_pages();
+        app.keep_columns().unwrap();
+        assert_eq!(kept_page(&store), (home().to_string(), true));
+    }
+
+    #[test]
+    fn a_page_held_back_gives_way_to_another_address() {
+        let (mut app, store, pages) = app_after_a_crash();
+        press(&mut app, Modifiers::default(), "o");
+        let prompt = app.prompt_mut().unwrap();
+        assert_eq!(*prompt, home().to_string());
+        *prompt = "https://other.test/".to_owned();
+        app.submit_prompt();
+        assert_eq!(told_of_page(&app), None);
+        let there = Url::parse("https://other.test/").unwrap();
+        assert_eq!(pages.borrow().opened[2].1, there);
+        app.settle_pages(Instant::now());
+        app.keep_columns().unwrap();
+        assert_eq!(kept_page(&store), (there.to_string(), false));
+    }
+
+    #[test]
+    fn a_blank_page_held_back_can_be_loaded_like_any_other() {
+        let store: Shared<StoreLog> = Rc::default();
+        store.borrow_mut().recalled.strips = vec![SavedStrip {
+            columns: vec![Column {
+                item: SavedPane::Page(SavedPage {
+                    url: blank(),
+                    settled: false,
+                }),
+                share: Share::Half,
+            }],
+            ..SavedStrip::default()
+        }];
+        let pages = Rc::default();
+        let (mut app, _, _) = app_that_recalls(&store, &[], &pages);
+        press_enter(&mut app);
+        app.settle_pages(Instant::now());
+        assert!(app.pages_settle_at().is_some());
+    }
+
+    #[test]
+    fn a_page_closed_while_it_is_held_back_comes_back_held_back() {
+        let (mut app, _store, pages) = app_after_a_crash();
+        app.settings.bring_back_within = MINUTE;
+        press(&mut app, CMD, "w");
+        press(&mut app, CMD_SHIFT, "t");
+        assert_eq!(pages.borrow().opened[2].1, blank());
+        assert!(told_of_page(&app).is_some());
+    }
+
+    #[test]
+    fn a_page_closed_while_it_was_loading_is_loaded_when_it_comes_back() {
+        let (mut app, _store, pages) = app_after_a_crash();
+        app.settings.bring_back_within = MINUTE;
+        press_enter(&mut app);
+        press(&mut app, CMD, "w");
+        press(&mut app, CMD_SHIFT, "t");
+        assert_eq!(pages.borrow().opened[3].1, home());
+        assert_eq!(told_of_page(&app), None);
     }
 
     #[test]
@@ -407,6 +694,49 @@ mod tests {
         assert_eq!(keep_after("2", Some("full")), Err("full".to_owned()));
     }
 
+    /// A store that recalls a window of a page that had settled and the terminal of session 1.
+    fn store_with_a_settled_page() -> Shared<StoreLog> {
+        let page = SavedPane::Page(SavedPage {
+            url: home(),
+            settled: true,
+        });
+        let half = |item| Column {
+            item,
+            share: Share::Half,
+        };
+        let store: Shared<StoreLog> = Rc::default();
+        store.borrow_mut().recalled.strips = vec![SavedStrip {
+            columns: vec![half(page), half(SavedPane::attached_to(1))],
+            ..SavedStrip::default()
+        }];
+        store
+    }
+
+    #[test]
+    fn a_page_is_kept_as_unsettled_before_the_start_that_loads_it_is_over() {
+        let store = store_with_a_settled_page();
+        let _ = app_that_recalls(&store, &[1], &Rc::default());
+        assert_eq!(kept_page(&store), (home().to_string(), false));
+    }
+
+    #[test]
+    fn a_start_that_cannot_ask_for_the_sessions_keeps_the_terminals_it_recalled() {
+        let store = store_with_a_settled_page();
+        let _ = app_from(&store, None, &Rc::default());
+        let sessions: Vec<u128> = last_kept(&store).sessions().collect();
+        assert_eq!(sessions, [1]);
+    }
+
+    #[test]
+    fn a_window_whose_columns_cannot_be_kept_starts_all_the_same_and_says_so_once() {
+        let store = store_with_a_settled_page();
+        store.borrow_mut().refusal = Some("full".to_owned());
+        let (mut app, _, problems) = app_that_recalls(&store, &[1], &Rc::default());
+        assert_eq!(problems, ["full"]);
+        assert_eq!(shown_sessions(&app), [Some(1)]);
+        assert_eq!(app.keep_columns(), Ok(()));
+    }
+
     #[test]
     fn a_page_that_cannot_come_back_is_told_of_and_does_not_keep_the_window_from_starting() {
         let store: Shared<StoreLog> = Rc::default();
@@ -418,7 +748,10 @@ mod tests {
             strips: vec![SavedStrip {
                 columns: vec![
                     half(SavedPane::Dashboard),
-                    half(SavedPane::Page(home())),
+                    half(SavedPane::Page(SavedPage {
+                        url: home(),
+                        settled: true,
+                    })),
                     half(SavedPane::attached_to(1)),
                 ],
                 focused: 2,

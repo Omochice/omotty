@@ -131,14 +131,15 @@ impl StripView {
                     view,
                     control,
                     asked_by,
+                    ..
                 } => {
                     let painted =
                         self.pages
                             .paint(*id, view, control, &painter, inner, pixels_per_point);
                     prompt_action = painted.action.or(prompt_action);
                     prompt_px = painted.prompt_px.or(prompt_px);
-                    if let Some(asked_by) = asked_by {
-                        notice::paint(asked_by, &painter, inner);
+                    if let Some(notice) = control.notice().as_ref().or(asked_by.as_ref()) {
+                        notice::paint(notice, &painter, inner);
                     }
                     Shows::Page {
                         pane: *id,

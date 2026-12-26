@@ -5,13 +5,40 @@ use std::time::Instant;
 use super::{Flow, KeyFailed, KeyResult, PaneOf, StripApp};
 use crate::app::closed_columns::{ClosedColumn, Place};
 use crate::app::pane::Pane;
+use crate::app::restore::PageAgain;
 use crate::app::workspace::CloseRequest;
 use crate::domain::pane_id::PaneId;
 use crate::domain::strip::Column;
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::Pages;
-use crate::port::strip_store::SavedPane;
+use crate::port::strip_store::SavedTerminal;
 use crate::port::terminals::Terminals;
+
+/// What is kept of a closed column to bring it back with.
+pub(super) enum Kept<V, W> {
+    /// The pane itself, whose session goes on as if it were still open.
+    Pane(Pane<V, W>),
+    /// What it takes to open a page again.
+    // Not the page itself, which would go on out of sight with whatever it plays and runs.
+    Page(PageAgain),
+}
+
+impl<V, W> Kept<V, W> {
+    fn pane(&self) -> Option<&Pane<V, W>> {
+        match self {
+            Self::Pane(pane) => Some(pane),
+            Self::Page(_) => None,
+        }
+    }
+
+    /// The pane, if it was kept.
+    pub(super) fn pane_mut(&mut self) -> Option<&mut Pane<V, W>> {
+        match self {
+            Self::Pane(pane) => Some(pane),
+            Self::Page(_) => None,
+        }
+    }
+}
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Ends the sessions of the terminals closed so long before `now` that they can no longer be brought back.
@@ -21,9 +48,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     pub fn end_closed(&mut self, now: Instant) {
         let within = self.settings.bring_back_within;
         for column in self.closed.expire(now, within) {
-            if let SavedPane::Terminal(terminal) = column.content {
-                self.terminals.destroy(terminal.session);
-            }
+            self.end_kept(column.content);
         }
     }
 
@@ -36,38 +61,72 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     ///
     /// The pages close with their columns, before the engine behind them goes.
     pub fn into_terminals(mut self) -> T {
-        for session in self.closed.sessions() {
-            self.terminals.destroy(session);
+        while let Some(column) = self.closed.take_last() {
+            self.end_kept(column.content);
         }
         // Open sessions are not destroyed, so that quitting the app keeps them for a later attach, as closing a felis window does.
         self.terminals
     }
 
-    /// Closes the column of the page named `pane`, which closed itself, and hands the focus back to the column that had it before when the page has it.
+    /// What it takes to show the closed terminals again whose sessions are to end.
+    pub(super) fn saved_closed_terminals(&self) -> Vec<SavedTerminal> {
+        let panes = self.closed.contents().filter_map(Kept::pane);
+        // Without those that were lost, which are not this window's to end.
+        let to_end = panes.filter(
+            |pane| matches!(pane, Pane::Terminal { control, .. } if control.lost().is_none()),
+        );
+        to_end
+            .filter_map(|pane| self.saved_terminal(pane))
+            .collect()
+    }
+
+    /// Ends the terminal named `pane` if its column is closed, so that it can no longer be brought back.
+    pub(super) fn end_closed_terminal(&mut self, pane: PaneId) {
+        let named = |kept: &Kept<T::Terminal, P::Page>| {
+            kept.pane().and_then(Pane::terminal_id) == Some(pane)
+        };
+        if let Some(kept) = self.closed.take_where(named) {
+            self.end_kept(kept);
+        }
+    }
+
+    fn end_kept(&mut self, kept: Kept<T::Terminal, P::Page>) {
+        if let Kept::Pane(pane) = kept {
+            self.release(pane);
+        }
+    }
+
+    /// Closes the column of the page named `pane`, which closed itself, and hands the focus, when the page has it, to the page that opened it, or to the column that had it before when there is none.
     ///
     /// A pane no longer in the strip, such as one already closed by the user, is ignored.
     pub(super) fn page_closed(&mut self, pane: PaneId) -> Flow {
         // Whoever opened it, because the engine has ended the page already and a column kept for it could only show its last picture.
-        let closed = self
-            .workspace
-            .strip()
-            .items()
-            .position(|item| matches!(item, Pane::Page { id, .. } if *id == pane));
-        let Some(index) = closed else {
+        let closed =
+            self.workspace
+                .strip()
+                .items()
+                .enumerate()
+                .find_map(|(index, item)| match item {
+                    Pane::Page { id, opener, .. } if *id == pane => Some((index, *opener)),
+                    _ => None,
+                });
+        let Some((index, opener)) = closed else {
             return Flow::Continue;
         };
         if index == self.workspace.strip().focused_index() {
-            self.focus_previous_under_the_drop_down();
+            self.focus_opener_or_previous(opener);
         }
         self.close_column(index)
     }
 
-    /// Focuses the column that had the focus before, if there is one, without putting away the terminal over the columns.
+    /// Focuses the page named `opener`, or else the column that had the focus before, if there is either, without putting away the terminal over the columns.
     // The neighbour that would take the place of a closed column may be a shell, which would run what the user goes on typing for the page.
-    fn focus_previous_under_the_drop_down(&mut self) {
+    // So may the column that had the focus before, when the user only looked something up there.
+    fn focus_opener_or_previous(&mut self, opener: Option<PaneId>) {
         let strip = self.workspace.strip_mut();
-        let previous = self.trail.previous();
-        let index = strip.items().position(|pane| Some(&pane.id()) == previous);
+        let place_of = |name: Option<PaneId>| strip.items().position(|pane| pane.id() == name);
+        let opener = opener.and_then(|opener| place_of(Some(opener)));
+        let index = opener.or_else(|| place_of(*self.trail.previous()?));
         if let Some(index) = index {
             strip.focus(index);
         }
@@ -96,41 +155,51 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Closes the column at `index` so that it can be brought back for as long as the settings say.
     fn close_for_a_while(&mut self, index: usize) {
-        let place = Place::of(index, self.workspace.strip(), Pane::id);
+        let Some(place) = Place::of(index, self.workspace.strip(), Pane::id) else {
+            return;
+        };
         self.answer_what_is_known();
         let Some(pane) = self.workspace.strip_mut().close(index) else {
             return;
         };
-        let content = if self.settings.bring_back_within.is_zero() {
-            None
-        } else {
-            self.saved_unless_lost(&pane)
-        };
-        match (pane, &content) {
-            // Dropped alone, which leaves the session running.
-            (Pane::Terminal { .. }, Some(_)) => {}
-            (pane, _) => self.release(pane),
-        }
-        if let (Some(content), Some(place)) = (content, place) {
+        if self.settings.bring_back_within.is_zero() {
+            self.release(pane);
+        } else if let Some(content) = self.put_aside(pane) {
             self.closed.keep(ClosedColumn { content, place });
         }
     }
 
-    /// Opens the column closed last again where it was, if it can still be brought back.
+    /// What to keep of `pane`, whose column is closed, or `None` when there is nothing to bring back.
+    fn put_aside(&mut self, mut pane: PaneOf<T, P>) -> Option<Kept<T::Terminal, P::Page>> {
+        match &mut pane {
+            Pane::Terminal { control, .. } => {
+                control.leave();
+                Some(Kept::Pane(pane))
+            }
+            Pane::Page { view, control, .. } => {
+                let held_back = control.held_back().is_some();
+                let url = control.address(view.as_ref());
+                self.release(pane);
+                url.map(|url| Kept::Page(PageAgain { url, held_back }))
+            }
+            Pane::Dashboard => Some(Kept::Pane(pane)),
+        }
+    }
+
+    /// Puts the column closed last where it was, if it can still be brought back.
     pub(super) fn bring_back(&mut self) -> KeyResult<T, P, C> {
-        let Some(closed) = self.closed.take_last() else {
+        let Some(ClosedColumn { content, place }) = self.closed.take_last() else {
             return Ok(Flow::Continue);
         };
-        let ClosedColumn { content, place } = closed.clone();
-        let opened = match content {
-            SavedPane::Terminal(terminal) => {
-                self.attach_again(terminal).map_err(KeyFailed::Terminal)
-            }
-            SavedPane::Page(url) => self.load_again(url).map_err(KeyFailed::Page),
-            SavedPane::Dashboard => Ok(Pane::Dashboard),
+        let item = match content {
+            Kept::Pane(pane) => pane,
+            Kept::Page(page) => self.open_again(page.clone()).map_err(|err| {
+                // Kept for another try, for as long again as at first.
+                let content = Kept::Page(page);
+                self.closed.keep(ClosedColumn { content, place });
+                KeyFailed::Page(err)
+            })?,
         };
-        // Kept for another try, for as long again as at first.
-        let item = opened.inspect_err(|_| self.closed.keep(closed))?;
         let strip = self.workspace.strip_mut();
         let column = Column {
             item,
@@ -140,15 +209,6 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         strip.focus(index);
         self.workspace.drop_down_mut().put_away();
         Ok(Flow::Continue)
-    }
-
-    /// What it takes to bring `pane` back once it is closed, or `None` when closing it takes nothing away.
-    fn saved_unless_lost(&self, pane: &PaneOf<T, P>) -> Option<SavedPane> {
-        match pane {
-            // One that lost its session has nothing left that closing it would take away.
-            Pane::Terminal { control, .. } if control.lost().is_some() => None,
-            _ => self.saved(pane),
-        }
     }
 
     /// Hands the content of a closed column back to the adapter that opened it.
@@ -178,24 +238,28 @@ mod tests {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    use crate::app::fake_page::PageLog;
+    use crate::app::fake_page::{NoPage, PageLog};
     use crate::app::pane::Pane;
     use crate::app::strip_app::rig::{
-        ALT, App, CMD, Log, MINUTE, Refused, Shared, app_that_calls, app_with, app_with_pages, ask,
-        chord, end_session, enter_copy_mode, focus_dashboard, home, last_start, lost, open_page,
-        page_states, pane_ids, press, report, run_make, shown_sessions, stroke, typed,
+        ALT, ALT_SHIFT, App, CMD, CMD_SHIFT, Log, MINUTE, Shared, app_after_a_command,
+        app_running_a_command, app_that_calls, app_with, app_with_pages, chord, create_in,
+        end_session, enter_copy_mode, focus_dashboard, font_sizes, history_kept, home,
+        in_copy_mode, last_start, lost, open_page, page_states, pane_ids, press, press_enter,
+        report, report_cwd, report_status, shown_sessions, shown_state, stroke, told, typed,
     };
     use crate::app::strip_app::{Flow, KeyFailed};
+    use crate::app::terminal_control::{Spot, Wheel};
+    use crate::domain::cell_grid::CellGrid;
+    use crate::domain::geometry::Point;
     use crate::domain::key_input::KeyInput;
     use crate::domain::pane_id::PaneId;
     use crate::domain::strip::Share;
     use crate::domain::strip_keys::Modifiers;
-    use crate::port::column_request::Wanted;
+    use crate::domain::wheel::Turn;
+    use crate::domain::working_dir::CwdChange;
     use crate::port::event::AppEvent;
     use crate::port::pages::Url;
     use crate::port::terminals::{SessionEnd, Start};
-
-    const CMD_SHIFT: Modifiers = Modifiers { shift: true, ..CMD };
 
     #[test]
     fn closing_the_dashboard_keeps_it_while_terminals_remain() {
@@ -278,7 +342,6 @@ mod tests {
         press(&mut app, CMD, "w");
         press(&mut app, ALT, "0");
         press(&mut app, CMD_SHIFT, "t");
-        assert_eq!(last_start(&log), Some(Start::Attach(5)));
         assert_eq!(shown_sessions(&app), [Some(4), Some(5), Some(6)]);
         assert_eq!(app.strip().focused_index(), 2);
         assert_eq!(app.strip().columns()[2].share, Share::TwoThirds);
@@ -306,15 +369,13 @@ mod tests {
 
     #[test]
     fn columns_come_back_one_by_one_from_the_one_closed_last() {
-        let (mut app, log, _pages) = app_that_brings_back(&[4, 5, 6]);
+        let (mut app, _log, _pages) = app_that_brings_back(&[4, 5, 6]);
         press(&mut app, ALT, "1");
         press(&mut app, CMD, "w");
         press(&mut app, CMD, "w");
-        for (nth, session) in [(3, 5), (4, 4)] {
-            press(&mut app, CMD_SHIFT, "t");
-            assert_eq!(last_start(&log), Some(Start::Attach(session)));
-            log.borrow().sessions[nth].set(Some(session));
-        }
+        press(&mut app, CMD_SHIFT, "t");
+        assert_eq!(shown_sessions(&app), [Some(5), Some(6)]);
+        press(&mut app, CMD_SHIFT, "t");
         assert_eq!(shown_sessions(&app), [Some(4), Some(5), Some(6)]);
     }
 
@@ -332,60 +393,240 @@ mod tests {
     }
 
     #[test]
-    fn what_ends_a_column_that_was_closed_already_does_not_end_the_one_brought_back() {
-        let (mut app, log, _pages) = app_that_brings_back(&[4]);
-        let (before, _) = log.borrow().opened[0];
+    fn a_terminal_brought_back_is_the_one_that_was_closed() {
+        let (mut app, log, _pages) = app_that_brings_back(&[4, 5]);
+        let before = pane_ids(&app);
         press(&mut app, CMD, "w");
         press(&mut app, CMD_SHIFT, "t");
-        end_session(&mut app, before, SessionEnd::Exited { failed: false });
-        assert_eq!(app.strip().len(), 2);
+        assert_eq!(pane_ids(&app), before);
+        assert_eq!(log.borrow().opened.len(), 2);
     }
 
     #[test]
-    fn a_command_brought_back_keeps_its_column_when_it_ends() {
-        let (mut app, log, _pages) = app_that_brings_back(&[4]);
-        ask(&mut app, 4, Wanted::Terminal(run_make()));
-        log.borrow().sessions[1].set(Some(5));
-        press(&mut app, ALT, "2");
+    fn terminals_closed_side_by_side_stand_side_by_side_again_wherever_that_is_by_now() {
+        let (mut app, _log, _pages) = app_that_brings_back(&[4, 5, 6]);
+        press(&mut app, CMD, "w");
+        press(&mut app, CMD, "w");
+        focus_dashboard(&mut app);
+        press(&mut app, ALT, "c");
+        press(&mut app, CMD_SHIFT, "t");
+        press(&mut app, ALT_SHIFT, "l");
+        press(&mut app, ALT, "c");
+        press(&mut app, CMD_SHIFT, "t");
+        assert_eq!(
+            shown_sessions(&app),
+            [None, Some(4), Some(5), Some(6), None]
+        );
+    }
+
+    #[test]
+    fn a_terminal_the_daemon_has_not_answered_for_can_be_brought_back() {
+        let (mut app, log, _pages) = app_that_brings_back(&[]);
         press(&mut app, CMD, "w");
         press(&mut app, CMD_SHIFT, "t");
-        let (pane, _) = log.borrow().opened[2];
+        assert_eq!(app.strip().len(), 2);
+        press(&mut app, CMD, "w");
+        drop(app.into_terminals());
+        assert_eq!(log.borrow().destroyed_once_known.len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_closed_in_copy_mode_comes_back_without_it() {
+        let (mut app, log, _pages) = app_that_brings_back(&[4]);
+        enter_copy_mode(&mut app, &log);
+        press(&mut app, CMD, "w");
+        press(&mut app, CMD_SHIFT, "t");
+        assert_eq!(in_copy_mode(&app), 0);
+    }
+
+    #[test]
+    fn a_closed_terminal_is_out_of_reach_until_it_is_back() {
+        let (mut app, log, _pages) = app_that_brings_back(&[4]);
+        let (pane, _) = log.borrow().opened[0];
+        let wheel = Wheel {
+            turn: Turn::Notches(1.0),
+            lines_per_notch: 1.0,
+            modifiers: Modifiers::default(),
+            spot: Spot {
+                at: Point { x: 0.0, y: 0.0 },
+                grid: CellGrid {
+                    origin: Point { x: 0.0, y: 0.0 },
+                    cell_width: 10.0,
+                    cell_height: 20.0,
+                    rows: 4,
+                    cols: 9,
+                },
+            },
+        };
+        press(&mut app, CMD, "w");
+        assert!(!app.has_pane(pane));
+        assert!(!app.wheel_on_terminal(pane, wheel));
+        press(&mut app, CMD_SHIFT, "t");
+        assert!(app.has_pane(pane));
+        assert!(app.wheel_on_terminal(pane, wheel));
+    }
+
+    #[test]
+    fn a_terminal_brought_back_has_the_font_size_set_meanwhile() {
+        let (mut app, log, _pages) = app_that_brings_back(&[4, 5]);
+        press(&mut app, CMD, "w");
+        press(&mut app, CMD, "=");
+        let sizes = font_sizes(&log);
+        assert_eq!(sizes[0], sizes[1]);
+    }
+
+    #[test]
+    fn a_shell_that_exits_while_it_is_closed_ends_and_does_not_come_back() {
+        let (mut app, log, _pages) = app_that_brings_back(&[4, 5]);
+        let (pane, _) = log.borrow().opened[1];
+        press(&mut app, CMD, "w");
         end_session(&mut app, pane, SessionEnd::Exited { failed: false });
+        assert_eq!(log.borrow().destroyed, vec![5]);
+        press(&mut app, CMD_SHIFT, "t");
+        assert_eq!(shown_sessions(&app), [Some(4)]);
+        app.end_closed(Instant::now() + 2 * MINUTE);
+        assert_eq!(log.borrow().destroyed, vec![5]);
+    }
+
+    #[test]
+    fn a_shell_brought_back_closes_its_column_when_it_exits() {
+        let (mut app, log, _pages) = app_that_brings_back(&[4]);
+        let (pane, _) = log.borrow().opened[0];
+        press(&mut app, CMD, "w");
+        press(&mut app, CMD_SHIFT, "t");
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
+        assert_eq!(app.strip().len(), 1);
+    }
+
+    /// An app that brings back closed columns, whose focused terminal runs a command as session 5, with the name of its pane.
+    fn app_closing_a_command() -> (App, Shared<Log>, PaneId) {
+        let (mut app, log, pane) = app_running_a_command();
+        app.settings.bring_back_within = MINUTE;
+        press(&mut app, CMD, "w");
+        (app, log, pane)
+    }
+
+    #[test]
+    fn a_command_that_ends_while_it_is_closed_comes_back_with_everything_it_printed() {
+        let (mut app, log, pane) = app_closing_a_command();
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
+        assert_eq!(log.borrow().keeping, vec![5]);
+        assert!(log.borrow().destroyed.is_empty());
+        history_kept(&mut app, pane, 5, Ok(()));
+        assert_eq!(log.borrow().taken_up, vec![5]);
+        assert_eq!(log.borrow().destroyed, vec![5]);
+        press(&mut app, CMD_SHIFT, "t");
         assert_eq!(app.strip().len(), 3);
+        let told = told(&app).unwrap();
+        assert!(told.contains("its command ended"), "{told}");
+    }
+
+    #[test]
+    fn a_command_that_ended_while_it_was_closed_is_not_read_on_once_its_time_is_up() {
+        let (mut app, log, pane) = app_closing_a_command();
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
+        let start = Instant::now();
+        app.end_closed(start);
+        app.end_closed(start + MINUTE);
+        assert_eq!(log.borrow().destroyed, vec![5]);
+        history_kept(&mut app, pane, 5, Ok(()));
+        assert_eq!(log.borrow().destroyed, vec![5]);
+    }
+
+    #[test]
+    fn a_session_lost_while_it_was_closed_is_left_alone_and_can_be_attached_to_again() {
+        let (mut app, log, _pages) = app_that_brings_back(&[4, 5]);
+        press(&mut app, CMD, "w");
+        press(&mut app, CMD, "w");
+        for nth in [0, 1] {
+            let (pane, _) = log.borrow().opened[nth];
+            end_session(&mut app, pane, lost(true));
+        }
+        press(&mut app, CMD_SHIFT, "t");
+        press_enter(&mut app);
+        assert_eq!(last_start(&log), Some(Start::Attach(4)));
+        drop(app.into_terminals());
+        assert!(log.borrow().destroyed.is_empty());
+    }
+
+    #[test]
+    fn what_a_session_reports_while_it_is_closed_counts_once_it_is_back() {
+        let (mut app, log, _pages) = app_that_brings_back(&[4]);
+        let (pane, _) = log.borrow().opened[0];
+        report_status(&mut app, &log, "blocked");
+        press(&mut app, CMD, "w");
+        report_cwd(&mut app, &log, "file:///srv/work");
+        app.handle(AppEvent::Cwd(CwdChange {
+            session: 4,
+            cwd: None,
+        }));
+        end_session(&mut app, pane, lost(false));
+        press(&mut app, CMD_SHIFT, "t");
+        assert_eq!(shown_state(&mut app), None);
+        press_enter(&mut app);
+        assert_eq!(last_start(&log), Some(create_in("/srv/work")));
     }
 
     #[test]
     fn a_column_whose_content_ended_by_itself_does_not_come_back() {
         let (mut app, log, pages) = app_that_brings_back(&[4, 5]);
         open_page(&mut app);
-        *page_states(&pages)[0].url.borrow_mut() = Some(home());
         let (page, _) = pages.borrow().opened[0].clone();
         app.handle(AppEvent::PageClosed { pane: page });
         let (terminal, _) = log.borrow().opened[1];
         end_session(&mut app, terminal, SessionEnd::Exited { failed: false });
         assert_eq!(log.borrow().destroyed, vec![5]);
-        let (cut_off, _) = log.borrow().opened[0];
-        end_session(&mut app, cut_off, lost(true));
+        press(&mut app, CMD_SHIFT, "t");
+        assert_eq!(shown_sessions(&app), [Some(4)]);
+    }
+
+    #[test]
+    fn a_command_closed_after_it_ended_comes_back_with_everything_it_printed() {
+        for read_before_it_is_closed in [true, false] {
+            let (mut app, log, pane) = app_after_a_command();
+            app.settings.bring_back_within = MINUTE;
+            if read_before_it_is_closed {
+                history_kept(&mut app, pane, 5, Ok(()));
+            }
+            press(&mut app, CMD, "w");
+            history_kept(&mut app, pane, 5, Ok(()));
+            assert_eq!(log.borrow().taken_up, vec![5]);
+            assert_eq!(log.borrow().destroyed, vec![5]);
+            press(&mut app, CMD_SHIFT, "t");
+            assert_eq!(app.strip().focused().and_then(Pane::id), Some(pane));
+            let told = told(&app).unwrap();
+            assert!(told.contains("its command ended"), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_closed_after_it_lost_its_session_can_be_brought_back_to_attach_again() {
+        let (mut app, log, _pages) = app_that_brings_back(&[4]);
+        let (pane, _) = log.borrow().opened[0];
+        end_session(&mut app, pane, lost(true));
         press(&mut app, CMD, "w");
         press(&mut app, CMD_SHIFT, "t");
-        assert_eq!(app.strip().len(), 1);
+        press_enter(&mut app);
+        assert_eq!(log.borrow().opened[1], (pane, Start::Attach(4)));
     }
 
     #[test]
     fn a_column_that_cannot_be_brought_back_can_be_tried_again() {
-        let (mut app, log, _pages) = app_that_brings_back(&[4]);
+        let (mut app, _log, pages) = app_that_brings_back(&[]);
+        open_page(&mut app);
         press(&mut app, CMD, "w");
-        log.borrow_mut().refuse_next_open = true;
+        pages.borrow_mut().refuse_next_open = true;
         let input = KeyInput {
             modifiers: CMD_SHIFT,
             ..typed("t")
         };
         assert_eq!(
             app.key(Some(chord(CMD_SHIFT, "t")), &stroke(input)).err(),
-            Some(KeyFailed::Terminal(Refused))
+            Some(KeyFailed::Page(NoPage))
         );
         press(&mut app, CMD_SHIFT, "t");
-        assert_eq!(app.strip().len(), 2);
+        assert_eq!(pages.borrow().opened[1].1, home());
+        assert_eq!(app.strip().len(), 3);
     }
 
     #[test]
@@ -437,6 +678,30 @@ mod tests {
         assert_eq!(app.strip().focused().and_then(Pane::id), Some(opener));
         press(&mut app, ALT, "a");
         assert_eq!(app.strip().focused_index(), 0);
+    }
+
+    #[test]
+    fn a_page_that_closes_itself_hands_the_focus_to_its_opener_whatever_had_it_in_between() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let (opener, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        let terminal = pane_ids(&app)[0];
+        app.focus_pane(terminal);
+        app.focus_pane(requested);
+        app.handle(AppEvent::PageClosed { pane: requested });
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(opener));
+    }
+
+    #[test]
+    fn a_page_that_closes_itself_after_its_opener_hands_the_focus_to_the_column_that_had_it() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let (opener, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        open_page(&mut app);
+        let terminal = pane_ids(&app)[0];
+        app.handle(AppEvent::PageClosed { pane: opener });
+        app.focus_pane(terminal);
+        app.focus_pane(requested);
+        app.handle(AppEvent::PageClosed { pane: requested });
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(terminal));
     }
 
     #[test]

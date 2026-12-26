@@ -60,11 +60,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 let directory = session.and_then(|session| self.workspace.label(session));
                 terminal_headline(status.as_ref(), directory.map(String::as_str))
             }
-            Pane::Page { view, .. } => {
-                let title = view.title().and_then(|title| display_text::line(&title));
+            Pane::Page { view, control, .. } => {
+                let title = view.title().filter(|_| control.held_back().is_none());
+                let title = title.and_then(|title| display_text::line(&title));
                 let parts: Vec<String> = title
                     .into_iter()
-                    .chain(view.url().map(String::from))
+                    .chain(control.address(view.as_ref()).map(String::from))
                     .collect();
                 if parts.is_empty() {
                     "page".to_owned()
@@ -94,8 +95,8 @@ mod tests {
     use std::rc::Rc;
 
     use crate::app::strip_app::rig::{
-        ALT, App, CMD, app_with, app_with_pages, chord, home, open_page, page_states, press,
-        press_enter, report_cwd, report_status, stroke,
+        ALT, App, CMD, app_with, app_with_pages, chord, open_page, page_states, press, press_enter,
+        report_cwd, report_status, stroke,
     };
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::strip_keys::Modifiers;
@@ -114,7 +115,6 @@ mod tests {
         open_page(&mut app);
         let state = Rc::clone(&page_states(&pages)[0]);
         *state.title.borrow_mut() = Some("Servo".to_owned());
-        *state.url.borrow_mut() = Some(home());
         press(&mut app, ALT, "g");
         assert_eq!(
             found(&app),

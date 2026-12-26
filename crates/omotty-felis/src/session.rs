@@ -24,7 +24,7 @@ use crate::dial::Dial;
 use crate::history::History;
 use crate::kept::{Kept, beyond};
 use crate::key_event::{AltKey, key_event};
-use crate::link::{self, Mirror};
+use crate::link::{self, Mirror, Watcher};
 use crate::mouse_event::mouse_event;
 use crate::pager_key::pager_key_event;
 use crate::viewport;
@@ -81,7 +81,10 @@ impl Session {
                 task_mirror,
                 &task_id,
                 input_rx,
-                &*task_events,
+                Watcher {
+                    pane,
+                    events: &*task_events,
+                },
                 start,
                 environment,
                 RequestedDims {

@@ -1,12 +1,12 @@
 //! Which columns a window starts with, given what earlier windows left behind.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::domain::parked_sessions::{ListedSession, sessions_to_reattach};
 use crate::domain::strip::{Column, Share, Strip};
 use crate::port::pages::Url;
-use crate::port::strip_store::{Recalled, SavedPane, SavedTerminal};
+use crate::port::strip_store::{Recalled, SavedPage, SavedPane, SavedTerminal};
 
 /// What a column of a window that starts is opened with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,8 +17,19 @@ pub enum Opening {
     Session(SavedTerminal),
     /// A new shell in a directory, as far as one is known, in place of one that is gone.
     Shell(Option<PathBuf>),
-    /// The page at an address, loaded anew.
-    Page(Url),
+    /// A command whose session is gone, for the user to run again.
+    Offer(SavedTerminal),
+    /// A page.
+    Page(PageAgain),
+}
+
+/// A page to open again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageAgain {
+    /// The address it was at.
+    pub url: Url,
+    /// Whether it is loaded only once the user asks for it.
+    pub held_back: bool,
 }
 
 /// What a window starts with.
@@ -42,6 +53,7 @@ enum Fate {
 /// What to start with: the columns of the strips recalled, as they were, and after them the sessions an earlier window left behind without a place.
 ///
 /// `sessions` is everything the daemon has, or `None` when it could not be asked.
+/// A page that had not settled may be what an earlier window ended of, and is held back for the user to decide on.
 /// A shell the daemon no longer has is replaced by a new one in the same directory, while a command is left for the user to run again.
 /// There is nothing but the dashboard when nothing is left to come back to.
 pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Beginning {
@@ -67,6 +79,7 @@ pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Be
     let mut columns: Vec<Column<Opening>> = Vec::new();
     let mut focused = None;
     let mut over = Vec::new();
+    let mut closing: HashMap<u128, SavedTerminal> = HashMap::new();
     for (nth, strip) in recalled.strips.into_iter().enumerate() {
         for (index, Column { item, share }) in strip.columns.into_iter().enumerate() {
             let item = match item {
@@ -75,10 +88,13 @@ pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Be
                 SavedPane::Terminal(terminal) => match fate(terminal.session) {
                     Fate::LeftOut => continue,
                     Fate::Gone if terminal.command.is_none() => Opening::Shell(terminal.directory),
-                    // Asked for although it is gone, because the refusal has the terminal offer the command as it does when the session is lost while the window is open.
-                    Fate::Gone | Fate::ComesBack => Opening::Session(terminal),
+                    Fate::Gone => Opening::Offer(terminal),
+                    Fate::ComesBack => Opening::Session(terminal),
                 },
-                SavedPane::Page(url) => Opening::Page(url),
+                SavedPane::Page(SavedPage { url, settled }) => Opening::Page(PageAgain {
+                    url,
+                    held_back: !settled,
+                }),
             };
             columns.push(Column { item, share });
             // The nearest one before it when the focused column itself does not come back.
@@ -92,6 +108,8 @@ pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Be
                 .drop_down
                 .filter(|terminal| matches!(fate(terminal.session), Fate::ComesBack)),
         );
+        let closed = strip.closing.into_iter();
+        closing.extend(closed.map(|terminal| (terminal.session, terminal)));
     }
     if !has_dashboard(&columns) {
         columns.insert(0, half(Opening::Dashboard));
@@ -103,7 +121,9 @@ pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Be
     columns.extend(over.map(|terminal| half(Opening::Session(terminal))));
     for &session in &parked {
         if let Fate::ComesBack = fate(session) {
-            columns.push(half(Opening::Session(SavedTerminal::of(session))));
+            let terminal = closing.remove(&session);
+            let terminal = terminal.unwrap_or_else(|| SavedTerminal::of(session));
+            columns.push(half(Opening::Session(terminal)));
         }
     }
     let focused = focused.unwrap_or(columns.len() - 1);
@@ -148,7 +168,10 @@ mod tests {
     }
 
     fn page(address: &str) -> SavedPane {
-        SavedPane::Page(Url::parse(address).unwrap())
+        SavedPane::Page(SavedPage {
+            url: Url::parse(address).unwrap(),
+            settled: true,
+        })
     }
 
     fn terminal(session: u128) -> SavedPane {
@@ -187,8 +210,11 @@ mod tests {
         let saved = |item: &Opening| match item.clone() {
             Opening::Dashboard => SavedPane::Dashboard,
             Opening::Session(terminal) => SavedPane::Terminal(terminal),
-            Opening::Page(url) => SavedPane::Page(url),
-            Opening::Shell(directory) => panic!("a new shell in {directory:?}"),
+            Opening::Page(PageAgain { url, held_back }) => SavedPane::Page(SavedPage {
+                url,
+                settled: !held_back,
+            }),
+            Opening::Shell(_) | Opening::Offer(_) => panic!("{item:?} does not"),
         };
         strip.items().map(saved).collect()
     }
@@ -354,11 +380,52 @@ mod tests {
                 Opening::Shell(Some(PathBuf::from("/srv"))),
                 Opening::Dashboard,
                 Opening::Shell(None),
-                Opening::Session(command),
+                Opening::Offer(command),
                 Opening::Session(SavedTerminal::of(4)),
             ]
         );
         assert_eq!(columns.focused_index(), 2);
+    }
+
+    #[test]
+    fn a_terminal_a_window_was_about_to_end_comes_back_last_as_it_was() {
+        let command = SavedTerminal {
+            command: Some(Command {
+                program: "make".to_owned(),
+                args: Vec::new(),
+            }),
+            directory: Some(PathBuf::from("/src")),
+            ..SavedTerminal::of(2)
+        };
+        let saved = SavedStrip {
+            closing: vec![SavedTerminal::of(3), command.clone()],
+            ..strip(vec![SavedPane::Dashboard, terminal(1)], 1)
+        };
+        let columns = columns(recalled(vec![saved]), parked(&[1, 2]));
+        assert_eq!(
+            items(&columns),
+            [
+                SavedPane::Dashboard,
+                terminal(1),
+                SavedPane::Terminal(command)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_that_had_not_settled_is_held_back_in_its_place() {
+        let url = Url::parse("https://a.test/").unwrap();
+        let unsettled = SavedPane::Page(SavedPage {
+            url: url.clone(),
+            settled: false,
+        });
+        let saved = strip(vec![SavedPane::Dashboard, unsettled], 1);
+        let columns = columns(recalled(vec![saved]), None);
+        let held_back = Opening::Page(PageAgain {
+            url,
+            held_back: true,
+        });
+        assert_eq!(columns.focused(), Some(&held_back));
     }
 
     #[test]

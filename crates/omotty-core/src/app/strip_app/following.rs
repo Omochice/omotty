@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use super::closing::Kept;
 use super::{Flow, PaneOf, StripApp};
 use crate::app::call;
 use crate::app::drop_down::Slot;
@@ -79,15 +80,21 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         })
     }
 
-    /// The pane named `pane`, wherever it is, or `None` once it is gone.
+    /// Every pane that may be seen again, which those of closed columns are while they can be brought back.
+    pub(super) fn panes_going_on_mut(&mut self) -> impl Iterator<Item = &mut PaneOf<T, P>> {
+        let closed = self.closed.contents_mut().filter_map(Kept::pane_mut);
+        self.workspace.panes_mut().chain(closed)
+    }
+
+    /// The pane named `pane` among [`Self::panes_going_on_mut`], or `None` once it is gone.
     pub(super) fn pane_mut(&mut self, pane: PaneId) -> Option<&mut PaneOf<T, P>> {
-        let mut panes = self.workspace.panes_mut();
-        panes.find(|item| item.id() == Some(pane))
+        self.panes_going_on_mut()
+            .find(|item| item.id() == Some(pane))
     }
 
     /// Closes the terminal named `pane` when its shell exited, and keeps it with its last screen when the session was lost or ran a command.
     ///
-    /// A pane that is gone, such as one already closed by the user, is ignored.
+    /// A pane that is gone, such as one ended after the user closed it, is ignored.
     pub(super) fn session_ended(&mut self, pane: PaneId, end: SessionEnd) -> Flow {
         let failed = match end {
             SessionEnd::Exited { failed } => failed,
@@ -141,7 +148,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let index = self.workspace.strip().items().position(ended);
         match index {
             Some(index) => self.close_column(index),
-            None => Flow::Continue,
+            None => {
+                self.end_closed_terminal(pane);
+                Flow::Continue
+            }
         }
     }
 
@@ -174,9 +184,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Forgets what the session of the terminal named `pane`, which is gone for good, reported.
     // Not done for one that ended by itself, because the daemon tells of what is over then, and a result is still to be read.
     fn forget_status_of(&mut self, pane: PaneId) {
-        let named = |item: &&PaneOf<T, P>| item.terminal_id() == Some(pane);
-        let gone = self.workspace.panes().find(named);
-        if let Some(session) = gone.and_then(Pane::session) {
+        let session = self.pane_mut(pane).and_then(|gone| gone.session());
+        if let Some(session) = session {
             self.workspace.forget_status(session);
         }
     }
@@ -195,7 +204,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let directory = directory.to_path_buf();
         let showing = |pane: &&mut PaneOf<T, P>| pane.session() == Some(session);
         if let Some(Pane::Terminal { origin, .. }) =
-            self.workspace.panes_mut().find(showing)
+            self.panes_going_on_mut().find(showing)
             // A command runs again where it was started, wherever it went from there.
             && origin.command.is_none()
         {
