@@ -22,6 +22,7 @@ use omotty_core::domain::screen_text::RowSpan;
 
 use crate::look::Look;
 use crate::ui::backdrop;
+use crate::ui::cell_colors::CellColors;
 use crate::ui::image_textures::{ImageTextures, source_uv};
 
 /// What a terminal draws, built from its screen and kept until it is built again.
@@ -333,14 +334,22 @@ impl Picture {
         let selection = linear([r, g, b, SELECTION_ALPHA]);
         let [r, g, b, _] = self.theme.cursor.unwrap_or(self.theme.fg);
         let cursor = linear([r, g, b, CURSOR_ALPHA]);
+        let metrics = self.index.cell_metrics();
+        let cell = [metrics.width as f32, metrics.height as f32];
+        let mut colors = CellColors::new(&self.paint.rects, cell, self.background());
         let mut overlay = Mesh::default();
+        let mut shade = |span, color| {
+            for (run, color) in colors.shade(span, color) {
+                overlay.add_colored_rect(to_points(run), color);
+            }
+        };
         for span in copy_mode.selection() {
-            overlay.add_colored_rect(to_points(span), selection);
+            shade(span, selection);
         }
         for span in copy_mode.matches() {
-            overlay.add_colored_rect(to_points(span), MATCH);
+            shade(span, MATCH);
         }
-        overlay.add_colored_rect(to_points(copy_mode.cursor()), cursor);
+        shade(copy_mode.cursor(), cursor);
         painter.with_clip_rect(rect).add(Shape::mesh(overlay));
     }
 
@@ -386,6 +395,6 @@ fn to_points(rect: Rect, pixels_per_point: f32) -> impl Fn([f32; 2], [f32; 2]) -
 }
 
 /// felis-render-core works in linear RGBA, egui's vertices in gamma-encoded sRGB.
-fn linear([r, g, b, a]: [f32; 4]) -> Color32 {
+pub fn linear([r, g, b, a]: [f32; 4]) -> Color32 {
     Color32::from(Rgba::from_rgba_unmultiplied(r, g, b, a))
 }

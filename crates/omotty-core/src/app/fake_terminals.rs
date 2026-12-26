@@ -20,6 +20,8 @@ pub(crate) struct TerminalLog {
     pub calls: Vec<(PaneId, Call)>,
     /// What the program in every terminal has made of it.
     pub modes: Modes,
+    /// Whether every terminal is scrolled back.
+    pub scrolled_back: bool,
     /// What every terminal has on screen when its snapshot is taken.
     pub screen: ScreenText,
     /// What every terminal showed before and has on screen, for it to read.
@@ -55,6 +57,10 @@ impl Terminal for FakeTerminal {
 
     fn modes(&self) -> Modes {
         self.log.borrow().modes
+    }
+
+    fn scrolled_back(&self) -> bool {
+        self.log.borrow().scrolled_back
     }
 
     fn key(&self, _: &KeyStroke) {}

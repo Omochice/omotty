@@ -102,6 +102,9 @@ pub trait Terminal {
     /// What the program has made of the terminal, as far as is known by now.
     fn modes(&self) -> Modes;
 
+    /// Whether what it showed before is on screen rather than the rows its program has now, as far as is known by now.
+    fn scrolled_back(&self) -> bool;
+
     /// Writes the bytes a key press stands for into the PTY.
     fn key(&self, stroke: &KeyStroke);
 

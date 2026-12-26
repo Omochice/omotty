@@ -37,6 +37,7 @@ impl CopyMode {
     /// Words are what `w` and `e` take for them, so one the edge broke is selected on both rows.
     pub fn select_word_at(&mut self, at: Position) {
         self.settle_search();
+        self.placed = true;
         self.cursor = self.on_screen(at);
         let class = self.class(Stop::Char(self.cursor));
         let char_alike = |stop| match stop {
@@ -65,6 +66,7 @@ impl CopyMode {
     /// Takes the cursor, and with it the end of the selection, to the cell `to` of the screen, telling whether it was not there before.
     pub fn select_to(&mut self, to: Position) -> bool {
         self.settle_search();
+        self.placed = true;
         let before = self.cursor;
         self.land(Some(self.on_screen(to)));
         self.cursor != before
@@ -202,9 +204,9 @@ mod tests {
             (7, "foo_1"),
             (8, "."),
             (10, "rs"),
-            (13, "字句x"),
-            (16, "字句x"),
-            (17, "字句x"),
+            (13, "字句"),
+            (16, "字句"),
+            (17, "x"),
         ] {
             assert_eq!(word_at(&text, at(0, col)), word, "{col}");
         }

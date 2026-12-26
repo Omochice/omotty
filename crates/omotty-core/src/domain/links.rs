@@ -42,9 +42,8 @@ fn addresses(line: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(start) = next_scheme(&lowered, from) {
-        let rest = &line[start..];
-        let end = rest.find(|c| !belongs(c)).unwrap_or(rest.len());
-        let end = start + trimmed(&rest[..end]).len();
+        let quoted = line[..start].ends_with('\'');
+        let end = start + trimmed(unenclosed(&line[start..], quoted)).len();
         found.push(start..end);
         from = end;
     }
@@ -65,21 +64,31 @@ fn belongs(c: char) -> bool {
     c.is_ascii_graphic() && !matches!(c, '<' | '>' | '"' | '`' | '{' | '}' | '|' | '\\' | '^')
 }
 
-/// `address` without the punctuation of the sentence around it.
-fn trimmed(mut address: &str) -> &str {
-    while let Some(last) = address.chars().last() {
-        let around = match last {
-            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' => true,
-            ')' => address.matches(')').count() > address.matches('(').count(),
-            ']' => address.matches(']').count() > address.matches('[').count(),
-            _ => false,
+/// The address `rest` begins with, up to the bracket or the quote that closes what the address stands in.
+///
+/// A bracket opened within the address closes within it, and a single quote closes only an address that is `quoted`.
+// The single quote is told by what stands before the address, as it is an apostrophe within one.
+fn unenclosed(rest: &str, quoted: bool) -> &str {
+    let mut opened = Vec::new();
+    let end = rest.find(|c| {
+        let goes_on = match c {
+            '(' | '[' => {
+                opened.push(c);
+                true
+            }
+            ')' => opened.pop() == Some('('),
+            ']' => opened.pop() == Some('['),
+            '\'' => !quoted,
+            c => belongs(c),
         };
-        if !around {
-            break;
-        }
-        address = &address[..address.len() - last.len_utf8()];
-    }
-    address
+        !goes_on
+    });
+    &rest[..end.unwrap_or(rest.len())]
+}
+
+/// `address` without the punctuation of the sentence around it.
+fn trimmed(address: &str) -> &str {
+    address.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*'])
 }
 
 #[cfg(test)]
@@ -127,6 +136,36 @@ mod tests {
         assert_eq!(
             found("https://a.example/b_(c)"),
             ["https://a.example/b_(c)"]
+        );
+    }
+
+    #[test]
+    fn an_address_ends_with_the_brackets_it_stands_in() {
+        assert_eq!(
+            found("[https://a.example/x](https://b.example/y)"),
+            ["https://a.example/x", "https://b.example/y"]
+        );
+        assert_eq!(
+            found("[![CI](https://a.example/badge.svg)](https://b.example/actions)"),
+            ["https://a.example/badge.svg", "https://b.example/actions"]
+        );
+        assert_eq!(found("(https://a.example/x).y(z)"), ["https://a.example/x"]);
+        assert_eq!(found("http://[::1]:80/x"), ["http://[::1]:80/x"]);
+    }
+
+    #[test]
+    fn an_address_ends_with_the_quotes_it_stands_in() {
+        assert_eq!(
+            found("requests.get('https://a.example/x').json()"),
+            ["https://a.example/x"]
+        );
+        assert_eq!(
+            found("['https://a.example/x','https://b.example/y']"),
+            ["https://a.example/x", "https://b.example/y"]
+        );
+        assert_eq!(
+            found("https://a.example/it's_(b)"),
+            ["https://a.example/it's_(b)"]
         );
     }
 
