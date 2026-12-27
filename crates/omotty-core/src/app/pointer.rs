@@ -450,7 +450,8 @@ mod tests {
     use crate::app::fake_page::{FakePages, PageLog};
     use crate::app::fake_strip_store::left_behind;
     use crate::app::fake_terminals::{Call, FakeTerminals, TerminalLog};
-    use crate::app::strip_app::{Flow, Pane};
+    use crate::app::pane::Pane;
+    use crate::app::strip_app::Flow;
     use crate::app::terminal_control::Reading;
     use crate::domain::copy_mode::CopyMode;
     use crate::domain::key_input::{Key, KeyInput};

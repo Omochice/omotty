@@ -42,6 +42,11 @@ fn has_scheme(input: &str) -> bool {
     })
 }
 
+/// Whether `url` leads to the web, rather than to a file, to another application or to what a page wrote itself.
+pub fn is_web(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
 fn search(query: &str) -> Option<Url> {
     Url::parse_with_params("https://duckduckgo.com/", [("q", query)]).ok()
 }
@@ -52,6 +57,20 @@ mod tests {
 
     fn resolved(input: &str) -> Option<String> {
         resolve(input).map(String::from)
+    }
+
+    #[test]
+    fn only_http_addresses_lead_to_the_web() {
+        for (address, web) in [
+            ("https://example.test/a?b=c", true),
+            ("http://localhost:8000/", true),
+            ("file:///Applications/Calculator.app", false),
+            ("data:text/html,hello", false),
+            ("about:blank", false),
+            ("ssh://example.test/", false),
+        ] {
+            assert_eq!(is_web(&Url::parse(address).unwrap()), web, "{address}");
+        }
     }
 
     #[test]

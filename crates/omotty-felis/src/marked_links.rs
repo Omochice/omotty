@@ -1,8 +1,9 @@
 //! The links a program marked in what it wrote, with the escape sequence OSC 8.
 
 use felis_client_core::ShadowScreen;
-use felis_client_core::hyperlink::{ActivationTarget, SchemeClass};
+use felis_client_core::hyperlink::ActivationTarget;
 use felis_grid::ScreenBuffer;
+use omotty_core::domain::address::is_web;
 use omotty_core::domain::links::Link;
 use omotty_core::domain::screen_text::RowSpan;
 use omotty_core::port::pages::Url;
@@ -12,8 +13,7 @@ use omotty_core::port::pages::Url;
 pub fn marked_links(shadow: &ShadowScreen) -> Vec<Link> {
     let web_address = |id| {
         let target = ActivationTarget::parse(shadow.hyperlink(id)?.uri.as_str()).ok()?;
-        matches!(target.scheme(), SchemeClass::Http | SchemeClass::Https)
-            .then(|| Url::parse(target.as_str()).ok())?
+        Url::parse(target.as_str()).ok().filter(is_web)
     };
     runs(shadow.screen())
         .into_iter()

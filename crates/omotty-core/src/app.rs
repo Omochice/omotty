@@ -25,6 +25,7 @@ mod fake_terminals;
 pub mod link_hints;
 pub mod notice;
 pub mod page_control;
+pub mod pane;
 pub mod pointer;
 pub mod restore;
 pub mod strip_app;

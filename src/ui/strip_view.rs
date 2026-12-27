@@ -4,8 +4,9 @@ use std::time::Instant;
 
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
 use omotty_core::app::copying::Copying;
+use omotty_core::app::pane::{Origin, Pane};
 use omotty_core::app::pointer::{Area, OnPage, Outcome, Pointer, Shows};
-use omotty_core::app::strip_app::{Origin, Pane, StripApp};
+use omotty_core::app::strip_app::StripApp;
 use omotty_core::app::terminal_control::TerminalControl;
 use omotty_core::domain::geometry::{self, Point};
 use omotty_core::domain::pointer::PointerButton;
