@@ -948,6 +948,8 @@ mod tests {
         Record {
             id: String::new(),
             state: state.to_owned(),
+            kind: None,
+            progress: None,
             app: None,
             title: None,
             msg: None,

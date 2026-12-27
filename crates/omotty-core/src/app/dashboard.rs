@@ -3,7 +3,7 @@
 use crate::app::workspace::RowContent;
 use crate::domain::display_text::without_bidi_controls;
 use crate::domain::pane_id::PaneId;
-use crate::domain::program_status::{State, Summary};
+use crate::domain::program_status::{Kind, State, Summary};
 use crate::domain::row_selection::RowSelection;
 use crate::domain::strip_keys::{Chord, Modifiers};
 
@@ -98,11 +98,23 @@ pub fn terminal_headline(status: Option<&Summary>, directory: Option<&str>) -> S
     let Some(summary) = status else {
         return directory.unwrap_or_else(|| "terminal".to_owned());
     };
-    let mut parts = vec![state_name(summary.state).to_owned()];
+    let mut state = state_name(summary.state).to_owned();
+    if let Some(kind) = summary.kind {
+        state = format!("{state}: {}", kind_name(kind));
+    }
+    if let Some(progress) = summary.progress {
+        state = format!("{state} {progress}%");
+    }
+    let mut parts = vec![state];
     parts.extend(summary.app.clone());
     parts.extend(summary.title.as_deref().map(without_bidi_controls));
     parts.extend(directory);
     parts.join(" · ")
+}
+
+/// The share of the work a terminal's program reported as done, from 0 to 1, or `None` when it reported none.
+pub fn terminal_progress(status: Option<&Summary>) -> Option<f32> {
+    status?.progress.map(|progress| f32::from(progress) / 100.0)
 }
 
 fn state_name(state: State) -> &'static str {
@@ -115,6 +127,14 @@ fn state_name(state: State) -> &'static str {
     }
 }
 
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Permission => "permission",
+        Kind::Question => "question",
+        Kind::Auth => "auth",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +143,8 @@ mod tests {
     fn blocked() -> Summary {
         Summary {
             state: State::Blocked,
+            kind: None,
+            progress: None,
             app: Some("claude".to_owned()),
             title: Some("permission".to_owned()),
             msg: None,
@@ -151,6 +173,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_blocked_terminal_names_what_it_waits_for_beside_its_state() {
+        for (kind, headline) in [
+            (Kind::Permission, "blocked: permission · claude · deploy"),
+            (Kind::Question, "blocked: question · claude · deploy"),
+            (Kind::Auth, "blocked: auth · claude · deploy"),
+        ] {
+            let summary = Summary {
+                kind: Some(kind),
+                title: Some("deploy".to_owned()),
+                ..blocked()
+            };
+            assert_eq!(terminal_headline(Some(&summary), None), headline);
+        }
+    }
+
+    fn working_at(progress: Option<u8>) -> Summary {
+        Summary {
+            state: State::Working,
+            progress,
+            title: Some("deploy".to_owned()),
+            ..blocked()
+        }
+    }
+
+    #[test]
+    fn a_working_terminal_says_how_far_it_is_beside_its_state() {
+        assert_eq!(
+            terminal_headline(Some(&working_at(Some(40))), None),
+            "working 40% · claude · deploy"
+        );
+        assert_eq!(
+            terminal_headline(Some(&working_at(None)), None),
+            "working · claude · deploy"
+        );
+    }
+
+    #[test]
+    fn the_progress_bar_covers_the_part_of_the_work_that_is_over() {
+        for (progress, fraction) in [(0, 0.0), (40, 0.4), (100, 1.0)] {
+            let summary = working_at(Some(progress));
+            assert_eq!(terminal_progress(Some(&summary)), Some(fraction));
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_reports_no_progress_has_no_bar() {
+        assert_eq!(terminal_progress(Some(&working_at(None))), None);
+        assert_eq!(terminal_progress(None), None);
+    }
+
     fn plain(key: &str) -> Chord<'_> {
         Chord {
             modifiers: Modifiers::default(),
@@ -164,6 +237,8 @@ mod tests {
             content: RowContent::Terminal {
                 status: state.map(|state| Summary {
                     state,
+                    kind: None,
+                    progress: None,
                     app: None,
                     title: None,
                     msg: None,
