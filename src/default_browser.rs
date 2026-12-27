@@ -1,8 +1,10 @@
 //! The machine's default browser, reached through the command the desktop opens things with.
 
-use std::process::{Command, Stdio};
+use std::ffi::OsStr;
+use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 
+use anyhow::Context as _;
 use omotty_core::port::default_browser::DefaultBrowser;
 use omotty_core::port::pages::Url;
 
@@ -32,9 +34,27 @@ impl DefaultBrowser for SystemBrowser {
     }
 }
 
+/// Opens `target`, an address or a file, with whatever the desktop opens it with, and tells how that went.
+///
+/// # Errors
+/// Fails when the desktop's command cannot be run.
+pub fn hand_over(target: &OsStr) -> anyhow::Result<ExitCode> {
+    let status = Command::new(OPEN)
+        .arg(target)
+        // `xdg-open` runs what `BROWSER` names, which may be omotty itself and would hand the target over again.
+        .env_remove("BROWSER")
+        .status()
+        .with_context(|| format!("run {OPEN}"))?;
+    Ok(if status.success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
 /// Whether `url` is one a browser shows.
 // A page can be at an address of its own choosing, and for other schemes the command would open a local file or start whichever application claims them.
-fn is_web(url: &Url) -> bool {
+pub fn is_web(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
 }
 

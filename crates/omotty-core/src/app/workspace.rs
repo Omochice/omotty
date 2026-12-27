@@ -78,9 +78,9 @@ impl<P> Workspace<P> {
         &mut self.strip
     }
 
-    /// Keeps `records` as everything `session` reports now.
-    pub fn record_status(&mut self, session: u128, records: Vec<Record>) {
-        self.statuses.entry(session).or_default().replace(records);
+    /// Keeps `records` as everything `session` reports now, and returns the status it is shown with when that is news.
+    pub fn record_status(&mut self, session: u128, records: Vec<Record>) -> Option<Summary> {
+        self.statuses.entry(session).or_default().replace(records)
     }
 
     /// Keeps `held` as everything the sessions report, forgetting the sessions it leaves out.
@@ -96,6 +96,11 @@ impl<P> Workspace<P> {
                 (session, reports)
             })
             .collect();
+    }
+
+    /// The status `session` is shown with, or `None` when it reported nothing that is still to be seen.
+    pub fn status(&self, session: u128) -> Option<Summary> {
+        self.statuses.get(&session)?.summary()
     }
 
     /// Notes that the user has looked at `session`, so that what it finished until now is no longer shown.
@@ -139,7 +144,7 @@ impl<P> Workspace<P> {
     /// The window title for the focused pane.
     pub fn title(&self, facts: impl Fn(&P) -> Facts) -> String {
         let title = match self.strip.focused().map(facts) {
-            Some(Facts::Terminal { session }) => self.label(session).cloned(),
+            Some(Facts::Terminal { session }) => session.and_then(|id| self.label(id)).cloned(),
             Some(Facts::Page { title }) => title,
             Some(Facts::Dashboard) | None => None,
         };
@@ -153,10 +158,8 @@ impl<P> Workspace<P> {
             .filter_map(|pane| {
                 let content = match facts(pane) {
                     Facts::Terminal { session } => RowContent::Terminal {
-                        status: session
-                            .and_then(|id| self.statuses.get(&id))
-                            .and_then(Reports::summary),
-                        directory: self.label(session).cloned(),
+                        status: session.and_then(|id| self.status(id)),
+                        directory: session.and_then(|id| self.label(id)).cloned(),
                     },
                     Facts::Dashboard | Facts::Page { .. } => return None,
                 };
@@ -175,8 +178,9 @@ impl<P> Workspace<P> {
         }
     }
 
-    fn label(&self, session: Option<u128>) -> Option<&String> {
-        Some(&self.directories.get(&session?)?.label)
+    /// The directory the shell of `session` is in, as text to show.
+    pub fn label(&self, session: u128) -> Option<&String> {
+        Some(&self.directories.get(&session)?.label)
     }
 }
 

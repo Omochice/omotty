@@ -1,0 +1,62 @@
+//! What a program running in a terminal asks the app to open beside that terminal.
+
+use std::fmt;
+
+use crate::port::pages::Url;
+use crate::port::terminals::Start;
+
+/// A program asking for a column.
+#[derive(Debug)]
+pub struct ColumnRequest {
+    /// The session of the terminal the program says it runs in.
+    pub asker: u128,
+    /// What the column is to show.
+    pub wanted: Wanted,
+    /// Where the answer goes.
+    pub reply: Reply,
+}
+
+/// What a requested column is to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wanted {
+    /// The page at an address.
+    Page(Url),
+    /// A terminal.
+    Terminal(Start),
+}
+
+/// What became of a [`ColumnRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// The column is there.
+    Opened,
+    /// No column shows the terminal that asks.
+    NotHere,
+    /// Programs have as many columns open as they may.
+    TooMany,
+    /// What the column was to show could not be opened.
+    Failed,
+}
+
+/// Takes the one answer to a [`ColumnRequest`] back to the program that made it.
+///
+/// Dropped without an answer when the app ends before it gets to the request.
+pub struct Reply(Box<dyn FnOnce(Answer) + Send>);
+
+impl Reply {
+    /// Has `deliver` take the answer.
+    pub fn new(deliver: impl FnOnce(Answer) + Send + 'static) -> Self {
+        Self(Box::new(deliver))
+    }
+
+    /// Answers the request.
+    pub(crate) fn send(self, answer: Answer) {
+        (self.0)(answer);
+    }
+}
+
+impl fmt::Debug for Reply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Reply")
+    }
+}

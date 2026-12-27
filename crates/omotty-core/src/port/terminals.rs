@@ -16,8 +16,24 @@ pub enum Start {
         /// The directory its shell starts in, or nothing for the directory the daemon runs in.
         cwd: Option<PathBuf>,
     },
+    /// A new session, tagged as omotty's, that runs a command in place of a shell.
+    Run {
+        /// The directory the command starts in.
+        cwd: PathBuf,
+        /// What runs.
+        command: Command,
+    },
     /// The existing session with this id.
     Attach(u128),
+}
+
+/// A program and what it is started with, which no shell reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    /// The program, as a path or as a name looked up in `PATH`.
+    pub program: String,
+    /// The arguments after the program's name.
+    pub args: Vec<String>,
 }
 
 /// How a terminal came to follow its session no longer.

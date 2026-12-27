@@ -96,16 +96,21 @@ impl Reports {
         self.records = records;
     }
 
-    /// Takes `records` as everything the session reports now, one of them having just been reported.
+    /// Takes `records` as everything the session reports now, one of them having just been reported, and returns the status to show when that report is what made it so.
     ///
     /// A record the user has seen stays seen while other records of the session change.
-    pub fn replace(&mut self, records: Vec<Record>) {
+    pub fn replace(&mut self, records: Vec<Record>) -> Option<Summary> {
         // The daemon announces every report, so the same records arriving again mean a program said the same thing once more.
         // A record carries nothing that tells a second finish from the first, and hiding the second would lose news.
-        if records == self.records {
+        let said_again = records == self.records;
+        let before = self.summary();
+        // Not while something else is shown, because that is then what a program keeps saying, as one at work does every few seconds.
+        if said_again && before.is_none() {
             self.seen.clear();
         }
         self.hold(records);
+        self.summary()
+            .filter(|now| said_again || before.as_ref() != Some(now))
     }
 
     /// Notes that the user has looked at the session, so that what finished until now is no longer shown.
@@ -245,6 +250,17 @@ mod tests {
     }
 
     #[test]
+    fn a_finish_the_user_has_seen_stays_hidden_while_other_work_is_reported_again() {
+        let records = [record("a", "error"), record("b", "working")];
+        let mut reports = reports(&records);
+        reports.see();
+        let news = reports.replace(records.to_vec());
+        assert_eq!(news.map(|summary| summary.state), Some(State::Working));
+        let shown = reports.summary().map(|summary| summary.state);
+        assert_eq!(shown, Some(State::Working));
+    }
+
+    #[test]
     fn work_that_finishes_again_is_shown_again() {
         let mut reports = reports(&[record("", "done")]);
         reports.see();
@@ -288,6 +304,19 @@ mod tests {
             reports(&records).summary().and_then(|summary| summary.app),
             Some("cargo".to_owned())
         );
+    }
+
+    #[test]
+    fn a_report_is_news_when_it_changes_what_is_shown_or_says_the_same_again() {
+        let shown = |news: Option<Summary>| news.map(|news| news.state);
+        let mut reports = Reports::default();
+        let waiting = record("ask", "blocked");
+        let mut report = |records: &[Record]| shown(reports.replace(records.to_vec()));
+        assert_eq!(report(std::slice::from_ref(&waiting)), Some(State::Blocked));
+        assert_eq!(report(std::slice::from_ref(&waiting)), Some(State::Blocked));
+        let beside = record("other", "working");
+        assert_eq!(report(&[waiting, beside.clone()]), None);
+        assert_eq!(report(&[beside]), Some(State::Working));
     }
 
     fn waiting_for(state: &str, kind: &str) -> Record {

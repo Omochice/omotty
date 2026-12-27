@@ -44,12 +44,14 @@ pub struct Session {
 impl Session {
     /// Creates or attaches a session on the local daemon as `start` says, spawning the daemon when none is listening.
     ///
+    /// A session created starts with the variables in `environment` on top of the environment of this process.
     /// `events` is woken whenever the screen changes, and is told how the session ended with an event naming `pane`.
     pub(crate) fn spawn(
         runtime: &tokio::runtime::Handle,
         events: Arc<dyn EventSink>,
         pane: PaneId,
         start: Start,
+        environment: Vec<(String, String)>,
         rows: u16,
         cols: u16,
     ) -> Self {
@@ -66,6 +68,7 @@ impl Session {
                 input_rx,
                 &*task_events,
                 start,
+                environment,
                 RequestedDims {
                     rows: u32::from(rows),
                     cols: u32::from(cols),

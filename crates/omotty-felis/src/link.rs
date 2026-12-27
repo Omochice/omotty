@@ -1,9 +1,11 @@
 //! The daemon connection of one session: starting the session over it, mirroring what arrives and writing what is asked for.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use felis_client_core::env_base;
 use felis_client_core::local_socket::resolve_local_socket;
 use felis_client_core::{
     AttachIntent, Carrier, CarrierConnection, CarrierReader, ConnectError, Connection, DialError,
@@ -17,7 +19,7 @@ use felis_transport::{ClientDriver, Delivery, FrameReader, Incoming, TransportEr
 use omotty_core::domain::parked_sessions::SESSION_TAG;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
-use omotty_core::port::terminals::{Lost, SessionEnd, Start};
+use omotty_core::port::terminals::{Command, Lost, SessionEnd, Start};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -63,6 +65,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 ///
 /// A connection that breaks is made again, and only when that fails is the session lost.
 ///
+/// A session created starts with the variables in `environment` on top of the environment of this process.
 /// `id` is set once the daemon has answered for the session, and what arrives on `input` is written to it.
 /// Returns nothing once nobody is left to tell.
 pub(crate) async fn run(
@@ -71,10 +74,11 @@ pub(crate) async fn run(
     input: mpsc::UnboundedReceiver<InputMsg>,
     events: &dyn EventSink,
     start: Start,
+    environment: Vec<(String, String)>,
     dims: RequestedDims,
 ) -> Option<SessionEnd> {
     let mut outbox = Outbox::new(input, dims);
-    let mut conn = match open(id, start, dims).await {
+    let mut conn = match open(id, start, environment, dims).await {
         Ok(conn) => conn,
         Err(NotOpened { reason, may_go_on }) => return Some(lost(&reason, may_go_on)),
     };
@@ -212,6 +216,7 @@ struct NotOpened {
 async fn open(
     id: &OnceLock<u128>,
     start: Start,
+    environment: Vec<(String, String)>,
     dims: RequestedDims,
 ) -> Result<CarrierConnection, NotOpened> {
     let attaching = matches!(start, Start::Attach(_));
@@ -228,22 +233,9 @@ async fn open(
         .await
         .with_context(|| format!("connect to {}", socket.display()))
         .map_err(unreachable)?;
-    match start {
-        Start::Create { cwd } => {
-            let info = conn
-                .create_with(SpawnArgs {
-                    cwd: cwd
-                        .and_then(|dir| dir.into_os_string().into_string().ok())
-                        .unwrap_or_default(),
-                    dims: Some(dims),
-                    tags: vec![SESSION_TAG.to_owned()],
-                    ..SpawnArgs::default()
-                })
-                .await
-                .context("create a session")
-                .map_err(unreachable)?;
-            let _ = id.set(info.id);
-        }
+    let args = match start {
+        Start::Create { cwd } => spawn_args(cwd, None, dims),
+        Start::Run { cwd, command } => spawn_args(Some(cwd), Some(command), dims),
         // The session keeps its old size until the pane's first paint sends its own.
         Start::Attach(session) => {
             let attached = conn.attach(session, AttachIntent::Deliberate).await;
@@ -257,9 +249,38 @@ async fn open(
                 reason: anyhow::Error::from(err)
                     .context(format!("attach to the session {session:032x}")),
             })?;
+            return Ok(conn);
         }
-    }
+    };
+    let info = conn
+        .create_with(SpawnArgs {
+            env: environment,
+            ..args
+        })
+        .await
+        .context("create a session")
+        .map_err(unreachable)?;
+    let _ = id.set(info.id);
     Ok(conn)
+}
+
+/// A session of omotty's that runs `command`, or a shell when there is none, in `cwd` on a screen of `dims`.
+fn spawn_args(cwd: Option<PathBuf>, command: Option<Command>, dims: RequestedDims) -> SpawnArgs {
+    // The daemon starts the user's shell for a command without a name.
+    let (command, args) = command
+        .map(|command| (command.program, command.args))
+        .unwrap_or_default();
+    SpawnArgs {
+        command,
+        args,
+        cwd: cwd
+            .and_then(|dir| dir.into_os_string().into_string().ok())
+            .unwrap_or_default(),
+        dims: Some(dims),
+        env_base: env_base::capture(),
+        tags: vec![SESSION_TAG.to_owned()],
+        ..SpawnArgs::default()
+    }
 }
 
 /// How the service of one connection came to an end.
@@ -372,6 +393,28 @@ mod tests {
 
     fn typed(byte: u8) -> InputMsg {
         InputMsg::KeyBytes(vec![byte])
+    }
+
+    #[test]
+    fn a_session_starts_with_the_environment_of_the_app() {
+        let base = spawn_args(None, None, dims(24, 80)).env_base.unwrap();
+        let path = std::env::var("PATH").unwrap().into_bytes();
+        assert!(base.contains(&(b"PATH".to_vec(), path)));
+    }
+
+    #[test]
+    fn a_command_takes_the_place_of_the_shell() {
+        let command = Command {
+            program: "make".to_owned(),
+            args: vec!["test".to_owned()],
+        };
+        let args = spawn_args(Some("/srv".into()), Some(command), dims(24, 80));
+        assert_eq!(
+            (args.command, args.args),
+            ("make".into(), vec!["test".into()])
+        );
+        assert_eq!(args.cwd, "/srv");
+        assert_eq!(spawn_args(None, None, dims(24, 80)).command, "");
     }
 
     #[tokio::test]

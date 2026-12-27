@@ -86,11 +86,19 @@ impl StripView {
                         notice::paint(&notice, &painter, inner);
                     }
                 }
-                Pane::Page { id, view, control } => {
+                Pane::Page {
+                    id,
+                    view,
+                    control,
+                    asked_by,
+                } => {
                     let action =
                         self.pages
                             .paint(*id, view, control, &painter, inner, pixels_per_point);
                     prompt_action = action.or(prompt_action);
+                    if let Some(asked_by) = asked_by {
+                        notice::paint(asked_by, &painter, inner);
+                    }
                 }
                 Pane::Dashboard => dashboard::paint(state, &painter, inner),
             }

@@ -4,6 +4,7 @@ use crate::domain::geometry::Rect;
 use crate::domain::pane_id::PaneId;
 use crate::domain::program_status::StatusEvent;
 use crate::domain::working_dir::CwdChange;
+use crate::port::column_request::ColumnRequest;
 use crate::port::pages::ClickablesRequest;
 use crate::port::terminals::SessionEnd;
 
@@ -42,6 +43,8 @@ pub enum AppEvent {
         /// The column of the page that asks.
         opener: PaneId,
     },
+    /// A program in some terminal asks for a column beside it.
+    ColumnRequested(ColumnRequest),
     /// The page in column `pane` closed itself, as a script calling `window.close` does, and shows nothing new from now on.
     PageClosed {
         /// The column of the page.
