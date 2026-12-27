@@ -38,9 +38,9 @@ impl Dashboard {
         }
     }
 
-    /// Notes why program status no longer arrives.
-    pub fn set_unavailable(&mut self, reason: String) {
-        self.unavailable = Some(reason);
+    /// Notes why program status does not arrive, or that it does.
+    pub fn set_unavailable(&mut self, reason: Option<String>) {
+        self.unavailable = reason;
     }
 
     /// Moves the selection on `j` and `k`, and on `enter` returns the column of the selected row.
@@ -70,7 +70,7 @@ impl Dashboard {
         self.selection.index(self.rows.len())
     }
 
-    /// Why program status no longer arrives, once it has stopped.
+    /// Why program status does not arrive, while it does not.
     pub fn unavailable(&self) -> Option<&str> {
         self.unavailable.as_deref()
     }

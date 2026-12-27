@@ -4,6 +4,7 @@ pub mod dashboard;
 pub mod egui_fonts;
 pub mod gpu;
 pub mod image_textures;
+pub mod notice;
 pub mod page;
 pub mod strip_view;
 pub mod terminal;

@@ -10,6 +10,7 @@ use winit::event::{MouseButton, MouseScrollDelta};
 
 use crate::system_clipboard::SystemClipboard;
 use crate::ui::dashboard;
+use crate::ui::notice;
 use crate::ui::page::{PageViews, PromptAction};
 use crate::ui::terminal::TerminalSpawner;
 
@@ -81,6 +82,9 @@ impl StripView {
                         is_focused,
                         control.copy_mode(),
                     );
+                    if let Some(notice) = control.notice() {
+                        notice::paint(&notice, &painter, inner);
+                    }
                 }
                 Pane::Page { id, view, control } => {
                     let action =

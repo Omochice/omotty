@@ -5,18 +5,19 @@ use crate::domain::pane_id::PaneId;
 use crate::domain::program_status::StatusEvent;
 use crate::domain::working_dir::CwdChange;
 use crate::port::pages::ClickablesRequest;
+use crate::port::terminals::SessionEnd;
 
 /// What wakes the app's event loop from another thread.
 #[derive(Debug)]
 pub enum AppEvent {
     /// The shadow screen of some terminal or the frame of some page changed and should be redrawn.
     Redraw,
-    /// The connection of the terminal in column `pane` to the daemon ended.
-    SessionClosed {
+    /// The terminal in column `pane` follows its session no longer.
+    SessionEnded {
         /// The column of the terminal.
         pane: PaneId,
-        /// Why the connection ended.
-        reason: String,
+        /// How that came about.
+        end: SessionEnd,
     },
     /// The program status of some session changed.
     Status(StatusEvent),

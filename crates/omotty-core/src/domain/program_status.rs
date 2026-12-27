@@ -23,8 +23,13 @@ pub enum StatusEvent {
         /// Every record the session holds now.
         records: Vec<Record>,
     },
-    /// No further status will arrive; the payload explains why.
+    /// No status arrives until [`Self::Available`]; the payload explains why.
     Unavailable(String),
+    /// Status arrives from now on.
+    Available {
+        /// Every record each session holds already, by the session's id.
+        held: Vec<(u128, Vec<Record>)>,
+    },
 }
 
 /// What a program reported over OSC 7501, ordered from the weakest claim on the user's attention to the strongest.
@@ -64,7 +69,15 @@ pub struct Reports {
 }
 
 impl Reports {
-    /// Takes `records` as everything the session reports now.
+    /// Takes `records` as everything the session holds, without a program having just reported any of them.
+    ///
+    /// A record the user has seen stays seen.
+    pub fn hold(&mut self, records: Vec<Record>) {
+        self.seen.retain(|seen| records.contains(seen));
+        self.records = records;
+    }
+
+    /// Takes `records` as everything the session reports now, one of them having just been reported.
     ///
     /// A record the user has seen stays seen while other records of the session change.
     pub fn replace(&mut self, records: Vec<Record>) {
@@ -72,10 +85,8 @@ impl Reports {
         // A record carries nothing that tells a second finish from the first, and hiding the second would lose news.
         if records == self.records {
             self.seen.clear();
-        } else {
-            self.seen.retain(|seen| records.contains(seen));
         }
-        self.records = records;
+        self.hold(records);
     }
 
     /// Notes that the user has looked at the session, so that what finished until now is no longer shown.

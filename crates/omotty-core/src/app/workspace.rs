@@ -83,6 +83,21 @@ impl<P> Workspace<P> {
         self.statuses.entry(session).or_default().replace(records);
     }
 
+    /// Keeps `held` as everything the sessions report, forgetting the sessions it leaves out.
+    ///
+    /// What the user has seen of them stays seen.
+    pub fn hold_statuses(&mut self, held: Vec<(u128, Vec<Record>)>) {
+        let mut before = std::mem::take(&mut self.statuses);
+        self.statuses = held
+            .into_iter()
+            .map(|(session, records)| {
+                let mut reports = before.remove(&session).unwrap_or_default();
+                reports.hold(records);
+                (session, reports)
+            })
+            .collect();
+    }
+
     /// Notes that the user has looked at `session`, so that what it finished until now is no longer shown.
     pub fn see_status(&mut self, session: u128) {
         if let Some(reports) = self.statuses.get_mut(&session) {
