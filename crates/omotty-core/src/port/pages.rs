@@ -15,7 +15,7 @@ pub trait Page {
     /// The title the page gives itself, once it has one.
     fn title(&self) -> Option<String>;
 
-    /// The address the page is at, once it has one.
+    /// The address the page is at or on its way to, once one is known.
     fn url(&self) -> Option<Url>;
 
     /// Loads `url` in place of the page.

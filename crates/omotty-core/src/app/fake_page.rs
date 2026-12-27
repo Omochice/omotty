@@ -1,6 +1,7 @@
 //! Pages that record what they are asked, for the tests that drive the app without an engine.
 
 use std::cell::{Cell, RefCell};
+use std::fmt;
 use std::rc::Rc;
 
 use crate::domain::geometry::{Point, Rect};
@@ -150,6 +151,12 @@ pub(crate) struct FakePages(pub Rc<RefCell<PageLog>>);
 /// The fake pages refused to open a page.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct NoPage;
+
+impl fmt::Display for NoPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("no page")
+    }
+}
 
 impl Drop for FakePages {
     fn drop(&mut self) {

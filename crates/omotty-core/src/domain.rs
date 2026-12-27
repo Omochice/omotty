@@ -12,6 +12,7 @@ pub mod click_streak;
 pub mod copy_mode;
 pub mod copy_mode_keys;
 pub mod display_text;
+pub mod focus_trail;
 pub mod font_size;
 pub mod geometry;
 pub mod hints;

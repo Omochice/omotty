@@ -175,9 +175,9 @@ impl Terminals for TerminalSpawner {
         })
     }
 
-    /// Ends the shell of `terminal`'s session, which quitting waits for through [`Self::daemon`].
-    fn destroy(&mut self, terminal: &TerminalPane) {
-        self.daemon.destroy(&terminal.session);
+    /// Ends `session` and its shell, which quitting waits for through [`Self::daemon`].
+    fn destroy(&mut self, session: u128) {
+        self.daemon.destroy(session);
     }
 }
 

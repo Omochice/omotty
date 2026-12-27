@@ -1,0 +1,354 @@
+//! Which columns a window starts with, given what earlier windows left behind.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use crate::domain::parked_sessions::{ListedSession, sessions_to_reattach};
+use crate::domain::strip::{Column, Strip, Width};
+use crate::port::pages::Url;
+use crate::port::strip_store::{Recalled, SavedPane, SavedTerminal};
+
+/// What a column of a window that starts is opened with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opening {
+    /// The dashboard.
+    Dashboard,
+    /// The session of a terminal, which tells what became of it when it is gone.
+    Session(SavedTerminal),
+    /// A new shell in a directory, as far as one is known, in place of one that is gone.
+    Shell(Option<PathBuf>),
+    /// The page at an address, loaded anew.
+    Page(Url),
+}
+
+/// What becomes of a session a strip names.
+enum Fate {
+    ComesBack,
+    /// The daemon has never heard of it, as after a restart.
+    Gone,
+    /// It ended, or it is for another window to show.
+    LeftOut,
+}
+
+/// The columns to start with: those of the strips recalled, as they were, and right of them the sessions an earlier window left behind without a place.
+///
+/// `sessions` is everything the daemon has, or `None` when it could not be asked.
+/// A shell the daemon no longer has is replaced by a new one in the same directory, while a command is left for the user to run again.
+/// The strip always has the dashboard, and nothing else when nothing is left to come back to.
+pub fn columns(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Strip<Opening> {
+    let elsewhere: HashSet<u128> = recalled.elsewhere.into_iter().collect();
+    let known: Option<HashSet<u128>> = sessions
+        .as_ref()
+        .map(|sessions| sessions.iter().map(|session| session.id).collect());
+    let parked: Vec<u128> = sessions.map(sessions_to_reattach).unwrap_or_default();
+    let mut shown = HashSet::new();
+    // Asked for in strip order, so that a session named twice comes back where it is named first.
+    let mut fate = |session: u128| {
+        if elsewhere.contains(&session) || !shown.insert(session) {
+            return Fate::LeftOut;
+        }
+        match &known {
+            // Without an answer from the daemon each is worth a try, as the terminal then tells what became of it.
+            None => Fate::ComesBack,
+            Some(known) if !known.contains(&session) => Fate::Gone,
+            Some(_) if parked.contains(&session) => Fate::ComesBack,
+            Some(_) => Fate::LeftOut,
+        }
+    };
+    let mut columns: Vec<Column<Opening>> = Vec::new();
+    let mut focused = None;
+    for (nth, strip) in recalled.strips.into_iter().enumerate() {
+        for (index, Column { item, width }) in strip.columns.into_iter().enumerate() {
+            let item = match item {
+                SavedPane::Dashboard if has_dashboard(&columns) => continue,
+                SavedPane::Dashboard => Opening::Dashboard,
+                SavedPane::Terminal(terminal) => match fate(terminal.session) {
+                    Fate::LeftOut => continue,
+                    Fate::Gone if terminal.command.is_none() => Opening::Shell(terminal.directory),
+                    // Asked for although it is gone, because the refusal has the terminal offer the command as it does when the session is lost while the window is open.
+                    Fate::Gone | Fate::ComesBack => Opening::Session(terminal),
+                },
+                SavedPane::Page(url) => Opening::Page(url),
+            };
+            columns.push(Column { item, width });
+            // The nearest one left of it when the focused column itself does not come back.
+            if nth == 0 && (index <= strip.focused || focused.is_none()) {
+                focused = Some(columns.len() - 1);
+            }
+        }
+    }
+    if !has_dashboard(&columns) {
+        columns.insert(0, half(Opening::Dashboard));
+        focused = focused.map(|focused| focused + 1);
+    }
+    for &session in &parked {
+        if let Fate::ComesBack = fate(session) {
+            columns.push(half(Opening::Session(SavedTerminal::of(session))));
+        }
+    }
+    let focused = focused.unwrap_or(columns.len() - 1);
+    Strip::of(columns, focused)
+}
+
+fn has_dashboard(columns: &[Column<Opening>]) -> bool {
+    columns
+        .iter()
+        .any(|column| column.item == Opening::Dashboard)
+}
+
+fn half<T>(item: T) -> Column<T> {
+    Column {
+        item,
+        width: Width::Half,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::parked_sessions::SESSION_TAG;
+    use crate::port::strip_store::SavedStrip;
+    use crate::port::terminals::Command;
+
+    fn listed(id: u128) -> ListedSession {
+        ListedSession {
+            id,
+            sequence: id as u64,
+            tags: vec![SESSION_TAG.to_owned()],
+            attached: false,
+            exited: false,
+        }
+    }
+
+    fn parked(ids: &[u128]) -> Option<Vec<ListedSession>> {
+        Some(ids.iter().copied().map(listed).collect())
+    }
+
+    fn page(address: &str) -> SavedPane {
+        SavedPane::Page(Url::parse(address).unwrap())
+    }
+
+    fn terminal(session: u128) -> SavedPane {
+        SavedPane::attached_to(session)
+    }
+
+    fn strip(items: Vec<SavedPane>, focused: usize) -> SavedStrip {
+        SavedStrip {
+            columns: items.into_iter().map(half).collect(),
+            focused,
+            closing: Vec::new(),
+        }
+    }
+
+    fn recalled(strips: Vec<SavedStrip>) -> Recalled {
+        Recalled {
+            strips,
+            ..Recalled::default()
+        }
+    }
+
+    /// What `strip` opens, with every column that shows again what it did as it was saved.
+    fn items(strip: &Strip<Opening>) -> Vec<SavedPane> {
+        let saved = |item: &Opening| match item.clone() {
+            Opening::Dashboard => SavedPane::Dashboard,
+            Opening::Session(terminal) => SavedPane::Terminal(terminal),
+            Opening::Page(url) => SavedPane::Page(url),
+            Opening::Shell(directory) => panic!("a new shell in {directory:?}"),
+        };
+        strip.items().map(saved).collect()
+    }
+
+    #[test]
+    fn with_nothing_saved_the_sessions_left_behind_stand_right_of_the_dashboard() {
+        let columns = columns(Recalled::default(), parked(&[1, 2]));
+        assert_eq!(
+            items(&columns),
+            [SavedPane::Dashboard, terminal(1), terminal(2)]
+        );
+        assert_eq!(columns.focused_index(), 2);
+    }
+
+    #[test]
+    fn with_nothing_left_there_is_only_the_dashboard() {
+        for sessions in [parked(&[]), None] {
+            let columns = columns(Recalled::default(), sessions);
+            assert_eq!(items(&columns), [SavedPane::Dashboard]);
+        }
+    }
+
+    #[test]
+    fn columns_come_back_in_their_order_with_their_width_and_the_focus() {
+        let mut saved = strip(
+            vec![
+                terminal(2),
+                SavedPane::Dashboard,
+                page("https://a.test/"),
+                terminal(1),
+            ],
+            2,
+        );
+        saved.columns[1].width = Width::OneThird;
+        saved.columns[3].width = Width::Full;
+        let columns = columns(recalled(vec![saved.clone()]), parked(&[1, 2]));
+        assert_eq!(
+            items(&columns),
+            saved
+                .columns
+                .iter()
+                .map(|column| column.item.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            columns
+                .columns()
+                .iter()
+                .map(|column| column.width)
+                .collect::<Vec<_>>(),
+            [Width::Half, Width::OneThird, Width::Half, Width::Full]
+        );
+        assert_eq!(columns.focused_index(), 2);
+    }
+
+    #[test]
+    fn a_session_without_a_place_comes_last_and_does_not_take_the_focus() {
+        let saved = strip(vec![SavedPane::Dashboard, terminal(2)], 1);
+        let columns = columns(recalled(vec![saved]), parked(&[1, 2]));
+        assert_eq!(
+            items(&columns),
+            [SavedPane::Dashboard, terminal(2), terminal(1)]
+        );
+        assert_eq!(columns.focused_index(), 1);
+    }
+
+    #[test]
+    fn a_session_that_ended_or_is_shown_elsewhere_leaves_its_place() {
+        let attached = ListedSession {
+            attached: true,
+            ..listed(1)
+        };
+        let exited = ListedSession {
+            exited: true,
+            ..listed(2)
+        };
+        let saved = strip(
+            vec![
+                SavedPane::Dashboard,
+                terminal(1),
+                terminal(2),
+                terminal(4),
+                terminal(5),
+            ],
+            3,
+        );
+        let recalled = Recalled {
+            strips: vec![saved],
+            elsewhere: vec![4],
+            problems: Vec::new(),
+        };
+        let sessions = vec![attached, exited, listed(4), listed(5)];
+        let columns = columns(recalled, Some(sessions));
+        assert_eq!(items(&columns), [SavedPane::Dashboard, terminal(5)]);
+        assert_eq!(columns.focused_index(), 0);
+    }
+
+    #[test]
+    fn when_the_first_columns_are_gone_the_focus_is_on_the_first_left() {
+        let saved = strip(vec![terminal(1), page("https://a.test/")], 0);
+        let recalled = Recalled {
+            elsewhere: vec![1],
+            ..recalled(vec![saved])
+        };
+        let columns = columns(recalled, parked(&[]));
+        assert_eq!(
+            items(&columns),
+            [SavedPane::Dashboard, page("https://a.test/")]
+        );
+        assert_eq!(columns.focused_index(), 1);
+    }
+
+    #[test]
+    fn a_session_another_window_is_about_to_end_does_not_come_back() {
+        let recalled = Recalled {
+            elsewhere: vec![1],
+            ..Recalled::default()
+        };
+        let columns = columns(recalled, parked(&[1]));
+        assert_eq!(items(&columns), [SavedPane::Dashboard]);
+    }
+
+    #[test]
+    fn while_the_daemon_does_not_answer_every_saved_session_is_tried() {
+        let saved = strip(vec![SavedPane::Dashboard, terminal(1), terminal(2)], 2);
+        let recalled = Recalled {
+            strips: vec![saved],
+            elsewhere: vec![1],
+            problems: Vec::new(),
+        };
+        let columns = columns(recalled, None);
+        assert_eq!(items(&columns), [SavedPane::Dashboard, terminal(2)]);
+    }
+
+    #[test]
+    fn a_shell_the_daemon_lost_is_replaced_in_its_place_and_a_command_is_left_to_be_offered() {
+        let shell = |session, directory: Option<&str>| {
+            SavedPane::Terminal(SavedTerminal {
+                directory: directory.map(PathBuf::from),
+                ..SavedTerminal::of(session)
+            })
+        };
+        let command = SavedTerminal {
+            command: Some(Command {
+                program: "claude".to_owned(),
+                args: Vec::new(),
+            }),
+            ..SavedTerminal::of(3)
+        };
+        let saved = strip(
+            vec![
+                shell(1, Some("/srv")),
+                SavedPane::Dashboard,
+                shell(2, None),
+                SavedPane::Terminal(command.clone()),
+            ],
+            2,
+        );
+        let columns = columns(recalled(vec![saved]), parked(&[4]));
+        assert_eq!(
+            columns.items().cloned().collect::<Vec<_>>(),
+            [
+                Opening::Shell(Some(PathBuf::from("/srv"))),
+                Opening::Dashboard,
+                Opening::Shell(None),
+                Opening::Session(command),
+                Opening::Session(SavedTerminal::of(4)),
+            ]
+        );
+        assert_eq!(columns.focused_index(), 2);
+    }
+
+    #[test]
+    fn a_session_the_daemon_lost_is_for_the_window_that_still_shows_it() {
+        let saved = strip(vec![SavedPane::Dashboard, terminal(1)], 1);
+        let recalled = Recalled {
+            elsewhere: vec![1],
+            ..recalled(vec![saved])
+        };
+        let columns = columns(recalled, parked(&[]));
+        assert_eq!(items(&columns), [SavedPane::Dashboard]);
+    }
+
+    #[test]
+    fn the_strips_of_several_windows_become_one_with_one_dashboard() {
+        let first = strip(vec![SavedPane::Dashboard, terminal(1)], 0);
+        let second = strip(
+            vec![SavedPane::Dashboard, terminal(1), page("https://a.test/")],
+            2,
+        );
+        let columns = columns(recalled(vec![first, second]), parked(&[1]));
+        assert_eq!(
+            items(&columns),
+            [SavedPane::Dashboard, terminal(1), page("https://a.test/")]
+        );
+        assert_eq!(columns.focused_index(), 0);
+    }
+}

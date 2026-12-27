@@ -121,5 +121,5 @@ impl Terminals for FakeTerminals {
         })
     }
 
-    fn destroy(&mut self, _: &FakeTerminal) {}
+    fn destroy(&mut self, _: u128) {}
 }

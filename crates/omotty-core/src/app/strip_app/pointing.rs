@@ -14,7 +14,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     pub fn focus_dashboard(&mut self) {
         self.workspace
             .focus_where(|pane| matches!(pane, Pane::Dashboard));
-        self.dismiss_overlays_off_focus();
+        self.follow_focus();
     }
 
     /// Selects the row of the dashboard that stands for the column named `pane`.
@@ -91,7 +91,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         items.find_map(|item| match item {
             Pane::Terminal {
                 id, view, control, ..
-            } if *id == pane => Some((view.as_mut(), control)),
+            } if *id == pane => Some((view.as_mut(), control.as_mut())),
             _ => None,
         })
     }

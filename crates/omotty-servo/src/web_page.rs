@@ -61,6 +61,8 @@ pub struct WebPage {
     /// The texture wgpu reads the page from, and the surface generation it was made from.
     texture: Option<(u64, wgpu::Texture)>,
     size: PhysicalSize<u32>,
+    /// The address the page was opened with, or nothing when another page opened it.
+    opened_with: Option<Url>,
 }
 
 /// What a page shares with the delegate that Servo reports to.
@@ -93,6 +95,15 @@ impl WebPage {
             context,
             texture: None,
             size,
+            opened_with: None,
+        }
+    }
+
+    /// The page as opened with `url`, which it is on its way to until Servo has an address for it.
+    pub(crate) fn opened_with(self, url: Url) -> Self {
+        Self {
+            opened_with: Some(url),
+            ..self
         }
     }
 
@@ -258,7 +269,7 @@ impl Page for WebPage {
     }
 
     fn url(&self) -> Option<Url> {
-        self.webview.url()
+        self.webview.url().or_else(|| self.opened_with.clone())
     }
 
     fn load(&self, url: Url) {

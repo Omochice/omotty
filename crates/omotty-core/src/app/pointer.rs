@@ -447,6 +447,7 @@ mod tests {
     use crate::app::fake_default_browser::FakeDefaultBrowser;
     use crate::app::fake_notifier::FakeNotifier;
     use crate::app::fake_page::{FakePages, PageLog};
+    use crate::app::fake_strip_store::left_behind;
     use crate::app::fake_terminals::{Call, FakeTerminals, TerminalLog};
     use crate::app::strip_app::{Flow, Pane};
     use crate::app::terminal_control::Reading;
@@ -495,7 +496,7 @@ mod tests {
     fn rig() -> Rig {
         let log = Rc::new(RefCell::new(TerminalLog::default()));
         let pages = Rc::new(RefCell::new(PageLog::default()));
-        let mut app = StripApp::start(
+        let (mut app, _) = StripApp::start(
             FakeTerminals(Rc::clone(&log)),
             FakePages(Rc::clone(&pages)),
             FakeClipboard(Rc::default()),
@@ -508,7 +509,7 @@ mod tests {
                 home: None,
                 host: "box".to_owned(),
             },
-            &[1, 2],
+            left_behind(&[1, 2]),
         )
         .unwrap_or_else(|_| panic!("the fake opens every terminal"));
         let home = Url::parse("https://example.test/").unwrap();
@@ -664,6 +665,15 @@ mod tests {
         assert_eq!(rig.selected(), Some(rig.terminals[1]));
         rig.click_at(DASHBOARD, 50.0);
         assert_eq!(rig.focused(), 2);
+    }
+
+    #[test]
+    fn a_click_on_the_dashboard_is_a_visit_to_go_back_from() {
+        let mut rig = rig();
+        rig.click_at(FIRST, 50.0);
+        rig.click_at(DASHBOARD, 90.0);
+        rig.key("a", ALT);
+        assert_eq!(rig.focused(), 1);
     }
 
     #[test]

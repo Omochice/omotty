@@ -27,7 +27,7 @@ pub fn sessions_to_reattach(mut listed: Vec<ListedSession>) -> Vec<u128> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn parked(id: u128, sequence: u64) -> ListedSession {
@@ -38,6 +38,14 @@ mod tests {
             attached: false,
             exited: false,
         }
+    }
+
+    /// The sessions `ids` as the daemon lists them after an earlier window left them behind, the oldest first.
+    pub(crate) fn listed(ids: &[u128]) -> Vec<ListedSession> {
+        ids.iter()
+            .zip(1..)
+            .map(|(&id, sequence)| parked(id, sequence))
+            .collect()
     }
 
     #[test]
