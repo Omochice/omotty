@@ -16,6 +16,7 @@ use crate::domain::strip_keys::{Chord, StripAction, strip_bindings};
 use crate::domain::terminal_keys::{TerminalAction, terminal_bindings};
 use crate::domain::working_dir::Locality;
 use crate::port::clipboard::Clipboard;
+use crate::port::default_browser::DefaultBrowser;
 use crate::port::event::AppEvent;
 use crate::port::pages::{Page, Pages, Url};
 use crate::port::terminals::{SessionEnd, Start, Terminal, Terminals};
@@ -119,6 +120,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     terminals: T,
     ids: PaneIds,
     clipboard: C,
+    browser: Box<dyn DefaultBrowser>,
     here: Locality,
     strip_keys: Bindings<StripAction>,
     terminal_keys: Bindings<TerminalAction>,
@@ -128,7 +130,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Opens a strip holding the dashboard and, right of it, a column for each of the `parked` sessions, or one new terminal when there are none.
     ///
     /// `home` is the page Alt+B opens; reported directories are shortened against `here`, whose home directory is where a new shell starts unless a terminal has focus.
-    /// What is copied out of a terminal goes on `clipboard`.
+    /// What is copied out of a terminal goes on `clipboard`, and a page the user wants outside the app is shown in `browser`.
     ///
     /// # Errors
     /// Fails when a terminal cannot be opened.
@@ -136,6 +138,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         terminals: T,
         pages: P,
         clipboard: C,
+        browser: Box<dyn DefaultBrowser>,
         home: Url,
         here: Locality,
         parked: &[u128],
@@ -148,6 +151,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             terminals,
             ids: PaneIds::default(),
             clipboard,
+            browser,
             here,
             strip_keys: strip_bindings(),
             terminal_keys: terminal_bindings(),
@@ -180,7 +184,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         // Each control is asked rather than a map from key to page kept here, so that a press is forgotten with the page that closes on it.
         for pane in self.workspace.strip_mut().items_mut() {
             if let Pane::Page { view, control, .. } = pane {
-                control.key(view.as_ref(), stroke);
+                control.key(view.as_ref(), self.browser.as_ref(), stroke);
             }
         }
     }
@@ -267,6 +271,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 }
                 Flow::Continue
             }
+            AppEvent::PageRequested { opener } => {
+                self.open_requested_page(opener);
+                Flow::Continue
+            }
+            AppEvent::PageClosed { pane } => self.page_closed(pane),
         }
     }
 
@@ -326,6 +335,41 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.terminals
     }
 
+    /// Opens the page that the page named `opener` asks for in a column right of it, focused only when `opener` is.
+    ///
+    /// A page no longer in the strip, such as one the user closed meanwhile, asks for nothing.
+    fn open_requested_page(&mut self, opener: PaneId) {
+        let asking =
+            self.workspace
+                .strip()
+                .items()
+                .enumerate()
+                .find_map(|(index, item)| match item {
+                    Pane::Page { id, view, .. } if *id == opener => Some((index, view.as_ref())),
+                    _ => None,
+                });
+        let Some((index, page)) = asking else {
+            return;
+        };
+        let id = self.ids.allocate();
+        let Some(view) = self.pages.open_requested(id, page) else {
+            return;
+        };
+        let opened = Pane::Page {
+            id,
+            view: Box::new(view),
+            control: PageControl::default(),
+        };
+        let strip = self.workspace.strip_mut();
+        // A page asks whenever its scripts like, so one the user is not on must not take the keys away from where they are typing.
+        if index == strip.focused_index() {
+            strip.open(opened);
+        } else {
+            strip.open_right_of(index, opened);
+        }
+        self.dismiss_overlays_off_focus();
+    }
+
     /// Closes the column of the terminal named `pane` when its shell exited, and keeps the column with its last screen when the session was lost.
     ///
     /// A pane no longer in the strip, such as one already closed by the user, is ignored.
@@ -349,8 +393,29 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         else {
             return Flow::Continue;
         };
+        // Closed as the user would close it, because the daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
+        self.close_column(index)
+    }
+
+    /// Closes the column of the page named `pane`, which closed itself.
+    ///
+    /// A pane no longer in the strip, such as one already closed by the user, is ignored.
+    fn page_closed(&mut self, pane: PaneId) -> Flow {
+        // Whoever opened it, because the engine has ended the page already and a column kept for it could only show its last picture.
+        let closed = self
+            .workspace
+            .strip()
+            .items()
+            .position(|item| matches!(item, Pane::Page { id, .. } if *id == pane));
+        match closed {
+            Some(index) => self.close_column(index),
+            None => Flow::Continue,
+        }
+    }
+
+    /// Closes the column at `index`, whose content ended by itself, leaving the focus where it is when another column has it.
+    fn close_column(&mut self, index: usize) -> Flow {
         if let Some(closed) = self.workspace.strip_mut().close(index) {
-            // The daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
             self.release(closed);
         }
         self.dismiss_overlays_off_focus();
@@ -381,7 +446,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 None
             }
             Some(Pane::Page { view, control, .. }) => {
-                control.key(view.as_ref(), stroke);
+                control.key(view.as_ref(), self.browser.as_ref(), stroke);
                 None
             }
             Some(Pane::Dashboard) => chord.and_then(|chord| self.dashboard.key(chord)),
@@ -521,6 +586,7 @@ mod tests {
 
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
+    use crate::app::fake_default_browser::FakeDefaultBrowser;
     use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState, rect, release};
     use crate::app::page_control::Overlay;
     use crate::app::workspace::APP_TITLE;
@@ -637,6 +703,7 @@ mod tests {
             FakeTerminals(Rc::clone(&log)),
             FakePages(Rc::clone(&pages)),
             FakeClipboard(Rc::clone(&clipboard)),
+            Box::new(FakeDefaultBrowser::default()),
             home(),
             here(),
             parked,
@@ -919,6 +986,7 @@ mod tests {
             FakeTerminals(log),
             FakePages(pages),
             FakeClipboard(Rc::default()),
+            Box::new(FakeDefaultBrowser::default()),
             home(),
             here(),
             &[],
@@ -1110,6 +1178,7 @@ mod tests {
             FakeTerminals(Rc::clone(&log)),
             FakePages(pages),
             FakeClipboard(Rc::default()),
+            Box::new(FakeDefaultBrowser::default()),
             home(),
             here,
             &[],
@@ -1164,6 +1233,145 @@ mod tests {
         );
         assert_eq!(app.strip().len(), 2);
         assert_eq!(app.strip().focused_index(), 1);
+    }
+
+    /// The panes in their columns, from left to right, without the dashboard.
+    fn pane_ids(app: &App) -> Vec<PaneId> {
+        app.strip().items().filter_map(Pane::id).collect()
+    }
+
+    #[test]
+    fn a_page_the_focused_page_asks_for_opens_right_of_it_and_takes_the_focus() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        open_page(&mut app);
+        press(&mut app, ALT, "h");
+        let before = pane_ids(&app);
+        let (opener, _) = pages.borrow().opened[0].clone();
+        assert_eq!(
+            app.handle(AppEvent::PageRequested { opener }),
+            Flow::Continue
+        );
+        let [(new, asked)] = pages.borrow().opened_for[..] else {
+            panic!("expected one page to open");
+        };
+        assert_eq!(asked, opener);
+        assert_eq!(pane_ids(&app), vec![before[0], before[1], new, before[2]]);
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(new));
+    }
+
+    #[test]
+    fn a_page_asked_for_out_of_focus_opens_right_of_the_one_that_asked_and_leaves_the_focus() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        press(&mut app, ALT, "c");
+        let before = pane_ids(&app);
+        let (opener, _) = pages.borrow().opened[0].clone();
+        app.handle(AppEvent::PageRequested { opener });
+        let (new, _) = pages.borrow().opened_for[0];
+        assert_eq!(pane_ids(&app), vec![before[0], opener, new, before[2]]);
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(before[2]));
+    }
+
+    #[test]
+    fn a_page_that_opens_for_the_focused_page_clears_its_hints() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        open_hints(&mut app, &pages);
+        let (opener, _) = pages.borrow().opened[0].clone();
+        app.handle(AppEvent::PageRequested { opener });
+        press(&mut app, ALT, "h");
+        assert!(!focused_hints_open(&app));
+    }
+
+    #[test]
+    fn a_page_opened_for_another_can_ask_for_one_itself() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let (opener, _) = pages.borrow().opened[0].clone();
+        app.handle(AppEvent::PageRequested { opener });
+        let (second, _) = pages.borrow().opened_for[0];
+        app.handle(AppEvent::PageRequested { opener: second });
+        let (third, asked) = pages.borrow().opened_for[1];
+        assert_eq!(asked, second);
+        assert_eq!(pane_ids(&app)[1..], [opener, second, third]);
+    }
+
+    #[test]
+    fn a_page_asked_for_that_cannot_open_leaves_the_strip_as_it_was() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        pages.borrow_mut().refuse_next_open = true;
+        let before = pane_ids(&app);
+        let (opener, _) = pages.borrow().opened[0].clone();
+        assert_eq!(
+            app.handle(AppEvent::PageRequested { opener }),
+            Flow::Continue
+        );
+        assert_eq!(pane_ids(&app), before);
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(opener));
+    }
+
+    #[test]
+    fn a_page_asked_for_by_a_column_already_closed_does_not_open() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let (opener, _) = pages.borrow().opened[0].clone();
+        press(&mut app, CMD, "w");
+        app.handle(AppEvent::PageRequested { opener });
+        assert_eq!(pages.borrow().opened_for, vec![]);
+        assert_eq!(app.strip().len(), 2);
+    }
+
+    /// Opens a page and another that it asks for, naming both.
+    fn open_page_with_a_requested_one(app: &mut App, pages: &RefCell<PageLog>) -> (PaneId, PaneId) {
+        open_page(app);
+        let (opener, _) = pages.borrow().opened[0].clone();
+        app.handle(AppEvent::PageRequested { opener });
+        let (requested, _) = pages.borrow().opened_for[0];
+        (opener, requested)
+    }
+
+    #[test]
+    fn a_page_another_asked_for_takes_its_column_along_when_it_closes_itself() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let (opener, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        let flow = app.handle(AppEvent::PageClosed { pane: requested });
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(pages.borrow().closed, vec![requested]);
+        assert_eq!(pane_ids(&app)[1..], [opener]);
+        assert_eq!(app.strip().focused().and_then(Pane::id), Some(opener));
+    }
+
+    #[test]
+    fn a_page_closing_itself_out_of_focus_leaves_the_focus_where_it_is() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let (_, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        press(&mut app, ALT, "c");
+        let focused = app.strip().focused().and_then(Pane::id);
+        app.handle(AppEvent::PageClosed { pane: requested });
+        assert_eq!(pages.borrow().closed, vec![requested]);
+        assert_eq!(app.strip().focused().and_then(Pane::id), focused);
+    }
+
+    #[test]
+    fn a_page_the_user_opened_takes_its_column_along_too() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let (pane, _) = pages.borrow().opened[0].clone();
+        assert_eq!(app.handle(AppEvent::PageClosed { pane }), Flow::Continue);
+        assert_eq!(pages.borrow().closed, vec![pane]);
+        assert_eq!(app.strip().len(), 2);
+    }
+
+    #[test]
+    fn a_page_that_closed_itself_after_its_column_did_changes_nothing() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        let (_, requested) = open_page_with_a_requested_one(&mut app, &pages);
+        press(&mut app, CMD, "w");
+        app.handle(AppEvent::PageClosed { pane: requested });
+        assert_eq!(pages.borrow().closed, vec![requested]);
+        assert_eq!(app.strip().len(), 3);
     }
 
     #[test]
@@ -1340,6 +1548,27 @@ mod tests {
             vec![Call::FindClickables, Call::Click(Point { x: 5.0, y: 10.0 })]
         );
         assert!(!focused_hints_open(&app));
+    }
+
+    #[test]
+    fn gx_shows_the_focused_page_in_the_default_browser() {
+        let pages = Rc::new(RefCell::new(PageLog::default()));
+        let shown = Rc::default();
+        let mut app = StripApp::start(
+            FakeTerminals(Rc::default()),
+            FakePages(Rc::clone(&pages)),
+            FakeClipboard(Rc::default()),
+            Box::new(FakeDefaultBrowser(Rc::clone(&shown))),
+            home(),
+            here(),
+            &[],
+        )
+        .unwrap_or_else(|_| panic!("the fake opens every terminal"));
+        open_page(&mut app);
+        *page_states(&pages)[0].url.borrow_mut() = Some(home());
+        press(&mut app, Modifiers::default(), "g");
+        press(&mut app, Modifiers::default(), "x");
+        assert_eq!(*shown.borrow(), vec![home()]);
     }
 
     #[test]

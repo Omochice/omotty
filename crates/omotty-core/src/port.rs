@@ -3,6 +3,7 @@
 //! Like the domain, nothing here may use egui, winit, felis or tokio, so that the adapters depend on the app rather than the other way around.
 
 pub mod clipboard;
+pub mod default_browser;
 pub mod event;
 pub mod event_sink;
 pub mod pages;

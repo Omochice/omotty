@@ -1,5 +1,6 @@
 //! The one Servo of a window, started for the first page it is asked for.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use omotty_core::domain::pane_id::PaneId;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::pages::{Pages, Url};
 use servo::{
-    Preferences, RenderingContext, Servo, ServoBuilder, UserContentManager, WebViewBuilder,
+    Opts, Preferences, RenderingContext, Servo, ServoBuilder, UserContentManager, WebViewBuilder,
 };
 
 use crate::context::PageContext;
@@ -23,6 +24,8 @@ pub struct Browser {
     /// The window's inner size, which sizes a new page until its column has been laid out.
     size: PhysicalSize<u32>,
     scale_factor: f64,
+    /// Where the pages keep what they remember between starts, if anywhere.
+    directory: Option<PathBuf>,
     // Started on demand, because Servo is slow to start and many windows never show a page.
     engine: Option<Engine>,
 }
@@ -34,10 +37,14 @@ struct Engine {
 }
 
 impl Engine {
-    fn start(waker: &Arc<dyn Fn() + Send + Sync>) -> Self {
+    fn start(waker: &Arc<dyn Fn() + Send + Sync>, directory: Option<PathBuf>) -> Self {
         // A second install fails only because a provider is already in place, which is what is needed.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let servo = ServoBuilder::default()
+            .opts(Opts {
+                config_dir: directory,
+                ..Opts::default()
+            })
             .preferences(Preferences {
                 // A script of GitHub stops at the first of these two that is missing, and the parts of a page it loads later never arrive.
                 // The other experimental preferences stay off, because each turns on an implementation Servo calls partial and no page was seen to need one.
@@ -55,12 +62,20 @@ impl Engine {
 
 impl Browser {
     /// A browser reporting through `events`, whose `waker` is called from any thread when Servo has work for [`Self::spin`].
-    pub fn new(events: Arc<dyn EventSink>, waker: Arc<dyn Fn() + Send + Sync>) -> Self {
+    ///
+    /// Pages keep their cookies and storage in `directory`, which must exist and be writable, and with `None` forget them when the browser is dropped.
+    /// The cookies are written there only as the browser is dropped.
+    pub fn new(
+        events: Arc<dyn EventSink>,
+        waker: Arc<dyn Fn() + Send + Sync>,
+        directory: Option<PathBuf>,
+    ) -> Self {
         Self {
             events,
             waker,
             size: PhysicalSize::new(1, 1),
             scale_factor: 1.0,
+            directory,
             engine: None,
         }
     }
@@ -77,6 +92,40 @@ impl Browser {
             engine.servo.spin_event_loop();
         }
     }
+
+    /// The page of the column `pane`, shown by the webview `builder` makes on `context`.
+    fn build(&self, pane: PaneId, builder: WebViewBuilder, context: Rc<PageContext>) -> WebPage {
+        let shared = Shared::default();
+        let delegate = Delegate {
+            pane,
+            events: Arc::clone(&self.events),
+            shared: shared.clone(),
+        };
+        let webview = builder
+            .hidpi_scale_factor(euclid::Scale::new(self.scale_factor as f32))
+            .delegate(Rc::new(delegate))
+            .build();
+        let size = context.size();
+        WebPage::new(
+            pane,
+            Arc::clone(&self.events),
+            webview,
+            context,
+            shared,
+            size,
+        )
+    }
+}
+
+/// What a new page is painted into, in a window of the inner size `window`.
+///
+/// # Errors
+/// Fails when the OpenGL context cannot be made.
+fn new_context(window: PhysicalSize<u32>) -> anyhow::Result<Rc<PageContext>> {
+    // Servo refuses an empty surface; the first paint resizes it to the column.
+    let size = PhysicalSize::new((window.width / 2).max(1), window.height.max(1));
+    let context = PageContext::new(size).context("create the page's GL context")?;
+    Ok(Rc::new(context))
 }
 
 impl Pages for Browser {
@@ -88,33 +137,30 @@ impl Pages for Browser {
     /// # Errors
     /// Fails when the page's OpenGL context cannot be made.
     fn open(&mut self, pane: PaneId, url: Url) -> anyhow::Result<WebPage> {
-        let waker = &self.waker;
-        let engine = self.engine.get_or_insert_with(|| Engine::start(waker));
-        // Servo refuses an empty surface; the first paint resizes it to the column.
-        let size = PhysicalSize::new((self.size.width / 2).max(1), self.size.height.max(1));
-        let context = Rc::new(PageContext::new(size).context("create the page's GL context")?);
-        let shared = Shared::default();
-        let delegate = Delegate {
-            events: Arc::clone(&self.events),
-            shared: shared.clone(),
-        };
-        let webview = WebViewBuilder::new(
+        let engine = self
+            .engine
+            .get_or_insert_with(|| Engine::start(&self.waker, self.directory.clone()));
+        let context = new_context(self.size)?;
+        let builder = WebViewBuilder::new(
             &engine.servo,
             Rc::clone(&context) as Rc<dyn RenderingContext>,
         )
         .url(url)
-        .hidpi_scale_factor(euclid::Scale::new(self.scale_factor as f32))
-        .delegate(Rc::new(delegate))
-        .user_content_manager(Rc::clone(&engine.content))
-        .build();
-        Ok(WebPage::new(
-            pane,
-            Arc::clone(&self.events),
-            webview,
-            context,
-            shared,
-            size,
-        ))
+        .user_content_manager(Rc::clone(&engine.content));
+        Ok(self.build(pane, builder, context))
+    }
+
+    fn open_requested(&mut self, pane: PaneId, opener: &WebPage) -> Option<WebPage> {
+        let engine = self.engine.as_ref()?;
+        let request = opener.take_requested()?;
+        let context = new_context(self.size)
+            .inspect_err(|err| eprintln!("omotty: open a page another asked for: {err:#}"))
+            .ok()?;
+        // Built from the request rather than from the address, which Servo does not tell, and so that the new page knows its opener.
+        let builder = request
+            .builder(Rc::clone(&context) as Rc<dyn RenderingContext>)
+            .user_content_manager(Rc::clone(&engine.content));
+        Some(self.build(pane, builder, context))
     }
 
     /// Ends `page`, whose webview goes with it.
