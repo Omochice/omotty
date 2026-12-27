@@ -1,4 +1,4 @@
-//! The font and colors terminals are drawn with, read from the felis `config.toml` so that omotty looks like the felis windows beside it.
+//! The font and colors terminals are drawn with, and how their keyboard reads Option, from the felis `config.toml` so that omotty looks like the felis windows beside it.
 
 use std::collections::BTreeMap;
 
@@ -13,10 +13,11 @@ const CLIENT_ID: &str = "omotty";
 /// The font size felis falls back to when the config names none, in logical pixels.
 const DEFAULT_FONT_SIZE_LOGICAL_PX: f32 = 13.0;
 
-/// The font and colors of every terminal in a window.
+/// What the felis config says of every terminal in a window.
 pub struct Look {
     font: FontConfig,
     theme: Theme,
+    option_as_alt: bool,
 }
 
 impl Look {
@@ -35,6 +36,7 @@ impl Look {
         Self {
             font: config.font,
             theme,
+            option_as_alt: config.window.macos_option_as_alt,
         }
     }
 
@@ -78,6 +80,11 @@ impl Look {
     /// The `[width, height]` factors on the cell the font's metrics give.
     pub fn cell_scale(&self) -> [f32; 2] {
         self.font.cell_scale()
+    }
+
+    /// Whether Option on a Mac keyboard is Alt to the programs, rather than the key that picks characters such as `∫`.
+    pub fn option_as_alt(&self) -> bool {
+        self.option_as_alt
     }
 
     /// The colors before any program changes them.
@@ -160,6 +167,7 @@ mod tests {
     fn a_missing_size_falls_back_to_the_default() {
         let look = Look {
             font: FontConfig::default(),
+            option_as_alt: false,
             theme: Theme::default(),
         };
         assert_eq!(look.font_size_logical_px(), DEFAULT_FONT_SIZE_LOGICAL_PX);

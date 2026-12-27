@@ -14,11 +14,12 @@ use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
 use omotty_core::domain::copy_mode::{CopyMode, RowSpan};
+use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
-use omotty_core::domain::pty_keys::{KeyInput, key_bytes};
 use omotty_core::domain::screen_text::ScreenText;
-use omotty_core::port::terminals::{Start, Terminal, Terminals};
+use omotty_core::port::terminals::{PasteTooLong, Start, Terminal, Terminals};
 use omotty_felis::daemon::Daemon;
+use omotty_felis::key_event::AltKey;
 use omotty_felis::screen_text::screen_text;
 use omotty_felis::session::Session;
 
@@ -30,6 +31,7 @@ pub struct TerminalPane {
     session: Session,
     picture: Picture,
     grid: Option<(u16, u16)>,
+    alt: AltKey,
 }
 
 /// What a terminal draws, built from its screen and kept until it is built again.
@@ -56,7 +58,7 @@ pub struct TerminalSpawner {
     pub scale_factor: f32,
     /// The largest texture side the GPU accepts, in pixels.
     pub max_texture_side: usize,
-    /// The font and colors from the felis config.
+    /// What the felis config says of the terminals.
     pub look: Look,
 }
 
@@ -106,6 +108,11 @@ impl Terminals for TerminalSpawner {
                 image_textures: ImageTextures::new(self.egui.clone(), max_side),
             },
             grid: None,
+            alt: if cfg!(target_os = "macos") && !self.look.option_as_alt() {
+                AltKey::Composes
+            } else {
+                AltKey::Modifies
+            },
         })
     }
 
@@ -120,11 +127,12 @@ impl Terminal for TerminalPane {
         self.session.id()
     }
 
-    fn key(&self, input: &KeyInput) {
-        let application_cursor = self.session.shadow().application_cursor();
-        if let Some(bytes) = key_bytes(input, application_cursor) {
-            self.session.send_bytes(bytes);
-        }
+    fn key(&self, stroke: &KeyStroke) {
+        self.session.send_key(stroke, self.alt);
+    }
+
+    fn paste(&self, text: String) -> Result<(), PasteTooLong> {
+        self.session.paste(text)
     }
 
     // The picture is rebuilt here, from the same lock as the text, rather than kept from the last frame, so that output arriving since that frame cannot make the two differ.

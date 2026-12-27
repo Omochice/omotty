@@ -6,14 +6,18 @@ use anyhow::Context as _;
 use felis_client_core::local_socket::resolve_local_socket;
 use felis_client_core::{AttachIntent, ImageShadow, Offer, ShadowScreen, connect_or_spawn_daemon};
 use felis_protocol::MessageKind;
+use felis_protocol::limits::MAX_PASTE_BYTES;
 use felis_protocol::messages::{GridMsg, ImageMsg, InputMsg, RequestedDims, SpawnArgs};
 use felis_transport::{Delivery, Incoming};
+use omotty_core::domain::key_stroke::KeyStroke;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::parked_sessions::{ListedSession, SESSION_TAG, sessions_to_reattach};
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
-use omotty_core::port::terminals::Start;
+use omotty_core::port::terminals::{PasteTooLong, Start};
 use tokio::sync::mpsc;
+
+use crate::key_event::{AltKey, key_event};
 
 /// One felis session attached over its own daemon connection.
 ///
@@ -90,9 +94,24 @@ impl Session {
         lock(&self.mirror.images)
     }
 
-    /// Writes already-encoded bytes into the session's PTY.
-    pub fn send_bytes(&self, bytes: Vec<u8>) {
-        let _ = self.input.send(InputMsg::KeyBytes(bytes));
+    /// Has the daemon write the bytes `stroke` stands for into the session's PTY, with `alt` telling what Alt did to it.
+    // Encoded by the daemon rather than here, because the bytes depend on modes of the terminal that only the daemon follows in full.
+    pub fn send_key(&self, stroke: &KeyStroke, alt: AltKey) {
+        if let Some(event) = key_event(stroke, alt) {
+            let _ = self.input.send(InputMsg::Key(event));
+        }
+    }
+
+    /// Has the daemon write `text` into the session's PTY, between the markers of a paste when the program asked for them.
+    ///
+    /// # Errors
+    /// Fails when `text` is longer than the daemon takes, as it would end the connection over it.
+    pub fn paste(&self, text: String) -> Result<(), PasteTooLong> {
+        if text.len() > MAX_PASTE_BYTES {
+            return Err(PasteTooLong);
+        }
+        let _ = self.input.send(InputMsg::Paste(text.into_bytes()));
+        Ok(())
     }
 
     /// Asks the daemon to resize the session to the given cell grid.

@@ -1,9 +1,9 @@
-//! Turns winit's view of a key going down or up into the toolkit-free values the app routes and a terminal encodes for its PTY.
+//! Turns winit's view of a key going down or up into the toolkit-free values the app routes.
 
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
+use omotty_core::domain::key_input::{Key, KeyInput};
 use omotty_core::domain::key_stroke::{Code, KeyCode, KeyStroke};
-use omotty_core::domain::pty_keys::{Key, KeyInput};
 use winit::event::KeyEvent;
 use winit::keyboard::{
     Key as WinitKey, KeyCode as WinitKeyCode, ModifiersState, NamedKey, PhysicalKey,
@@ -106,13 +106,27 @@ fn pty_key(key: &WinitKey) -> Key {
         WinitKey::Named(NamedKey::PageUp) => Key::PageUp,
         WinitKey::Named(NamedKey::PageDown) => Key::PageDown,
         WinitKey::Named(NamedKey::Delete) => Key::Delete,
+        WinitKey::Named(NamedKey::Insert) => Key::Insert,
         WinitKey::Named(NamedKey::Shift) => Key::Shift,
         WinitKey::Named(NamedKey::Control) => Key::Control,
         WinitKey::Named(NamedKey::Alt) => Key::Alt,
         WinitKey::Named(NamedKey::Super) => Key::Meta,
         WinitKey::Character(text) => Key::Character(text.to_string()),
+        WinitKey::Named(named) => function_key(*named).map_or(Key::Other, Key::F),
         _ => Key::Other,
     }
+}
+
+/// The number of the function key `key` is, if it is one.
+fn function_key(key: NamedKey) -> Option<u8> {
+    use NamedKey::*;
+    // winit names the keys one by one, with nothing to compute the number from.
+    const KEYS: [NamedKey; 35] = [
+        F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13, F14, F15, F16, F17, F18, F19, F20,
+        F21, F22, F23, F24, F25, F26, F27, F28, F29, F30, F31, F32, F33, F34, F35,
+    ];
+    let index = KEYS.iter().position(|&named| named == key)?;
+    u8::try_from(index + 1).ok()
 }
 
 #[cfg(test)]
@@ -142,13 +156,16 @@ mod tests {
     }
 
     #[test]
-    fn navigation_and_modifier_keys_are_named_for_pages() {
+    fn navigation_function_and_modifier_keys_are_named() {
         let cases = [
             (NamedKey::Home, Key::Home),
             (NamedKey::End, Key::End),
             (NamedKey::PageUp, Key::PageUp),
             (NamedKey::PageDown, Key::PageDown),
             (NamedKey::Delete, Key::Delete),
+            (NamedKey::Insert, Key::Insert),
+            (NamedKey::F1, Key::F(1)),
+            (NamedKey::F35, Key::F(35)),
             (NamedKey::Shift, Key::Shift),
             (NamedKey::Control, Key::Control),
             (NamedKey::Alt, Key::Alt),
@@ -163,7 +180,7 @@ mod tests {
     #[test]
     fn a_named_key_the_encoding_does_not_know_is_other() {
         let input = key_input(
-            &WinitKey::Named(NamedKey::F1),
+            &WinitKey::Named(NamedKey::MediaPlayPause),
             None,
             ModifiersState::empty(),
         );

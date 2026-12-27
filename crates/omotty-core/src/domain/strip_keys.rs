@@ -1,3 +1,7 @@
+//! The chords that change the strip of columns.
+
+use crate::domain::bindings::Bindings;
+
 /// The modifier keys held down with a key.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -43,20 +47,19 @@ pub enum StripAction {
     OpenPage,
 }
 
-/// The strip action bound to `chord`, or `None` when the chord belongs to the focused pane.
-pub fn strip_action(chord: Chord<'_>) -> Option<StripAction> {
-    let action = match (chord.modifiers, chord.key) {
-        (ALT, "h") => StripAction::FocusLeft,
-        (ALT, "l") => StripAction::FocusRight,
-        (ALT_SHIFT, "h") => StripAction::MoveLeft,
-        (ALT_SHIFT, "l") => StripAction::MoveRight,
-        (ALT, "f") => StripAction::CycleWidth,
-        (ALT, "c") => StripAction::Open,
-        (ALT, "b") => StripAction::OpenPage,
-        (CMD, "w") => StripAction::Close,
-        _ => return None,
-    };
-    Some(action)
+/// The chords bound to strip actions unless the user says otherwise.
+pub fn strip_bindings() -> Bindings<StripAction> {
+    let bound = |modifiers, key, action| (Chord { modifiers, key }, action);
+    Bindings::new(&[
+        bound(ALT, "h", StripAction::FocusLeft),
+        bound(ALT, "l", StripAction::FocusRight),
+        bound(ALT_SHIFT, "h", StripAction::MoveLeft),
+        bound(ALT_SHIFT, "l", StripAction::MoveRight),
+        bound(ALT, "f", StripAction::CycleWidth),
+        bound(ALT, "c", StripAction::Open),
+        bound(ALT, "b", StripAction::OpenPage),
+        bound(CMD, "w", StripAction::Close),
+    ])
 }
 
 /// Alt held alone, which is what omotty's own chords are pressed with.
@@ -68,9 +71,11 @@ pub(crate) const ALT: Modifiers = Modifiers {
     function: false,
 };
 
-const ALT_SHIFT: Modifiers = Modifiers { shift: true, ..ALT };
+/// Alt and Shift held together.
+pub(crate) const ALT_SHIFT: Modifiers = Modifiers { shift: true, ..ALT };
 
-const CMD: Modifiers = Modifiers {
+/// Command held alone, which macOS applications press their shortcuts with.
+pub(crate) const CMD: Modifiers = Modifiers {
     control: false,
     alt: false,
     shift: false,
@@ -82,23 +87,9 @@ const CMD: Modifiers = Modifiers {
 mod tests {
     use super::*;
 
-    const ALT: Modifiers = Modifiers {
-        control: false,
-        alt: true,
-        shift: false,
-        platform: false,
-        function: false,
-    };
-
-    const ALT_SHIFT: Modifiers = Modifiers { shift: true, ..ALT };
-
-    const CMD: Modifiers = Modifiers {
-        control: false,
-        alt: false,
-        shift: false,
-        platform: true,
-        function: false,
-    };
+    fn asked(chord: Chord<'_>) -> Option<StripAction> {
+        strip_bindings().action(chord)
+    }
 
     fn keystroke(key: &str, modifiers: Modifiers) -> Chord<'_> {
         Chord { modifiers, key }
@@ -106,48 +97,36 @@ mod tests {
 
     #[test]
     fn alt_h_and_l_move_focus() {
-        assert_eq!(
-            strip_action(keystroke("h", ALT)),
-            Some(StripAction::FocusLeft)
-        );
-        assert_eq!(
-            strip_action(keystroke("l", ALT)),
-            Some(StripAction::FocusRight)
-        );
+        assert_eq!(asked(keystroke("h", ALT)), Some(StripAction::FocusLeft));
+        assert_eq!(asked(keystroke("l", ALT)), Some(StripAction::FocusRight));
     }
 
     #[test]
     fn adding_shift_moves_the_column_instead_of_focus() {
         assert_eq!(
-            strip_action(keystroke("h", ALT_SHIFT)),
+            asked(keystroke("h", ALT_SHIFT)),
             Some(StripAction::MoveLeft)
         );
         assert_eq!(
-            strip_action(keystroke("l", ALT_SHIFT)),
+            asked(keystroke("l", ALT_SHIFT)),
             Some(StripAction::MoveRight)
         );
     }
 
     #[test]
     fn alt_c_opens_and_cmd_w_closes_a_column() {
-        assert_eq!(strip_action(keystroke("c", ALT)), Some(StripAction::Open));
-        assert_eq!(strip_action(keystroke("w", CMD)), Some(StripAction::Close));
+        assert_eq!(asked(keystroke("c", ALT)), Some(StripAction::Open));
+        assert_eq!(asked(keystroke("w", CMD)), Some(StripAction::Close));
     }
 
     #[test]
     fn alt_b_opens_a_page() {
-        assert_eq!(
-            strip_action(keystroke("b", ALT)),
-            Some(StripAction::OpenPage)
-        );
+        assert_eq!(asked(keystroke("b", ALT)), Some(StripAction::OpenPage));
     }
 
     #[test]
     fn alt_f_cycles_the_column_width() {
-        assert_eq!(
-            strip_action(keystroke("f", ALT)),
-            Some(StripAction::CycleWidth)
-        );
+        assert_eq!(asked(keystroke("f", ALT)), Some(StripAction::CycleWidth));
     }
 
     #[test]
@@ -172,7 +151,7 @@ mod tests {
             keystroke("w", Modifiers { alt: true, ..CMD }),
         ];
         for case in cases {
-            assert_eq!(strip_action(case), None, "{case:?}");
+            assert_eq!(asked(case), None, "{case:?}");
         }
     }
 }
