@@ -74,6 +74,12 @@ pub(crate) const ALT: Modifiers = Modifiers {
 /// Alt and Shift held together.
 pub(crate) const ALT_SHIFT: Modifiers = Modifiers { shift: true, ..ALT };
 
+/// Shift held alone.
+pub(crate) const SHIFT: Modifiers = Modifiers {
+    alt: false,
+    ..ALT_SHIFT
+};
+
 /// Command held alone, which macOS applications press their shortcuts with.
 pub(crate) const CMD: Modifiers = Modifiers {
     control: false,

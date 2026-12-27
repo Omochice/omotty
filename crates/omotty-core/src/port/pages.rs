@@ -5,8 +5,8 @@ pub use url::Url;
 
 use crate::domain::geometry::Point;
 use crate::domain::key_stroke::KeyStroke;
-pub use crate::domain::page_keys::Scroll;
 use crate::domain::pane_id::PaneId;
+pub use crate::domain::scroll::Scroll;
 
 /// A web page shown in one column.
 ///

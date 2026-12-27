@@ -13,7 +13,7 @@ use felis_protocol::MessageKind;
 use felis_protocol::messages::{
     AttachFailure, GridMsg, ImageMsg, InputMsg, PushMsg, RequestedDims, SpawnArgs,
 };
-use felis_transport::{ClientDriver, Delivery, FrameReader, Incoming};
+use felis_transport::{ClientDriver, Delivery, FrameReader, Incoming, TransportError};
 use omotty_core::domain::parked_sessions::SESSION_TAG;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
@@ -290,6 +290,11 @@ async fn serve(
     let write = async {
         while let Some(msg) = outbox.next().await {
             if let Err(err) = writer.send(&msg).await {
+                // Nothing was written and the connection is as good as before, so only this one request goes unanswered.
+                if let TransportError::MinorTooOld { .. } = err {
+                    eprintln!("omotty: {err}");
+                    continue;
+                }
                 // The daemon says that the shell exited before it closes the connection, so the reader is given time to come across that.
                 tokio::time::sleep(LAST_WORDS).await;
                 return Served::Broken(anyhow::Error::from(err).context("write to the daemon"));

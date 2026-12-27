@@ -3,6 +3,7 @@
 pub mod dashboard;
 pub mod egui_fonts;
 pub mod gpu;
+pub mod hint;
 pub mod image_textures;
 pub mod notice;
 pub mod page;

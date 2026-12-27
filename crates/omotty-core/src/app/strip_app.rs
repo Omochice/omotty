@@ -236,6 +236,16 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         match event {
             AppEvent::Redraw => Flow::Continue,
             AppEvent::SessionEnded { pane, end } => self.session_ended(pane, end),
+            AppEvent::HistoryRead { pane } => {
+                for item in self.workspace.strip_mut().items_mut() {
+                    if let Pane::Terminal { id, view, control } = item
+                        && *id == pane
+                    {
+                        control.history_read(view.as_mut());
+                    }
+                }
+                Flow::Continue
+            }
             AppEvent::Status(StatusEvent::Changed { session, records }) => {
                 self.workspace.record_status(session, records);
                 Flow::Continue
@@ -428,6 +438,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
         let mut typed_into = None;
         let mut reopen = false;
+        let mut follow = None;
         let picked = match self.workspace.strip_mut().focused_mut() {
             Some(Pane::Terminal { view, control, .. }) => {
                 let action = chord.and_then(|chord| self.terminal_keys.action(chord));
@@ -435,11 +446,18 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 typed_into = match pressed {
                     // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.
                     Pressed::Terminal => view.session().filter(|_| reaches_program(&stroke.input)),
-                    // Starting copy mode gives the program nothing, yet setting out to read the terminal says as much as typing into it.
-                    Pressed::EnteredCopyMode | Pressed::Pasted => view.session(),
+                    // Starting copy mode or scrolling gives the program nothing, yet setting out to read the terminal says as much as typing into it.
+                    Pressed::EnteredCopyMode
+                    | Pressed::Pasted
+                    | Pressed::Scrolled
+                    | Pressed::Links => view.session(),
                     Pressed::CopyMode | Pressed::Nowhere => None,
                     Pressed::Reopen => {
                         reopen = true;
+                        None
+                    }
+                    Pressed::Follow(url) => {
+                        follow = Some(url);
                         None
                     }
                 };
@@ -458,6 +476,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
         if reopen {
             self.reopen_focused().map_err(KeyFailed::Terminal)?;
+        }
+        if let Some(url) = follow {
+            self.open_page(url).map_err(KeyFailed::Page)?;
         }
         if let Some(picked) = picked {
             self.workspace
@@ -594,13 +615,15 @@ mod tests {
     use crate::domain::geometry::Point;
     use crate::domain::key_input::{Key, KeyInput};
     use crate::domain::key_stroke::{Code, KeyCode};
+    use crate::domain::links::Link;
     use crate::domain::program_status::{Record, State};
     use crate::domain::screen_text::ScreenText;
     use crate::domain::screen_text::tests::{hard, screen};
+    use crate::domain::scroll::PromptJump;
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
     use crate::port::pages::{ClickablesRequest, Scroll};
-    use crate::port::terminals::{Lost, PasteTooLong};
+    use crate::port::terminals::{History, Lost, PasteTooLong};
 
     /// What the fake terminals were asked to do, shared with the test that drives the app.
     #[derive(Default)]
@@ -611,6 +634,8 @@ mod tests {
         destroyed: Vec<Option<u128>>,
         keys: Vec<KeyInput>,
         pasted: Vec<String>,
+        scrolled: Vec<Scroll>,
+        history: Option<History>,
         refuse_next_open: bool,
         /// What every terminal has on screen when its snapshot is taken.
         screen: ScreenText,
@@ -635,8 +660,24 @@ mod tests {
             Ok(())
         }
 
+        fn scroll(&self, scroll: Scroll) {
+            self.log.borrow_mut().scrolled.push(scroll);
+        }
+
+        fn jump_to_prompt(&self, _jump: PromptJump) {}
+
         fn snapshot(&mut self) -> ScreenText {
             self.log.borrow().screen.clone()
+        }
+
+        fn marked_links(&self) -> Vec<Link> {
+            Vec::new()
+        }
+
+        fn read_history(&self) {}
+
+        fn take_history(&mut self) -> Option<History> {
+            self.log.borrow_mut().history.take()
         }
     }
 
@@ -1674,10 +1715,55 @@ mod tests {
     }
 
     #[test]
+    fn a_history_goes_to_the_copy_mode_of_the_terminal_that_read_it() {
+        let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
+        press(&mut app, ALT, "c");
+        let panes: Vec<PaneId> = log.borrow().opened.iter().map(|(pane, _)| *pane).collect();
+        enter_copy_mode(&mut app, &log);
+        let history = || History {
+            text: screen(12, &[hard("old"), hard("hello world")]),
+            below: 0,
+        };
+        for pane in panes {
+            log.borrow_mut().history = Some(history());
+            app.handle(AppEvent::HistoryRead { pane });
+        }
+        for key in ["k", "v", "e", "y"] {
+            press(&mut app, Modifiers::default(), key);
+        }
+        assert_eq!(clipboard.borrow().copied, vec!["old".to_owned()]);
+    }
+
+    #[test]
+    fn a_link_picked_in_a_terminal_opens_a_page_beside_it() {
+        let (mut app, log, pages) = app_with_pages(&[]);
+        log.borrow_mut().screen = screen(20, &[hard("https://a.example/")]);
+        press(&mut app, ALT, "o");
+        press(&mut app, Modifiers::default(), "a");
+        let opened: Vec<String> = pages
+            .borrow()
+            .opened
+            .iter()
+            .map(|(_, url)| url.to_string())
+            .collect();
+        assert_eq!(opened, ["https://a.example/"]);
+        assert_eq!(app.strip().focused_index(), 2);
+    }
+
+    #[test]
     fn entering_copy_mode_takes_what_a_terminal_finished_off_the_dashboard() {
         let (mut app, log) = app_with(&[]);
         report_status(&mut app, &log, "done");
         enter_copy_mode(&mut app, &log);
+        assert_eq!(shown_state(&mut app), None);
+    }
+
+    #[test]
+    fn scrolling_a_terminal_takes_what_it_finished_off_the_dashboard() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        press(&mut app, ALT, "u");
+        assert_eq!(log.borrow().scrolled, vec![Scroll::HalfPageUp]);
         assert_eq!(shown_state(&mut app), None);
     }
 

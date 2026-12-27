@@ -3,17 +3,17 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::text::{CCursor, CCursorRange};
-use egui::{Color32, FontId, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2, pos2, vec2};
+use egui::{Color32, Pos2, Rect, TextureId, Vec2, pos2, vec2};
 use omotty_core::app::page_control::{Overlay, PageControl, Purpose};
 use omotty_core::domain::hints::HintPicker;
 use omotty_core::domain::pane_id::PaneId;
 use omotty_servo::WebPage;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 
+use crate::ui::hint;
+
 const PROMPT_FILL: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
 const PROMPT_CAPTION: Color32 = Color32::from_rgb(0x8a, 0xb4, 0xf8);
-const HINT_FILL: Color32 = Color32::from_rgb(0xf5, 0xd7, 0x6e);
-const HINT_BORDER: Color32 = Color32::from_rgb(0xa0, 0x80, 0x00);
 
 /// What the prompt painted over a page asks the strip to do, once the panes are no longer borrowed for painting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,16 +237,10 @@ fn paint_hints(
     targets: &[omotty_core::domain::geometry::Rect],
     picker: &HintPicker,
 ) {
-    let font = FontId::monospace(12.0);
     for (index, label) in picker.visible() {
         let target = &targets[index];
         let at = rect.min + vec2(target.left as f32, target.top as f32) / pixels_per_point;
-        let at = at.max(rect.min);
-        let galley = painter.layout_no_wrap(label.to_owned(), font.clone(), Color32::BLACK);
-        let back = Rect::from_min_size(at, galley.size() + vec2(6.0, 2.0));
-        painter.rect_filled(back, 2.0, HINT_FILL);
-        painter.rect_stroke(back, 2.0, Stroke::new(1.0, HINT_BORDER), StrokeKind::Inside);
-        painter.galley(at + vec2(3.0, 1.0), galley, Color32::BLACK);
+        hint::paint(label, painter, at.max(rect.min));
     }
 }
 

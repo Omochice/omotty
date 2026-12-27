@@ -28,9 +28,42 @@ pub fn modifiers(state: ModifiersState) -> Modifiers {
 fn key_name(key: &Key) -> Option<&str> {
     match key {
         Key::Character(text) => Some(text.as_str()),
-        Key::Named(NamedKey::Enter) => Some("enter"),
+        Key::Named(named) => named_key(*named),
         _ => None,
     }
+}
+
+fn named_key(key: NamedKey) -> Option<&'static str> {
+    Some(match key {
+        NamedKey::Enter => "enter",
+        NamedKey::Tab => "tab",
+        NamedKey::Space => "space",
+        NamedKey::Escape => "escape",
+        NamedKey::Backspace => "backspace",
+        NamedKey::Delete => "delete",
+        NamedKey::Insert => "insert",
+        NamedKey::ArrowUp => "up",
+        NamedKey::ArrowDown => "down",
+        NamedKey::ArrowLeft => "left",
+        NamedKey::ArrowRight => "right",
+        NamedKey::Home => "home",
+        NamedKey::End => "end",
+        NamedKey::PageUp => "pageup",
+        NamedKey::PageDown => "pagedown",
+        NamedKey::F1 => "f1",
+        NamedKey::F2 => "f2",
+        NamedKey::F3 => "f3",
+        NamedKey::F4 => "f4",
+        NamedKey::F5 => "f5",
+        NamedKey::F6 => "f6",
+        NamedKey::F7 => "f7",
+        NamedKey::F8 => "f8",
+        NamedKey::F9 => "f9",
+        NamedKey::F10 => "f10",
+        NamedKey::F11 => "f11",
+        NamedKey::F12 => "f12",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -69,17 +102,23 @@ mod tests {
     }
 
     #[test]
-    fn enter_is_named_like_a_chord_key() {
-        let key = Key::Named(NamedKey::Enter);
-        assert_eq!(
-            chord(&key, ModifiersState::empty()).map(|chord| chord.key),
-            Some("enter")
-        );
+    fn a_key_without_a_character_is_named_by_a_word() {
+        for (key, name) in [
+            (NamedKey::Enter, "enter"),
+            (NamedKey::ArrowUp, "up"),
+            (NamedKey::PageDown, "pagedown"),
+            (NamedKey::F12, "f12"),
+        ] {
+            assert_eq!(
+                chord(&Key::Named(key), ModifiersState::empty()).map(|chord| chord.key),
+                Some(name)
+            );
+        }
     }
 
     #[test]
     fn a_key_no_chord_names_makes_no_chord() {
-        let key = Key::Named(NamedKey::ArrowUp);
+        let key = Key::Named(NamedKey::Shift);
         assert_eq!(chord(&key, ModifiersState::CONTROL), None);
     }
 }

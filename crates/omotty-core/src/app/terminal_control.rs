@@ -1,15 +1,18 @@
 //! The keys omotty itself answers to on a terminal, ahead of the PTY.
 
+use crate::app::link_hints::{LinkHints, LinkPick};
 use crate::domain::copy_mode::CopyMode;
 use crate::domain::copy_mode_keys::{CopyCommand, copy_command};
-use crate::domain::key_input::Key;
+use crate::domain::key_input::{Key, reaches_program};
 use crate::domain::key_stroke::KeyStroke;
+use crate::domain::scroll::Scroll;
 use crate::domain::terminal_keys::TerminalAction;
 use crate::port::clipboard::Clipboard;
-use crate::port::terminals::{Lost, PasteTooLong, Terminal};
+use crate::port::pages::Url;
+use crate::port::terminals::{History, Lost, PasteTooLong, Terminal};
 
 /// Where a key press on a terminal went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pressed {
     /// To the terminal, to be written into its PTY.
     Terminal,
@@ -17,8 +20,14 @@ pub enum Pressed {
     EnteredCopyMode,
     /// To copy mode, already under way.
     CopyMode,
+    /// To the labels over the links, which it brought up or narrowed down.
+    Links,
+    /// To the link it picked, which leads here.
+    Follow(Url),
     /// To the terminal, with what the clipboard held.
     Pasted,
+    /// To the terminal, to show what it showed before.
+    Scrolled,
     /// To omotty, asking for a session in place of the one the terminal lost.
     Reopen,
     /// Nowhere, as the terminal has no session to hear of it.
@@ -34,10 +43,19 @@ pub enum TerminalKeyFailed<CE> {
     PasteTooLong,
 }
 
-/// What omotty keeps of one terminal apart from the terminal itself: copy mode, while it is on, and how it lost its session.
+/// What the user reads a terminal with, while its screen is held still.
+#[derive(Debug)]
+pub enum Reading {
+    /// A cursor that selects text to copy.
+    CopyMode(CopyMode),
+    /// Labels over the links.
+    Links(LinkHints),
+}
+
+/// What omotty keeps of one terminal apart from the terminal itself: what the user reads it with, and how it lost its session.
 #[derive(Debug, Default)]
 pub struct TerminalControl {
-    copy_mode: Option<CopyMode>,
+    reading: Option<Reading>,
     lost: Option<Lost>,
 }
 
@@ -55,32 +73,22 @@ impl TerminalControl {
         stroke: &KeyStroke,
         clipboard: &mut C,
     ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
-        let Some(copy_mode) = &mut self.copy_mode else {
-            return Ok(match action {
-                Some(TerminalAction::CopyMode) => {
-                    self.copy_mode = Some(CopyMode::new(terminal.snapshot()));
-                    Pressed::EnteredCopyMode
-                }
-                _ if self.lost.is_some() => {
-                    if stroke.input.key == Key::Enter {
-                        Pressed::Reopen
-                    } else {
-                        Pressed::Nowhere
+        let copy_mode = match &mut self.reading {
+            Some(Reading::CopyMode(copy_mode)) => copy_mode,
+            Some(Reading::Links(hints)) => {
+                return Ok(match hints.press(&stroke.input) {
+                    LinkPick::Narrowed => Pressed::Links,
+                    LinkPick::Chosen(url) => {
+                        self.leave();
+                        Pressed::Follow(url)
                     }
-                }
-                Some(TerminalAction::Paste) => {
-                    if let Some(text) = clipboard.paste().map_err(TerminalKeyFailed::Clipboard)? {
-                        terminal
-                            .paste(text)
-                            .map_err(|PasteTooLong| TerminalKeyFailed::PasteTooLong)?;
+                    LinkPick::Closed => {
+                        self.leave();
+                        Pressed::Links
                     }
-                    Pressed::Pasted
-                }
-                None => {
-                    terminal.key(stroke);
-                    Pressed::Terminal
-                }
-            });
+                });
+            }
+            None => return self.act(terminal, action, stroke, clipboard),
         };
         match copy_command(&stroke.input) {
             Some(CopyCommand::Go(motion)) => copy_mode.go(motion),
@@ -101,9 +109,79 @@ impl TerminalControl {
         Ok(Pressed::CopyMode)
     }
 
-    /// Leaves copy mode, or does nothing when it is off.
+    /// Does what a key press asks for while the terminal is not being read.
+    fn act<C: Clipboard>(
+        &mut self,
+        terminal: &mut impl Terminal,
+        action: Option<TerminalAction>,
+        stroke: &KeyStroke,
+        clipboard: &mut C,
+    ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
+        Ok(match action {
+            Some(TerminalAction::CopyMode) => {
+                self.reading = Some(Reading::CopyMode(CopyMode::new(terminal.snapshot())));
+                terminal.read_history();
+                Pressed::EnteredCopyMode
+            }
+            Some(TerminalAction::Links) => {
+                let screen = terminal.snapshot();
+                self.reading =
+                    LinkHints::over(&screen, terminal.marked_links()).map(Reading::Links);
+                Pressed::Links
+            }
+            _ if self.lost.is_some() => {
+                if stroke.input.key == Key::Enter {
+                    Pressed::Reopen
+                } else {
+                    Pressed::Nowhere
+                }
+            }
+            Some(TerminalAction::Paste) => {
+                if let Some(text) = clipboard.paste().map_err(TerminalKeyFailed::Clipboard)? {
+                    terminal.scroll(Scroll::Bottom);
+                    terminal
+                        .paste(text)
+                        .map_err(|PasteTooLong| TerminalKeyFailed::PasteTooLong)?;
+                }
+                Pressed::Pasted
+            }
+            Some(TerminalAction::Scroll(scroll)) => {
+                terminal.scroll(scroll);
+                Pressed::Scrolled
+            }
+            Some(TerminalAction::JumpToPrompt(jump)) => {
+                terminal.jump_to_prompt(jump);
+                Pressed::Scrolled
+            }
+            None => {
+                // What the program makes of the key shows at the bottom, and typing blindly into a terminal scrolled away from it is how commands get run by accident.
+                if reaches_program(&stroke.input) {
+                    terminal.scroll(Scroll::Bottom);
+                }
+                terminal.key(stroke);
+                Pressed::Terminal
+            }
+        })
+    }
+
+    /// Lets go of what the user reads the terminal with, if anything.
     pub fn leave(&mut self) {
-        self.copy_mode = None;
+        self.reading = None;
+    }
+
+    /// Has copy mode go on over the history `terminal` read for it.
+    pub fn history_read(&mut self, terminal: &mut impl Terminal) {
+        // The one read for an earlier copy mode may arrive first and serves as well, and the one after it is left alone, as the cursor would have to be found in it all over again.
+        if self.copy_mode().is_some_and(CopyMode::is_whole) {
+            return;
+        }
+        // Taken even when copy mode was left meanwhile, as the terminal would hold on to it otherwise.
+        let history = terminal.take_history();
+        if let (Some(Reading::CopyMode(copy_mode)), Some(History { text, below })) =
+            (&mut self.reading, history)
+        {
+            copy_mode.widen(text, below);
+        }
     }
 
     /// Notes that the terminal lost its session, whose last screen it goes on showing.
@@ -126,31 +204,46 @@ impl TerminalControl {
         })
     }
 
-    /// Copy mode while it is on, for the UI to draw its cursor and selection.
+    /// What the user reads the terminal with, for the UI to draw over the screen held still, or `None` while the terminal follows its program.
+    pub fn reading(&self) -> Option<&Reading> {
+        self.reading.as_ref()
+    }
+
+    /// Copy mode while it is on.
     pub fn copy_mode(&self) -> Option<&CopyMode> {
-        self.copy_mode.as_ref()
+        match &self.reading {
+            Some(Reading::CopyMode(copy_mode)) => Some(copy_mode),
+            _ => None,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
-    use crate::domain::copy_mode::RowSpan;
     use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::{Code, KeyCode};
-    use crate::domain::screen_text::ScreenText;
+    use crate::domain::links::Link;
     use crate::domain::screen_text::tests::{at, hard, screen};
+    use crate::domain::screen_text::{RowSpan, ScreenText};
+    use crate::domain::scroll::PromptJump;
     use crate::domain::strip_keys::{ALT, CMD, Modifiers};
+    use crate::port::terminals::History;
 
     #[derive(Default)]
     struct FakeTerminal {
         screen: ScreenText,
         keys: RefCell<Vec<KeyInput>>,
         pasted: RefCell<Vec<String>>,
+        scrolled: RefCell<Vec<Scroll>>,
+        jumped: RefCell<Vec<PromptJump>>,
+        marked: Vec<Link>,
+        history: Option<History>,
+        reads: Cell<usize>,
         full: bool,
     }
 
@@ -171,8 +264,28 @@ mod tests {
             Ok(())
         }
 
+        fn scroll(&self, scroll: Scroll) {
+            self.scrolled.borrow_mut().push(scroll);
+        }
+
+        fn jump_to_prompt(&self, jump: PromptJump) {
+            self.jumped.borrow_mut().push(jump);
+        }
+
         fn snapshot(&mut self) -> ScreenText {
             self.screen.clone()
+        }
+
+        fn marked_links(&self) -> Vec<Link> {
+            self.marked.clone()
+        }
+
+        fn read_history(&self) {
+            self.reads.set(self.reads.get() + 1);
+        }
+
+        fn take_history(&mut self) -> Option<History> {
+            self.history.take()
         }
     }
 
@@ -289,6 +402,81 @@ mod tests {
         assert_eq!(rig.cursor(), None);
     }
 
+    /// The history "old", "foo bar" and so on, whose screen is [`two_rows`].
+    fn history() -> History {
+        let mut text = screen(12, &[hard("old")]);
+        text.rows.extend(two_rows().rows);
+        History { text, below: 0 }
+    }
+
+    #[test]
+    fn copy_mode_goes_on_over_the_history_once_it_is_read() {
+        let mut rig = rig(two_rows());
+        rig.enter();
+        assert_eq!(rig.terminal.reads.get(), 1);
+        rig.terminal.history = Some(history());
+        rig.control.history_read(&mut rig.terminal);
+        rig.type_keys("kk0vey");
+        assert_eq!(rig.copied(), vec!["old".to_owned()]);
+    }
+
+    #[test]
+    fn a_history_read_for_an_earlier_copy_mode_is_not_followed_by_another() {
+        let mut rig = rig(two_rows());
+        rig.enter();
+        rig.terminal.history = Some(history());
+        rig.control.history_read(&mut rig.terminal);
+        rig.terminal.history = Some(history());
+        rig.control.history_read(&mut rig.terminal);
+        assert!(rig.terminal.history.is_some());
+        assert_eq!(rig.control.copy_mode().map(CopyMode::top), Some(1));
+    }
+
+    #[test]
+    fn a_history_arriving_after_copy_mode_was_left_changes_nothing() {
+        let mut rig = rig(two_rows());
+        rig.terminal.history = Some(history());
+        rig.control.history_read(&mut rig.terminal);
+        assert!(rig.control.copy_mode().is_none());
+        assert!(rig.terminal.history.is_none());
+    }
+
+    #[test]
+    fn a_link_is_picked_by_its_label_and_its_keys_stay_out_of_the_terminal() {
+        let mut rig = rig(screen(40, &[hard("http://a.example/ http://b.example/")]));
+        rig.terminal.marked = vec![Link {
+            url: Url::parse("https://c.example/").unwrap(),
+            spans: vec![RowSpan {
+                row: 0,
+                first: 38,
+                last: 39,
+            }],
+        }];
+        let links = Some(TerminalAction::Links);
+        assert_eq!(rig.press(links, &typed("o", ALT)), Ok(Pressed::Links));
+        let Some(Reading::Links(hints)) = rig.control.reading() else {
+            panic!("no links are labelled");
+        };
+        assert_eq!(hints.labels().count(), 3);
+        let picked = rig.press(None, &typed("d", Modifiers::default()));
+        let url = Url::parse("https://c.example/").unwrap();
+        assert_eq!(picked, Ok(Pressed::Follow(url)));
+        assert!(rig.control.reading().is_none());
+        assert!(rig.terminal.keys.borrow().is_empty());
+    }
+
+    #[test]
+    fn labels_go_away_with_a_key_of_none_and_do_not_come_up_without_links() {
+        let mut rig = rig(screen(20, &[hard("http://a.example/")]));
+        let links = Some(TerminalAction::Links);
+        let _ = rig.press(links, &typed("o", ALT));
+        assert_eq!(rig.press(None, &escape()), Ok(Pressed::Links));
+        assert!(rig.control.reading().is_none());
+        rig.terminal.screen = two_rows();
+        assert_eq!(rig.press(links, &typed("o", ALT)), Ok(Pressed::Links));
+        assert!(rig.control.reading().is_none());
+    }
+
     #[test]
     fn paste_gives_the_terminal_what_the_clipboard_holds_instead_of_the_key() {
         let mut rig = rig(two_rows());
@@ -306,6 +494,45 @@ mod tests {
         assert_eq!(pressed, Ok(Pressed::Pasted));
         assert!(rig.terminal.pasted.borrow().is_empty());
         assert!(rig.terminal.keys.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_bound_chord_scrolls_the_terminal_instead_of_reaching_the_program() {
+        let mut rig = rig(two_rows());
+        let up = Some(TerminalAction::Scroll(Scroll::HalfPageUp));
+        assert_eq!(rig.press(up, &typed("u", ALT)), Ok(Pressed::Scrolled));
+        assert_eq!(*rig.terminal.scrolled.borrow(), vec![Scroll::HalfPageUp]);
+        assert!(rig.terminal.keys.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_bound_chord_jumps_to_another_prompt() {
+        let mut rig = rig(two_rows());
+        let previous = Some(TerminalAction::JumpToPrompt(PromptJump::Previous));
+        assert_eq!(rig.press(previous, &typed("k", CMD)), Ok(Pressed::Scrolled));
+        assert_eq!(*rig.terminal.jumped.borrow(), vec![PromptJump::Previous]);
+    }
+
+    #[test]
+    fn typing_and_pasting_go_back_to_the_bottom() {
+        let mut rig = rig(two_rows());
+        let _ = rig.press(None, &typed("a", Modifiers::default()));
+        assert_eq!(*rig.terminal.scrolled.borrow(), vec![Scroll::Bottom]);
+        rig.clipboard.borrow_mut().holds = Some("ls".to_owned());
+        let _ = rig.press(Some(TerminalAction::Paste), &typed("v", CMD));
+        assert_eq!(*rig.terminal.scrolled.borrow(), vec![Scroll::Bottom; 2]);
+    }
+
+    #[test]
+    fn a_modifier_pressed_alone_leaves_a_scrolled_terminal_where_it_is() {
+        let mut rig = rig(two_rows());
+        let shift = KeyInput {
+            key: Key::Shift,
+            text: None,
+            modifiers: Modifiers::default(),
+        };
+        let _ = rig.press(None, &shift);
+        assert!(rig.terminal.scrolled.borrow().is_empty());
     }
 
     #[test]
@@ -360,6 +587,8 @@ mod tests {
             rig.press(Some(TerminalAction::Paste), &typed("v", CMD)),
             Ok(Pressed::Nowhere)
         );
+        let up = Some(TerminalAction::Scroll(Scroll::StepUp));
+        assert_eq!(rig.press(up, &typed("k", ALT)), Ok(Pressed::Nowhere));
         assert_eq!(rig.press(None, &enter_key()), Ok(Pressed::Reopen));
         assert!(rig.terminal.keys.borrow().is_empty());
         assert!(rig.terminal.pasted.borrow().is_empty());

@@ -9,6 +9,17 @@ pub struct Position {
     pub col: usize,
 }
 
+/// Columns `first` to `last` of one row, both included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowSpan {
+    /// The row, from the top of the screen.
+    pub row: usize,
+    /// The leftmost column.
+    pub first: usize,
+    /// The rightmost column.
+    pub last: usize,
+}
+
 /// What one cell holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextCell {
@@ -20,18 +31,49 @@ pub enum TextCell {
     Spacer,
 }
 
+impl TextCell {
+    fn is_space(&self) -> bool {
+        match self {
+            Self::Blank => true,
+            Self::Char(text) => text == " ",
+            Self::Spacer => false,
+        }
+    }
+}
+
 /// One row of cells.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextRow {
-    /// The cells from the left edge.
+    /// The cells from the left edge to the last one written to, as whatever is right of that is blank.
     pub cells: Vec<TextCell>,
     /// Whether the row goes on from the row above because the text ran past the edge, rather than starting after a line break.
     pub continued: bool,
 }
 
+impl TextRow {
+    /// Whether the row reads as `other` does, whichever of their spaces were written and whichever only passed over.
+    // A tab passes over cells, and a daemon that is asked for the row again answers with spaces in their place.
+    pub fn reads_as(&self, other: &Self) -> bool {
+        let (here, there) = (self.text(), other.text());
+        here.len() == there.len()
+            && here
+                .iter()
+                .zip(there)
+                .all(|(here, there)| here == there || (here.is_space() && there.is_space()))
+    }
+
+    fn text(&self) -> &[TextCell] {
+        let end = self.cells.iter().rposition(|cell| !cell.is_space());
+        &self.cells[..end.map_or(0, |last| last + 1)]
+    }
+}
+
 /// The cells of a screen and where the cursor was among them.
+// Only the cells written to are kept, as thousands of rows are read at a time and most end long before the edge.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScreenText {
+    /// How many cells wide every row is.
+    pub cols: usize,
     /// The rows from the top.
     pub rows: Vec<TextRow>,
     /// Where the terminal's cursor was.
@@ -41,12 +83,13 @@ pub struct ScreenText {
 impl ScreenText {
     /// The cell at `at`, or `None` outside the text.
     pub fn cell(&self, at: Position) -> Option<&TextCell> {
-        self.rows.get(at.row)?.cells.get(at.col)
+        let row = self.rows.get(at.row)?;
+        (at.col < self.cols).then(|| row.cells.get(at.col).unwrap_or(&TextCell::Blank))
     }
 
     /// How many cells wide `row` is, or 0 for a row outside the text.
     pub fn width(&self, row: usize) -> usize {
-        self.rows.get(row).map_or(0, |row| row.cells.len())
+        if row < self.rows.len() { self.cols } else { 0 }
     }
 
     /// Whether `row` goes on into the row below it without a line break.
@@ -73,8 +116,8 @@ impl ScreenText {
 pub(crate) mod tests {
     use super::*;
 
-    /// A row holding `text` and then blanks up to `width` cells, where a character wider than one column also takes a spacer and a space is a space that was written.
-    fn cells(text: &str, width: usize) -> Vec<TextCell> {
+    /// The cells holding `text`, where a character wider than one column also takes a spacer and a space is a space that was written.
+    fn cells(text: &str) -> Vec<TextCell> {
         let mut cells = Vec::new();
         for character in text.chars() {
             cells.push(TextCell::Char(character.to_string()));
@@ -82,7 +125,6 @@ pub(crate) mod tests {
                 cells.push(TextCell::Spacer);
             }
         }
-        cells.resize(width.max(cells.len()), TextCell::Blank);
         cells
     }
 
@@ -104,14 +146,17 @@ pub(crate) mod tests {
 
     /// A screen `width` cells wide holding `rows`, with the cursor at its top-left cell.
     pub(crate) fn screen(width: usize, rows: &[(&str, bool)]) -> ScreenText {
+        let rows: Vec<TextRow> = rows
+            .iter()
+            .map(|&(text, continued)| TextRow {
+                cells: cells(text),
+                continued,
+            })
+            .collect();
+        let longest = rows.iter().map(|row| row.cells.len()).max();
         ScreenText {
-            rows: rows
-                .iter()
-                .map(|&(text, continued)| TextRow {
-                    cells: cells(text, width),
-                    continued,
-                })
-                .collect(),
+            cols: width.max(longest.unwrap_or(0)),
+            rows,
             cursor: Position::default(),
         }
     }
@@ -134,7 +179,37 @@ pub(crate) mod tests {
         let text = screen(2, &[hard("ab")]);
         assert_eq!(text.char_span(at(5, 7)), (7, 7));
         assert_eq!(text.cell(at(0, 2)), None);
+        assert_eq!(text.cell(at(1, 0)), None);
         assert_eq!(text.width(1), 0);
+    }
+
+    #[test]
+    fn a_cell_right_of_the_text_is_blank() {
+        let text = screen(4, &[hard("ab")]);
+        assert_eq!(text.cell(at(0, 3)), Some(&TextCell::Blank));
+        assert_eq!(text.width(0), 4);
+    }
+
+    #[test]
+    fn rows_read_the_same_whatever_spaces_end_them() {
+        let text = screen(6, &[hard("a b"), hard("a b  "), hard("a  b"), hard("")]);
+        assert!(text.rows[0].reads_as(&text.rows[1]));
+        assert!(!text.rows[0].reads_as(&text.rows[2]));
+        assert!(text.rows[3].reads_as(&TextRow {
+            cells: Vec::new(),
+            continued: true
+        }));
+    }
+
+    #[test]
+    fn cells_a_tab_passed_over_read_as_the_spaces_they_are_sent_again_as() {
+        let mut passed_over = screen(6, &[hard("a  b")]).rows.remove(0);
+        passed_over.cells[1] = TextCell::Blank;
+        passed_over.cells[2] = TextCell::Blank;
+        let sent_again = &screen(6, &[hard("a  b")]).rows[0];
+        assert!(passed_over.reads_as(sent_again));
+        assert!(!passed_over.reads_as(&screen(6, &[hard("a-b")]).rows[0]));
+        assert!(!passed_over.reads_as(&screen(6, &[hard("a  c")]).rows[0]));
     }
 
     #[test]

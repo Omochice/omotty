@@ -5,6 +5,7 @@ egui = { version = "0.38", default-features = false, features = ["bytemuck", "de
 egui-wgpu = { version = "0.38", default-features = false }
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard"] }
 felis-client-core = "0.4.0"
+felis-grid = "0.4.0"
 felis-protocol = "0.3.0"
 felis-render-core = "0.4.0"
 felis-shaping = "0.3.0"

@@ -1,21 +1,6 @@
 //! The Vim-like keys a page answers to while nothing on it takes text, in the manner of Surfingkeys.
 
-/// How far a page is asked to scroll, in steps the page sizes itself, because only it knows its height and its CSS pixel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scroll {
-    /// Down by one step, as `j` does.
-    StepDown,
-    /// Up by one step, as `k` does.
-    StepUp,
-    /// Down by half the page's height.
-    HalfPageDown,
-    /// Up by half the page's height.
-    HalfPageUp,
-    /// To the top.
-    Top,
-    /// To the bottom.
-    Bottom,
-}
+use crate::domain::scroll::Scroll;
 
 /// What a key sequence asks of a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
