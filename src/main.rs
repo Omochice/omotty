@@ -144,6 +144,7 @@ impl App {
         );
         let gpu = Gpu::new(window.clone(), look.translucent())?;
         let opacity = look.opacity();
+        let lines_per_notch = look.lines_per_notch();
         let egui = egui::Context::default();
         egui.set_fonts(egui_fonts::definitions(look.family()));
         // A blinking cursor would need a redraw on a timer, which the event loop only does when something asks.
@@ -222,7 +223,7 @@ impl App {
             egui,
             egui_input,
             app,
-            strip: StripView::new(opacity),
+            strip: StripView::new(opacity, lines_per_notch),
             opacity,
             modifiers: ModifiersState::default(),
             title: APP_TITLE.to_owned(),
@@ -307,18 +308,21 @@ impl ApplicationHandler<UserEvent> for App {
         self.shut_down(event_loop);
     }
 
-    // The loop sleeps until something happens, so it has to be told when a notice is to go away.
+    // The loop sleeps until something happens, so it has to be told when a notice is to go away or a held selection to scroll on.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(running) = &mut self.running else {
             return;
         };
+        let now = Instant::now();
+        let scrolled = running.strip.tick(&mut running.app, now);
         let notice = running.app.notice_mut();
-        if notice.expire(Instant::now()) {
+        if notice.expire(now) || scrolled {
             running.window.request_redraw();
         }
+        let until = notice.until().into_iter().chain(running.strip.until());
         event_loop.set_control_flow(
-            notice
-                .until()
+            until
+                .min()
                 .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
         );
     }
@@ -371,15 +375,40 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
-                running.strip.pointer_moved(&running.app, position);
+                if running
+                    .strip
+                    .pointer_moved(&mut running.app, position, running.modifiers)
+                {
+                    running.window.request_redraw();
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                running
-                    .strip
-                    .mouse_button(&mut running.app, state.is_pressed(), button);
+                running.strip.mouse_button(
+                    &mut running.app,
+                    state.is_pressed(),
+                    button,
+                    running.modifiers,
+                );
                 running.window.request_redraw();
             }
-            WindowEvent::MouseWheel { delta, .. } => running.strip.wheel(&running.app, delta),
+            WindowEvent::MouseWheel { delta, .. } => {
+                if running
+                    .strip
+                    .wheel(&mut running.app, delta, running.modifiers)
+                {
+                    running.window.request_redraw();
+                }
+            }
+            // Sent once for every file, and without the place it was dropped at.
+            // The pointer was last heard of before the drag began, so the focus says better which terminal is meant.
+            WindowEvent::DroppedFile(path) => {
+                if path
+                    .to_str()
+                    .is_some_and(|path| running.app.drop_file(path))
+                {
+                    running.window.request_redraw();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 match key(&mut running.app, &event, running.modifiers) {
                     Ok(Flow::Continue) => running.window.request_redraw(),

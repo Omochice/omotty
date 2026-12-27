@@ -60,6 +60,13 @@ impl Dashboard {
         None
     }
 
+    /// Selects the row of the column named `key`, as long as it is still listed.
+    pub fn select(&mut self, key: PaneId) {
+        if let Some(index) = self.rows.iter().position(|row| row.key == key) {
+            self.selection.select(index);
+        }
+    }
+
     /// The rows from top to bottom.
     pub fn rows(&self) -> &[Row] {
         &self.rows
@@ -345,6 +352,17 @@ mod tests {
         dashboard.key(plain("j"));
         dashboard.set_rows(rows_of(&[first, third]));
         assert_eq!(dashboard.key(plain("enter")), Some(third));
+    }
+
+    #[test]
+    fn a_row_is_selected_by_its_terminal_unless_that_is_no_longer_listed() {
+        let mut ids = PaneIds::default();
+        let [first, second, closed] = std::array::from_fn(|_| ids.allocate());
+        let mut dashboard = dashboard_of(&[first, second]);
+        dashboard.select(second);
+        assert_eq!(dashboard.selected(), Some(1));
+        dashboard.select(closed);
+        assert_eq!(dashboard.selected(), Some(1));
     }
 
     #[test]

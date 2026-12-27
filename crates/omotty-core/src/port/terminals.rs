@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::domain::font_size::FontSize;
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::links::Link;
+use crate::domain::mouse_report::MouseReport;
 use crate::domain::pane_id::PaneId;
 use crate::domain::screen_text::ScreenText;
 use crate::domain::scroll::{PromptJump, Scroll};
@@ -68,13 +69,44 @@ pub struct History {
     pub below: usize,
 }
 
+/// What the program in a terminal has made of the terminal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modes {
+    /// Whether it draws on the alternate screen, which keeps nothing of what it showed before.
+    pub alternate_screen: bool,
+    /// Whether it asked to be told of the mouse.
+    pub mouse: bool,
+}
+
+/// A key that scrolls in pagers and editors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PagerKey {
+    /// The up arrow.
+    LineUp,
+    /// The down arrow.
+    LineDown,
+    /// Page Up.
+    PageUp,
+    /// Page Down.
+    PageDown,
+}
+
 /// A terminal shown in one column.
 pub trait Terminal {
     /// The daemon's id for the session shown, once the daemon has created it or attached to it.
     fn session(&self) -> Option<u128>;
 
+    /// What the program has made of the terminal, as far as is known by now.
+    fn modes(&self) -> Modes;
+
     /// Writes the bytes a key press stands for into the PTY.
     fn key(&self, stroke: &KeyStroke);
+
+    /// Presses `key` for the user, `times` times.
+    fn press_pager_key(&self, key: PagerKey, times: u32);
+
+    /// Tells the program what the mouse did, as far as it asked to hear of that.
+    fn report_mouse(&self, report: MouseReport);
 
     /// Gives `text` to the program as pasted rather than typed, which programs that care are told of.
     ///
@@ -86,6 +118,9 @@ pub trait Terminal {
     ///
     /// A scrolled terminal stays where it is while the program goes on writing, and only scrolling to the bottom has it follow the program again.
     fn scroll(&self, scroll: Scroll);
+
+    /// Scrolls by `lines`, up into what the terminal showed before when positive and back down when negative, as [`Self::scroll`] does.
+    fn scroll_lines(&self, lines: i32);
 
     /// Scrolls to another prompt of the shell, or stays when there is none that way or the shell does not tell where its prompts are.
     fn jump_to_prompt(&self, jump: PromptJump);

@@ -1,4 +1,4 @@
-//! The font and colors terminals are drawn with, and how their keyboard reads Option, from the felis `config.toml` so that omotty looks like the felis windows beside it.
+//! The font and colors terminals are drawn with, and how their keyboard reads Option and how far the wheel scrolls them, from the felis `config.toml` so that omotty looks like the felis windows beside it.
 
 use std::collections::BTreeMap;
 
@@ -28,6 +28,7 @@ pub struct Look {
     opacity: f32,
     blur: bool,
     programs_copy: bool,
+    lines_per_notch: f64,
 }
 
 impl Look {
@@ -54,6 +55,7 @@ impl Look {
                 .blur
                 .unwrap_or(config.window.backdrop == Backdrop::Blur),
             programs_copy: config.clipboard.osc_52.writes_to_system(),
+            lines_per_notch: config.mouse.clamped_scroll_multiplier(),
         }
     }
 
@@ -122,6 +124,10 @@ impl Look {
     /// Whether what a program copies goes on the system clipboard.
     pub fn programs_copy(&self) -> bool {
         self.programs_copy
+    }
+    /// How many lines a notch of the wheel scrolls.
+    pub fn lines_per_notch(&self) -> f64 {
+        self.lines_per_notch
     }
 
     /// The colors before any program changes them.
@@ -207,6 +213,7 @@ mod tests {
             opacity: 1.0,
             blur: false,
             programs_copy: false,
+            lines_per_notch: 3.0,
             theme: Theme::default(),
         }
     }

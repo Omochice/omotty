@@ -1,15 +1,15 @@
-//! Where things are on a page, in device pixels from the page's top-left corner.
+//! Where things are, in device pixels from the top-left corner of the page or the window they are in.
 
-/// A position on a page.
+/// A position.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
-    /// Pixels right of the page's left edge.
+    /// Pixels right of the left edge.
     pub x: f64,
-    /// Pixels below the page's top edge.
+    /// Pixels below the top edge.
     pub y: f64,
 }
 
-/// An axis-aligned rectangle on a page.
+/// An axis-aligned rectangle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
     /// The left edge.
@@ -30,6 +30,12 @@ impl Rect {
             y: self.top + self.height / 2.0,
         }
     }
+
+    /// Whether `at` is in the rectangle, whose far edges are out of it.
+    pub fn contains(&self, at: Point) -> bool {
+        let inside = |at: f64, from: f64, extent: f64| from <= at && at < from + extent;
+        inside(at.x, self.left, self.width) && inside(at.y, self.top, self.height)
+    }
 }
 
 #[cfg(test)]
@@ -45,5 +51,25 @@ mod tests {
             height: 40.0,
         };
         assert_eq!(rect.center(), Point { x: 25.0, y: 40.0 });
+    }
+
+    #[test]
+    fn a_rectangle_contains_its_near_edges_and_not_its_far_ones() {
+        let rect = Rect {
+            left: 10.0,
+            top: 20.0,
+            width: 30.0,
+            height: 40.0,
+        };
+        for (x, y, inside) in [
+            (10.0, 20.0, true),
+            (39.9, 59.9, true),
+            (40.0, 30.0, false),
+            (20.0, 60.0, false),
+            (9.9, 30.0, false),
+            (20.0, 19.9, false),
+        ] {
+            assert_eq!(rect.contains(Point { x, y }), inside, "{x}, {y}");
+        }
     }
 }
