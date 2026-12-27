@@ -2,6 +2,7 @@
 
 pub mod backdrop;
 pub mod dashboard;
+pub mod egui_context;
 pub mod egui_fonts;
 pub mod finder;
 pub mod gpu;
