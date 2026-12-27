@@ -37,17 +37,15 @@ impl Daemon {
 
     /// The ids of the sessions omotty left running in the daemon when it last quit, oldest first.
     ///
-    /// Blocks until the daemon answers or gives up waiting on it; a failure is logged and leaves no session to reattach.
-    // A daemon that cannot be listed costs only the old sessions, so the app still starts with a new terminal.
-    pub fn parked_sessions(&self) -> Vec<u128> {
-        let listing = self.runtime.block_on(async {
+    /// Blocks until the daemon answers or gives up waiting on it.
+    ///
+    /// # Errors
+    /// Fails when the daemon cannot be reached or does not answer in time.
+    pub fn parked_sessions(&self) -> anyhow::Result<Vec<u128>> {
+        self.runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(2), session::parked_sessions())
                 .await
-                .map_err(|_| anyhow::anyhow!("the daemon did not answer in time"))
-        });
-        listing.and_then(|listed| listed).unwrap_or_else(|err| {
-            eprintln!("omotty: reattach the old sessions: {err:#}");
-            Vec::new()
+                .map_err(|_| anyhow::anyhow!("the daemon did not answer in time"))?
         })
     }
 

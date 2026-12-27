@@ -3,33 +3,42 @@
 use std::collections::BTreeMap;
 
 use felis_client_core::EffectiveConfig;
-use felis_client_core::config::{FontConfig, FontStyleConfig};
+use felis_client_core::config::{Backdrop, FontConfig, FontStyleConfig};
 use felis_render_core::palette::{Theme, ThemeConfig};
 use felis_shaping::{AxisSetting, FaceSpec, FontStack, ShapingError, StyleFaces};
+use omotty_core::domain::font_size::FontSize;
 
 /// The name omotty reads its `[client.omotty]` overrides of the felis config under.
 const CLIENT_ID: &str = "omotty";
 
-/// The font size felis falls back to when the config names none, in logical pixels.
-const DEFAULT_FONT_SIZE_LOGICAL_PX: f32 = 13.0;
+/// What omotty's own settings say of the window in place of the felis config, where they say anything.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WindowSettings {
+    /// How opaque the backgrounds are, from 0 to 1.
+    pub opacity: Option<f32>,
+    /// Whether what shows through is blurred.
+    pub blur: Option<bool>,
+}
 
 /// What the felis config says of every terminal in a window.
 pub struct Look {
     font: FontConfig,
     theme: Theme,
     option_as_alt: bool,
+    opacity: f32,
+    blur: bool,
 }
 
 impl Look {
-    /// Reads the felis config, or felis's own defaults when it is missing or unusable.
-    pub fn load() -> Self {
+    /// Reads the felis config, or felis's own defaults when it is missing or unusable, with `window` over it.
+    pub fn load(window: WindowSettings) -> Self {
         let config = EffectiveConfig::load(CLIENT_ID);
         let theme = Theme::from_config(&ThemeConfig {
             fg: config.theme.foreground,
             bg: config.theme.background,
             palette: config.theme.palette.into_overrides(),
             cursor: config.cursor.color,
-            // Left out because the window is opaque, so a translucent default background would only darken it.
+            // Kept out of the theme and in `opacity`, because felis also draws text in the background color, on inverted cells and under the cursor, and that text is to stay solid.
             background_opacity: None,
             minimum_contrast: Some(config.theme.minimum_contrast),
         });
@@ -37,6 +46,12 @@ impl Look {
             font: config.font,
             theme,
             option_as_alt: config.window.macos_option_as_alt,
+            opacity: window
+                .opacity
+                .unwrap_or_else(|| config.window.clamped_opacity()),
+            blur: window
+                .blur
+                .unwrap_or(config.window.backdrop == Backdrop::Blur),
         }
     }
 
@@ -70,11 +85,11 @@ impl Look {
         self.font.family.as_deref()
     }
 
-    /// The font size, in logical pixels.
-    pub fn font_size_logical_px(&self) -> f32 {
+    /// The configured font size, or `None` when the config names none that can be used.
+    pub fn font_size(&self) -> Option<FontSize> {
         self.font
             .sanitized_font_size_logical_px()
-            .unwrap_or(DEFAULT_FONT_SIZE_LOGICAL_PX)
+            .map(FontSize::new)
     }
 
     /// The `[width, height]` factors on the cell the font's metrics give.
@@ -85,6 +100,21 @@ impl Look {
     /// Whether Option on a Mac keyboard is Alt to the programs, rather than the key that picks characters such as `∫`.
     pub fn option_as_alt(&self) -> bool {
         self.option_as_alt
+    }
+
+    /// How opaque the backgrounds of the window are, from 0 to 1.
+    pub fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
+    /// Whether anything behind the window shows through it.
+    pub fn translucent(&self) -> bool {
+        self.opacity < 1.0
+    }
+
+    /// Whether what shows through the window is blurred.
+    pub fn blurred(&self) -> bool {
+        self.blur && self.translucent()
     }
 
     /// The colors before any program changes them.
@@ -163,13 +193,42 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_missing_size_falls_back_to_the_default() {
-        let look = Look {
+    fn plain() -> Look {
+        Look {
             font: FontConfig::default(),
             option_as_alt: false,
+            opacity: 1.0,
+            blur: false,
             theme: Theme::default(),
+        }
+    }
+
+    #[test]
+    fn the_font_size_is_the_configured_one_if_there_is_any() {
+        assert_eq!(plain().font_size(), None);
+        let look = Look {
+            font: FontConfig {
+                size_px: Some(16.0),
+                ..FontConfig::default()
+            },
+            ..plain()
         };
-        assert_eq!(look.font_size_logical_px(), DEFAULT_FONT_SIZE_LOGICAL_PX);
+        assert_eq!(look.font_size(), Some(FontSize::new(16.0)));
+    }
+
+    #[test]
+    fn an_opaque_window_blurs_nothing() {
+        let blur = Look {
+            blur: true,
+            ..plain()
+        };
+        assert!(!blur.translucent());
+        assert!(!blur.blurred());
+        let look = Look {
+            opacity: 0.9,
+            ..blur
+        };
+        assert!(look.translucent());
+        assert!(look.blurred());
     }
 }

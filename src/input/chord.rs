@@ -1,7 +1,9 @@
 //! Turns winit's view of a key press into the toolkit-free chord the strip rules match on.
 
 use omotty_core::domain::strip_keys::{Chord, Modifiers};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, ModifiersState};
+
+use crate::input::key_input::pty_key;
 
 /// The chord `key` makes with the modifiers in `state`, or `None` for a key no chord names.
 ///
@@ -28,46 +30,14 @@ pub fn modifiers(state: ModifiersState) -> Modifiers {
 fn key_name(key: &Key) -> Option<&str> {
     match key {
         Key::Character(text) => Some(text.as_str()),
-        Key::Named(named) => named_key(*named),
-        _ => None,
+        key => pty_key(key).name(),
     }
-}
-
-fn named_key(key: NamedKey) -> Option<&'static str> {
-    Some(match key {
-        NamedKey::Enter => "enter",
-        NamedKey::Tab => "tab",
-        NamedKey::Space => "space",
-        NamedKey::Escape => "escape",
-        NamedKey::Backspace => "backspace",
-        NamedKey::Delete => "delete",
-        NamedKey::Insert => "insert",
-        NamedKey::ArrowUp => "up",
-        NamedKey::ArrowDown => "down",
-        NamedKey::ArrowLeft => "left",
-        NamedKey::ArrowRight => "right",
-        NamedKey::Home => "home",
-        NamedKey::End => "end",
-        NamedKey::PageUp => "pageup",
-        NamedKey::PageDown => "pagedown",
-        NamedKey::F1 => "f1",
-        NamedKey::F2 => "f2",
-        NamedKey::F3 => "f3",
-        NamedKey::F4 => "f4",
-        NamedKey::F5 => "f5",
-        NamedKey::F6 => "f6",
-        NamedKey::F7 => "f7",
-        NamedKey::F8 => "f8",
-        NamedKey::F9 => "f9",
-        NamedKey::F10 => "f10",
-        NamedKey::F11 => "f11",
-        NamedKey::F12 => "f12",
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
 mod tests {
+    use winit::keyboard::NamedKey;
+
     use super::*;
 
     fn character(text: &str) -> Key {
@@ -102,15 +72,16 @@ mod tests {
     }
 
     #[test]
-    fn a_key_without_a_character_is_named_by_a_word() {
-        for (key, name) in [
+    fn a_key_that_types_no_text_goes_by_its_name() {
+        for (named, name) in [
             (NamedKey::Enter, "enter"),
             (NamedKey::ArrowUp, "up"),
-            (NamedKey::PageDown, "pagedown"),
-            (NamedKey::F12, "f12"),
+            (NamedKey::Space, "space"),
+            (NamedKey::F5, "f5"),
         ] {
+            let key = Key::Named(named);
             assert_eq!(
-                chord(&Key::Named(key), ModifiersState::empty()).map(|chord| chord.key),
+                chord(&key, ModifiersState::empty()).map(|chord| chord.key),
                 Some(name)
             );
         }
@@ -119,6 +90,6 @@ mod tests {
     #[test]
     fn a_key_no_chord_names_makes_no_chord() {
         let key = Key::Named(NamedKey::Shift);
-        assert_eq!(chord(&key, ModifiersState::CONTROL), None);
+        assert_eq!(chord(&key, ModifiersState::SHIFT), None);
     }
 }

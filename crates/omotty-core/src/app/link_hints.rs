@@ -48,7 +48,7 @@ impl LinkHints {
     /// Takes one key press.
     pub fn press(&mut self, input: &KeyInput) -> LinkPick {
         let typed = match &input.key {
-            Key::Shift | Key::Control | Key::Alt | Key::Meta => return LinkPick::Narrowed,
+            key if key.is_modifier() => return LinkPick::Narrowed,
             Key::Character(text) => text.chars().next(),
             _ => None,
         };

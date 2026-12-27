@@ -12,6 +12,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 
 use crate::ui::hint;
 
+const EMPTY: Color32 = Color32::from_rgb(0x03, 0x03, 0x03);
 const PROMPT_FILL: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
 const PROMPT_CAPTION: Color32 = Color32::from_rgb(0x8a, 0xb4, 0xf8);
 
@@ -91,6 +92,8 @@ impl PageViews {
         let view = self.0.entry(pane).or_default();
         view.rect_px = Some(rect_px);
         view.prompt_px = None;
+        // Pages are opaque even where they show nothing, such as before their first frame.
+        painter.rect_filled(rect, 0.0, EMPTY);
         if let Some((_, id)) = view.texture {
             // OpenGL writes rows bottom first, so the top of the page is at the bottom of the texture.
             let flipped = Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0));

@@ -1,6 +1,7 @@
 //! The keys omotty itself answers to on a terminal, ahead of the PTY.
 
 use crate::app::link_hints::{LinkHints, LinkPick};
+use crate::domain::bindings::Bindings;
 use crate::domain::copy_mode::CopyMode;
 use crate::domain::copy_mode_keys::{CopyCommand, copy_command};
 use crate::domain::key_input::{Key, reaches_program};
@@ -60,7 +61,7 @@ pub struct TerminalControl {
 }
 
 impl TerminalControl {
-    /// Does what a key press asks for: `action` when its chord is bound to one, the copy-mode command it stands for while copy mode is on, and otherwise whatever `terminal` makes of it.
+    /// Does what a key press asks for: `action` when its chord is bound to one, the command it stands for by `copy_keys` while copy mode is on, and otherwise whatever `terminal` makes of it.
     ///
     /// While copy mode is on, or once the session is lost, no key reaches `terminal`.
     ///
@@ -70,6 +71,7 @@ impl TerminalControl {
         &mut self,
         terminal: &mut impl Terminal,
         action: Option<TerminalAction>,
+        copy_keys: &Bindings<CopyCommand>,
         stroke: &KeyStroke,
         clipboard: &mut C,
     ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
@@ -90,7 +92,7 @@ impl TerminalControl {
             }
             None => return self.act(terminal, action, stroke, clipboard),
         };
-        match copy_command(&stroke.input) {
+        match copy_command(copy_keys, &stroke.input) {
             Some(CopyCommand::Go(motion)) => copy_mode.go(motion),
             Some(CopyCommand::Select(kind)) => copy_mode.toggle_selection(kind),
             Some(CopyCommand::Copy) => {
@@ -225,6 +227,8 @@ mod tests {
 
     use super::*;
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
+    use crate::domain::copy_mode_keys::copy_bindings;
+    use crate::domain::font_size::FontSize;
     use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::links::Link;
@@ -287,6 +291,8 @@ mod tests {
         fn take_history(&mut self) -> Option<History> {
             self.history.take()
         }
+
+        fn set_font_size(&mut self, _: FontSize) {}
     }
 
     struct Rig {
@@ -329,8 +335,13 @@ mod tests {
                 pressed: true,
                 repeat: false,
             };
-            self.control
-                .key(&mut self.terminal, action, &stroke, &mut clipboard)
+            self.control.key(
+                &mut self.terminal,
+                action,
+                &copy_bindings(),
+                &stroke,
+                &mut clipboard,
+            )
         }
 
         /// Presses the keys typing each character of `keys` in turn, Shift held for a capital or a symbol.

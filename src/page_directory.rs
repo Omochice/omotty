@@ -1,11 +1,12 @@
 //! Where on this machine the pages keep what they remember between starts.
 
-use std::ffi::OsString;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use anyhow::Context as _;
+
+use crate::xdg;
 
 /// The user alone, because the cookies in the directory log whoever reads them in as the user.
 const PRIVATE: u32 = 0o700;
@@ -15,19 +16,15 @@ const PRIVATE: u32 = 0o700;
 /// # Errors
 /// Fails when no home directory is known, or when the directory cannot be created or belongs to someone else.
 pub fn prepare() -> anyhow::Result<PathBuf> {
-    let directory = location(std::env::var_os("XDG_DATA_HOME"), std::env::home_dir())
-        .context("find the home directory")?;
+    let directory = xdg::base(
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::home_dir(),
+        ".local/share",
+    )
+    .context("find the home directory")?
+    .join("omotty/pages");
     make_private(&directory).with_context(|| format!("prepare {}", directory.display()))?;
     Ok(directory)
-}
-
-fn location(data_home: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
-    let data_home = data_home
-        .map(PathBuf::from)
-        // The XDG base directory specification has a relative path ignored.
-        .filter(|path| path.is_absolute())
-        .or_else(|| Some(home?.join(".local/share")))?;
-    Some(data_home.join("omotty/pages"))
 }
 
 /// Creates `directory` for the user alone, or takes it back from others when it exists.
@@ -44,10 +41,6 @@ fn make_private(directory: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn at(data_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-        location(data_home.map(OsString::from), home.map(PathBuf::from))
-    }
 
     /// A path of its own under the temporary directory, removed with everything in it at the end of the test.
     struct Scratch(PathBuf);
@@ -68,30 +61,6 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
-    #[test]
-    fn the_directory_is_under_the_data_home() {
-        assert_eq!(
-            at(Some("/data"), Some("/home/me")),
-            Some(PathBuf::from("/data/omotty/pages"))
-        );
-    }
-
-    #[test]
-    fn without_a_usable_data_home_the_directory_is_under_the_home() {
-        for data_home in [None, Some(""), Some("relative")] {
-            assert_eq!(
-                at(data_home, Some("/home/me")),
-                Some(PathBuf::from("/home/me/.local/share/omotty/pages")),
-                "{data_home:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn without_any_home_there_is_no_directory() {
-        assert_eq!(at(None, None), None);
     }
 
     #[test]

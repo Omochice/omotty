@@ -9,7 +9,8 @@ use crate::domain::geometry::Rect;
 use crate::domain::hints::{HintPicker, Pick};
 use crate::domain::key_input::Key;
 use crate::domain::key_stroke::{KeyCode, KeyStroke};
-use crate::domain::page_keys::{KeyOutcome, PageCommand, PageKeys};
+use crate::domain::page_keys::{PageCommand, PageKeys};
+use crate::domain::sequences::{Sequences, Typed};
 use crate::port::default_browser::DefaultBrowser;
 use crate::port::pages::{ClickablesRequest, Page};
 
@@ -60,9 +61,15 @@ pub struct PageControl {
 impl PageControl {
     /// Runs the command a key completes, or hands the key to `page` when it belongs there.
     ///
-    /// `browser` is where a command shows the page outside the app.
+    /// `bound` says which keys ask for which command, and `browser` is where a command shows the page outside the app.
     /// A release reaches the page only when its press did, so that the page sees every key it saw go down go up, and no other.
-    pub fn key(&mut self, page: &impl Page, browser: &dyn DefaultBrowser, stroke: &KeyStroke) {
+    pub fn key(
+        &mut self,
+        page: &impl Page,
+        browser: &dyn DefaultBrowser,
+        bound: &Sequences<PageCommand>,
+        stroke: &KeyStroke,
+    ) {
         if !stroke.pressed {
             if self.forwarded.remove(&stroke.code) {
                 page.key(stroke);
@@ -100,10 +107,10 @@ impl PageControl {
                 return;
             }
         };
-        match self.keys.press(typed) {
-            KeyOutcome::Command(command) => self.run(page, browser, command),
-            KeyOutcome::Pending => {}
-            KeyOutcome::Unbound => self.forward(page, stroke),
+        match self.keys.press(bound, typed) {
+            Typed::Complete(command) => self.run(page, browser, command),
+            Typed::Begun => {}
+            Typed::Unbound => self.forward(page, stroke),
         }
     }
 
@@ -230,6 +237,7 @@ mod tests {
     use crate::domain::geometry::Point;
     use crate::domain::key_input::KeyInput;
     use crate::domain::key_stroke::Code;
+    use crate::domain::page_keys::page_sequences;
     use crate::domain::pane_id::PaneIds;
     use crate::domain::scroll::Scroll;
     use crate::domain::strip_keys::Modifiers;
@@ -265,7 +273,8 @@ mod tests {
 
     impl Rig {
         fn key(&mut self, stroke: &KeyStroke) {
-            self.control.key(&self.page, &self.browser, stroke);
+            self.control
+                .key(&self.page, &self.browser, &page_sequences(), stroke);
         }
 
         fn type_text(&mut self, text: &str) {

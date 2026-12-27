@@ -1,6 +1,8 @@
 //! The chords that change the strip of columns.
 
+use crate::domain::action_name::name_actions;
 use crate::domain::bindings::Bindings;
+use crate::domain::font_size::FontSizeChange;
 
 /// The modifier keys held down with a key.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -22,11 +24,11 @@ pub struct Modifiers {
 pub struct Chord<'a> {
     /// The modifier keys held down.
     pub modifiers: Modifiers,
-    /// The key's name with modifiers left out, such as `"h"` for Alt-Shift-H.
+    /// The text the key types with modifiers left out, such as `"h"` for Alt-Shift-H, or its [`crate::domain::key_input::Key::name`].
     pub key: &'a str,
 }
 
-/// A change to the column strip that a keystroke asks for.
+/// A change to the column strip, or to all terminals in it, that a keystroke asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StripAction {
     /// Asks for [`crate::domain::strip::Strip::focus_left`].
@@ -45,7 +47,23 @@ pub enum StripAction {
     CycleWidth,
     /// Asks for a page to be opened with [`crate::domain::strip::Strip::open`].
     OpenPage,
+    /// Asks for the text of every terminal in another size.
+    FontSize(FontSizeChange),
 }
+
+name_actions!(StripAction {
+    FocusLeft => "focus-left",
+    FocusRight => "focus-right",
+    MoveLeft => "move-left",
+    MoveRight => "move-right",
+    Open => "open-terminal",
+    OpenPage => "open-page",
+    Close => "close",
+    CycleWidth => "cycle-width",
+    FontSize(FontSizeChange::Larger) => "font-larger",
+    FontSize(FontSizeChange::Smaller) => "font-smaller",
+    FontSize(FontSizeChange::Reset) => "font-reset",
+});
 
 /// The chords bound to strip actions unless the user says otherwise.
 pub fn strip_bindings() -> Bindings<StripAction> {
@@ -59,8 +77,17 @@ pub fn strip_bindings() -> Bindings<StripAction> {
         bound(ALT, "c", StripAction::Open),
         bound(ALT, "b", StripAction::OpenPage),
         bound(CMD, "w", StripAction::Close),
+        // A chord names its key without Shift, so the plus sign is on another key for each layout: the equals sign on American keyboards, where people leave Shift out too, and the semicolon on Japanese ones.
+        bound(CMD, "=", LARGER),
+        bound(CMD_SHIFT, "=", LARGER),
+        bound(CMD_SHIFT, ";", LARGER),
+        bound(CMD, "+", LARGER),
+        bound(CMD, "-", StripAction::FontSize(FontSizeChange::Smaller)),
+        bound(CMD, "0", StripAction::FontSize(FontSizeChange::Reset)),
     ])
 }
+
+const LARGER: StripAction = StripAction::FontSize(FontSizeChange::Larger);
 
 /// Alt held alone, which is what omotty's own chords are pressed with.
 pub(crate) const ALT: Modifiers = Modifiers {
@@ -88,6 +115,9 @@ pub(crate) const CMD: Modifiers = Modifiers {
     platform: true,
     function: false,
 };
+
+/// Command and Shift held together.
+const CMD_SHIFT: Modifiers = Modifiers { shift: true, ..CMD };
 
 #[cfg(test)]
 mod tests {
@@ -133,6 +163,25 @@ mod tests {
     #[test]
     fn alt_f_cycles_the_column_width() {
         assert_eq!(asked(keystroke("f", ALT)), Some(StripAction::CycleWidth));
+    }
+
+    #[test]
+    fn cmd_with_plus_minus_and_zero_change_the_font_size() {
+        let changes = [
+            ("=", CMD, FontSizeChange::Larger),
+            ("=", CMD_SHIFT, FontSizeChange::Larger),
+            (";", CMD_SHIFT, FontSizeChange::Larger),
+            ("+", CMD, FontSizeChange::Larger),
+            ("-", CMD, FontSizeChange::Smaller),
+            ("0", CMD, FontSizeChange::Reset),
+        ];
+        for (key, modifiers, change) in changes {
+            assert_eq!(
+                asked(keystroke(key, modifiers)),
+                Some(StripAction::FontSize(change)),
+                "{key}"
+            );
+        }
     }
 
     #[test]
