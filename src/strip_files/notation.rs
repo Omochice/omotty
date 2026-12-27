@@ -9,6 +9,7 @@
 //!     { "width": "half", "shows": { "page": "https://example.com/" } }
 //!   ],
 //!   "focused": 1,
+//!   "drop-down": { "session": "0190…" },
 //!   "closing": []
 //! }
 //! ```
@@ -35,6 +36,9 @@ struct StripText {
     version: u32,
     columns: Vec<ColumnText>,
     focused: usize,
+    /// Missing in the files of a version of omotty without one.
+    #[serde(default, rename = "drop-down", skip_serializing_if = "Option::is_none")]
+    drop_down: Option<TerminalText>,
     closing: Vec<String>,
 }
 
@@ -91,6 +95,7 @@ pub fn text(strip: &SavedStrip) -> String {
         version: VERSION,
         columns: columns.collect(),
         focused: strip.focused,
+        drop_down: strip.drop_down.as_ref().map(terminal_text),
         closing: strip.closing.iter().copied().map(session_text).collect(),
     };
     serde_json::to_string_pretty(&written).expect("it holds nothing but text and numbers")
@@ -130,6 +135,7 @@ pub fn strip(text: &str) -> anyhow::Result<SavedStrip> {
             .map(column)
             .collect::<anyhow::Result<_>>()?,
         focused: written.focused,
+        drop_down: written.drop_down.map(terminal).transpose()?,
         closing: written
             .closing
             .iter()
@@ -148,15 +154,19 @@ fn column(written: ColumnText) -> anyhow::Result<Column<SavedPane>> {
         },
         item: match written.shows {
             PaneText::Dashboard => SavedPane::Dashboard,
-            PaneText::Terminal(terminal) => SavedPane::Terminal(SavedTerminal {
-                session: session(&terminal.session)?,
-                command: terminal.command.map(command).transpose()?,
-                directory: terminal.directory,
-            }),
+            PaneText::Terminal(written) => SavedPane::Terminal(terminal(written)?),
             PaneText::Page(address) => SavedPane::Page(
                 Url::parse(&address).with_context(|| format!("{address} is no address"))?,
             ),
         },
+    })
+}
+
+fn terminal(written: TerminalText) -> anyhow::Result<SavedTerminal> {
+    Ok(SavedTerminal {
+        session: session(&written.session)?,
+        command: written.command.map(command).transpose()?,
+        directory: written.directory,
     })
 }
 
@@ -199,6 +209,7 @@ mod tests {
                 ),
             ],
             focused: 2,
+            drop_down: Some(SavedTerminal::of(8)),
             closing: vec![1],
         }
     }
@@ -206,6 +217,16 @@ mod tests {
     #[test]
     fn a_strip_is_read_as_it_was_written() {
         assert_eq!(strip(&text(&every_kind())).unwrap(), every_kind());
+    }
+
+    #[test]
+    fn a_strip_without_a_terminal_over_it_is_read_as_one() {
+        let without = SavedStrip {
+            drop_down: None,
+            ..every_kind()
+        };
+        assert!(!text(&without).contains("drop-down"));
+        assert_eq!(strip(&text(&without)).unwrap(), without);
     }
 
     #[test]

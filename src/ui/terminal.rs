@@ -370,6 +370,11 @@ impl TerminalPane {
         changed
     }
 
+    /// The color of the background where no program colored it, as if nothing showed through it.
+    pub fn background(&self) -> Color32 {
+        linear(self.picture.theme.bg)
+    }
+
     /// Where the cells are once the terminal is painted into `rect`, given in points and already fitted with [`Self::fit`].
     pub fn cells(&self, rect: Rect, pixels_per_point: f32) -> CellGrid {
         let origin = origin_px(rect, pixels_per_point);

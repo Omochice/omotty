@@ -7,6 +7,7 @@ pub mod closed_columns;
 pub mod column_finder;
 pub mod copying;
 pub mod dashboard;
+pub mod drop_down;
 #[cfg(test)]
 mod fake_clipboard;
 #[cfg(test)]

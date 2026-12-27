@@ -667,6 +667,49 @@ mod tests {
         assert_eq!(rig.focused(), 2);
     }
 
+    /// Brings up the terminal over the columns and paints it over the upper half of them, and returns its name.
+    fn drop_down(rig: &mut Rig) -> PaneId {
+        rig.key("t", ALT);
+        let pane = *rig.log.borrow().opened.last().unwrap();
+        let shows = Shows::Terminal {
+            pane,
+            grid: grid(2.0),
+        };
+        let column = rect(0.0, 0.0, 400.0, 50.0);
+        rig.pointer.areas.insert(0, Area { column, shows });
+        pane
+    }
+
+    #[test]
+    fn a_click_on_the_terminal_over_the_columns_leaves_it_there() {
+        let mut rig = rig();
+        drop_down(&mut rig);
+        rig.click_at(SECOND, 30.0);
+        assert!(rig.app.drop_down().is_some());
+        assert_eq!(rig.focused(), 3);
+    }
+
+    #[test]
+    fn a_click_on_a_column_puts_the_terminal_over_it_away() {
+        let mut rig = rig();
+        drop_down(&mut rig);
+        rig.click_at(SECOND, 80.0);
+        assert!(rig.app.drop_down().is_none());
+        assert_eq!(rig.focused(), 2);
+    }
+
+    #[test]
+    fn a_file_is_dropped_into_the_terminal_over_the_columns() {
+        let mut rig = rig();
+        let pane = drop_down(&mut rig);
+        assert!(rig.app.drop_file("/tmp/a"));
+        let log = rig.log.borrow();
+        assert_eq!(
+            log.calls.last(),
+            Some(&(pane, Call::Paste("/tmp/a ".to_owned())))
+        );
+    }
+
     #[test]
     fn a_click_on_the_dashboard_is_a_visit_to_go_back_from() {
         let mut rig = rig();

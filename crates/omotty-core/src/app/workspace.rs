@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::app::drop_down::DropDown;
 use crate::domain::program_status::{Record, Reports, Summary};
 use crate::domain::strip::Strip;
 use crate::domain::working_dir::{self, CwdChange, Locality};
@@ -42,11 +43,12 @@ pub enum CloseRequest {
     Quit,
 }
 
-/// The panes of one workspace in their strip, with what their sessions reported.
+/// The panes of one workspace, in their strip and over it, with what their sessions reported.
 ///
 /// Generic over the pane so the rules here hold without a window to draw in.
 pub struct Workspace<P> {
     strip: Strip<P>,
+    drop_down: DropDown<P>,
     statuses: HashMap<u128, Reports>,
     directories: HashMap<u128, Directory>,
 }
@@ -63,6 +65,7 @@ impl<P> Workspace<P> {
     pub fn new(dashboard: P) -> Self {
         Self {
             strip: Strip::new(dashboard),
+            drop_down: DropDown::default(),
             statuses: HashMap::new(),
             directories: HashMap::new(),
         }
@@ -76,6 +79,48 @@ impl<P> Workspace<P> {
     /// The panes in their columns, for rearranging them.
     pub fn strip_mut(&mut self) -> &mut Strip<P> {
         &mut self.strip
+    }
+
+    /// The pane over the columns.
+    pub fn drop_down(&self) -> &DropDown<P> {
+        &self.drop_down
+    }
+
+    /// The pane over the columns, for bringing it up and putting it away.
+    pub fn drop_down_mut(&mut self) -> &mut DropDown<P> {
+        &mut self.drop_down
+    }
+
+    /// The pane the keys go to: the one over the columns while it is in sight, and that of the focused column otherwise.
+    pub fn focused(&self) -> Option<&P> {
+        self.drop_down.shown().or_else(|| self.strip.focused())
+    }
+
+    /// The pane the keys go to, for handing it one.
+    pub fn focused_mut(&mut self) -> Option<&mut P> {
+        self.drop_down
+            .shown_mut()
+            .or_else(|| self.strip.focused_mut())
+    }
+
+    /// Every pane but the one the keys go to.
+    pub fn unfocused_mut(&mut self) -> impl Iterator<Item = &mut P> {
+        let covered = self.drop_down.shown().is_some();
+        let focused = (!covered).then_some(self.strip.focused_index());
+        let columns = self.strip.items_mut().enumerate();
+        columns
+            .filter_map(move |(index, pane)| (Some(index) != focused).then_some(pane))
+            .chain(self.drop_down.held_mut().filter(|_| !covered))
+    }
+
+    /// Every pane, in sight or not.
+    pub fn panes(&self) -> impl Iterator<Item = &P> {
+        self.strip.items().chain(self.drop_down.held())
+    }
+
+    /// Every pane, in sight or not, for changing them in place.
+    pub fn panes_mut(&mut self) -> impl Iterator<Item = &mut P> {
+        self.strip.items_mut().chain(self.drop_down.held_mut())
     }
 
     /// Keeps `records` as everything `session` reports now, and returns the status it is shown with when that is news.
@@ -129,18 +174,19 @@ impl<P> Workspace<P> {
         self.directories.get(&session)?.local.as_deref()
     }
 
-    /// Focuses the first pane matching `wanted`, telling whether there was one.
+    /// Focuses the first column whose pane matches `wanted`, putting away the pane over the columns, and tells whether there was one.
     pub fn focus_where(&mut self, wanted: impl Fn(&P) -> bool) -> bool {
         let Some(index) = self.strip.items().position(wanted) else {
             return false;
         };
         self.strip.focus(index);
+        self.drop_down.put_away();
         true
     }
 
     /// The window title for the focused pane.
     pub fn title(&self, facts: impl Fn(&P) -> Facts) -> String {
-        let title = match self.strip.focused().map(facts) {
+        let title = match self.focused().map(facts) {
             Some(Facts::Terminal { session }) => session.and_then(|id| self.label(id)).cloned(),
             Some(Facts::Page { title }) => title,
             Some(Facts::Dashboard) | None => None,
@@ -168,7 +214,7 @@ impl<P> Workspace<P> {
     /// What closing the focused pane comes to.
     pub fn close_request(&self, facts: impl Fn(&P) -> Facts) -> CloseRequest {
         // The dashboard belongs to the workspace, so it goes only with the workspace, once it is all that is left.
-        match self.strip.focused().map(facts) {
+        match self.focused().map(facts) {
             Some(Facts::Dashboard) if self.strip.len() == 1 => CloseRequest::Quit,
             Some(Facts::Dashboard) => CloseRequest::Keep,
             _ => CloseRequest::Close,

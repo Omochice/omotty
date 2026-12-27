@@ -21,6 +21,15 @@ pub enum Opening {
     Page(Url),
 }
 
+/// What a window starts with.
+#[derive(Debug, Clone)]
+pub struct Beginning {
+    /// The columns, always with the dashboard among them.
+    pub columns: Strip<Opening>,
+    /// The terminal over the columns, which is out of sight at first.
+    pub drop_down: Option<SavedTerminal>,
+}
+
 /// What becomes of a session a strip names.
 enum Fate {
     ComesBack,
@@ -30,12 +39,12 @@ enum Fate {
     LeftOut,
 }
 
-/// The columns to start with: those of the strips recalled, as they were, and right of them the sessions an earlier window left behind without a place.
+/// What to start with: the columns of the strips recalled, as they were, and right of them the sessions an earlier window left behind without a place.
 ///
 /// `sessions` is everything the daemon has, or `None` when it could not be asked.
 /// A shell the daemon no longer has is replaced by a new one in the same directory, while a command is left for the user to run again.
-/// The strip always has the dashboard, and nothing else when nothing is left to come back to.
-pub fn columns(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Strip<Opening> {
+/// There is nothing but the dashboard when nothing is left to come back to.
+pub fn beginning(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Beginning {
     let elsewhere: HashSet<u128> = recalled.elsewhere.into_iter().collect();
     let known: Option<HashSet<u128>> = sessions
         .as_ref()
@@ -57,6 +66,7 @@ pub fn columns(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Stri
     };
     let mut columns: Vec<Column<Opening>> = Vec::new();
     let mut focused = None;
+    let mut over = Vec::new();
     for (nth, strip) in recalled.strips.into_iter().enumerate() {
         for (index, Column { item, width }) in strip.columns.into_iter().enumerate() {
             let item = match item {
@@ -76,18 +86,31 @@ pub fn columns(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Stri
                 focused = Some(columns.len() - 1);
             }
         }
+        // One that is gone is left to be opened anew where the user is by then.
+        over.extend(
+            strip
+                .drop_down
+                .filter(|terminal| matches!(fate(terminal.session), Fate::ComesBack)),
+        );
     }
     if !has_dashboard(&columns) {
         columns.insert(0, half(Opening::Dashboard));
         focused = focused.map(|focused| focused + 1);
     }
+    let mut over = over.into_iter();
+    let drop_down = over.next();
+    // There is one place over the columns, and the shells of the other windows are not to be lost.
+    columns.extend(over.map(|terminal| half(Opening::Session(terminal))));
     for &session in &parked {
         if let Fate::ComesBack = fate(session) {
             columns.push(half(Opening::Session(SavedTerminal::of(session))));
         }
     }
     let focused = focused.unwrap_or(columns.len() - 1);
-    Strip::of(columns, focused)
+    Beginning {
+        columns: Strip::of(columns, focused),
+        drop_down,
+    }
 }
 
 fn has_dashboard(columns: &[Column<Opening>]) -> bool {
@@ -136,7 +159,7 @@ mod tests {
         SavedStrip {
             columns: items.into_iter().map(half).collect(),
             focused,
-            closing: Vec::new(),
+            ..SavedStrip::default()
         }
     }
 
@@ -144,6 +167,18 @@ mod tests {
         Recalled {
             strips,
             ..Recalled::default()
+        }
+    }
+
+    fn columns(recalled: Recalled, sessions: Option<Vec<ListedSession>>) -> Strip<Opening> {
+        beginning(recalled, sessions).columns
+    }
+
+    /// A strip of the dashboard alone, with the terminal showing `session` over it.
+    fn under(session: u128) -> SavedStrip {
+        SavedStrip {
+            drop_down: Some(SavedTerminal::of(session)),
+            ..strip(vec![SavedPane::Dashboard], 0)
         }
     }
 
@@ -335,6 +370,43 @@ mod tests {
         };
         let columns = columns(recalled, parked(&[]));
         assert_eq!(items(&columns), [SavedPane::Dashboard]);
+    }
+
+    #[test]
+    fn the_terminal_over_the_columns_comes_back_over_them() {
+        for sessions in [parked(&[1, 2]), None] {
+            let known = sessions.is_some();
+            let beginning = beginning(recalled(vec![under(2)]), sessions);
+            assert_eq!(beginning.drop_down, Some(SavedTerminal::of(2)));
+            let left = [SavedPane::Dashboard, terminal(1)];
+            assert_eq!(items(&beginning.columns), left[..if known { 2 } else { 1 }]);
+        }
+    }
+
+    #[test]
+    fn a_terminal_over_the_columns_that_is_gone_or_shown_elsewhere_does_not_come_back() {
+        let elsewhere = Recalled {
+            elsewhere: vec![2],
+            ..recalled(vec![under(2)])
+        };
+        for (recalled, sessions) in [
+            (recalled(vec![under(2)]), parked(&[])),
+            (elsewhere, parked(&[2])),
+        ] {
+            let beginning = beginning(recalled, sessions);
+            assert_eq!(beginning.drop_down, None);
+            assert_eq!(items(&beginning.columns), [SavedPane::Dashboard]);
+        }
+    }
+
+    #[test]
+    fn of_the_terminals_over_several_windows_the_first_stays_over_the_columns() {
+        let beginning = beginning(recalled(vec![under(1), under(2)]), parked(&[1, 2]));
+        assert_eq!(beginning.drop_down, Some(SavedTerminal::of(1)));
+        assert_eq!(
+            items(&beginning.columns),
+            [SavedPane::Dashboard, terminal(2)]
+        );
     }
 
     #[test]

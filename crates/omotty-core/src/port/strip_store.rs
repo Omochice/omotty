@@ -53,6 +53,8 @@ pub struct SavedStrip {
     pub columns: Vec<Column<SavedPane>>,
     /// The position of the focused column among `columns`.
     pub focused: usize,
+    /// The terminal over the columns, in sight or not.
+    pub drop_down: Option<SavedTerminal>,
     /// The sessions of closed terminals that the window is about to end.
     pub closing: Vec<u128>,
 }
@@ -64,7 +66,8 @@ impl SavedStrip {
             SavedPane::Terminal(terminal) => Some(terminal.session),
             SavedPane::Dashboard | SavedPane::Page(_) => None,
         });
-        shown.chain(self.closing.iter().copied())
+        let over = self.drop_down.iter().map(|terminal| terminal.session);
+        shown.chain(over).chain(self.closing.iter().copied())
     }
 }
 
