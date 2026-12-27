@@ -1,12 +1,12 @@
 //! One felis session mirrored over its own daemon connection.
 
 use std::cell::Cell;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use anyhow::Context as _;
-use felis_client_core::local_socket::resolve_local_socket;
 use felis_client_core::viewport::ViewportIntent;
-use felis_client_core::{ImageShadow, Offer, ShadowScreen, connect_or_spawn_daemon};
+use felis_client_core::{ImageShadow, Offer, ShadowScreen};
 use felis_protocol::limits::MAX_PASTE_BYTES;
 use felis_protocol::messages::{InputMsg, RequestedDims};
 use omotty_core::domain::key_stroke::KeyStroke;
@@ -18,14 +18,18 @@ use omotty_core::domain::scroll::{PromptJump, Scroll};
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::{PagerKey, PasteTooLong, Start};
-use tokio::sync::mpsc;
+use tokio::sync::{SetOnce, mpsc};
 
+use crate::dial::Dial;
 use crate::history::History;
 use crate::key_event::{AltKey, key_event};
 use crate::link::{self, Mirror};
 use crate::mouse_event::mouse_event;
 use crate::pager_key::pager_key_event;
 use crate::viewport;
+
+/// How long a daemon may take to name a new session, which it may have to be started for.
+const MAY_BE_NAMED_WITHIN: Duration = Duration::from_secs(10);
 
 /// One felis session attached over its own daemon connection.
 ///
@@ -35,7 +39,7 @@ pub struct Session {
     mirror: Mirror,
     input: mpsc::UnboundedSender<InputMsg>,
     runtime: tokio::runtime::Handle,
-    id: Arc<OnceLock<u128>>,
+    id: Arc<SetOnce<u128>>,
     events: Arc<dyn EventSink>,
     pane: PaneId,
     /// The history read last and its text, until it is taken.
@@ -61,7 +65,7 @@ impl Session {
         let mirror = Mirror::new(rows, cols);
         let (input_tx, input_rx) = mpsc::unbounded_channel();
         let task_mirror = mirror.clone();
-        let id = Arc::new(OnceLock::new());
+        let id = Arc::new(SetOnce::new());
         let task_id = Arc::clone(&id);
         let task_events = Arc::clone(&events);
         runtime.spawn(async move {
@@ -99,6 +103,17 @@ impl Session {
     /// The daemon's id for the session, once the daemon has created it.
     pub fn id(&self) -> Option<u128> {
         self.id.get().copied()
+    }
+
+    /// Ends the session and its shell once the daemon has named it, giving up when it takes too long.
+    // The connection is let go of before that, which does not keep the daemon from being asked for the session or from answering.
+    pub(crate) fn destroy_once_known(self) -> impl Future<Output = ()> + Send + 'static {
+        let id = self.id;
+        async move {
+            if let Ok(&id) = tokio::time::timeout(MAY_BE_NAMED_WITHIN, id.wait()).await {
+                destroy(id).await;
+            }
+        }
     }
 
     /// Locks the shadow screen for reading.
@@ -230,24 +245,19 @@ impl Session {
 /// Asks the daemon to end the session `id` and its shell.
 ///
 /// Dropping the connection is not enough, because the daemon keeps a detached session alive for a later attach.
-/// The returned task is what the caller waits on before the runtime goes away.
-pub(crate) fn destroy(runtime: &tokio::runtime::Handle, id: u128) -> tokio::task::JoinHandle<()> {
-    runtime.spawn(async move {
-        let result = async {
-            let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
-            let mut conn = connect_or_spawn_daemon(&socket, Offer::ops())
-                .await
-                .with_context(|| format!("connect to {}", socket.display()))?;
-            conn.destroy_session(format!("{id:032x}"))
-                .await
-                .context("destroy the session")?;
-            anyhow::Ok(())
-        }
-        .await;
-        if let Err(err) = result {
-            eprintln!("omotty: {err:#}");
-        }
-    })
+/// A failure is told on stderr, as nothing on screen shows the session any more.
+pub(crate) async fn destroy(id: u128) {
+    let result = async {
+        let mut conn = Dial::OnlyRunning.connect(Offer::ops()).await?;
+        conn.destroy_session(format!("{id:032x}"))
+            .await
+            .context("destroy the session")?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(err) = result {
+        eprintln!("omotty: {err:#}");
+    }
 }
 
 /// The sessions the local daemon has, whoever they belong to.
@@ -255,10 +265,7 @@ pub(crate) fn destroy(runtime: &tokio::runtime::Handle, id: u128) -> tokio::task
 /// # Errors
 /// Fails when the daemon cannot be reached or does not answer.
 pub(crate) async fn sessions() -> anyhow::Result<Vec<ListedSession>> {
-    let socket = resolve_local_socket(None).context("resolve the daemon socket")?;
-    let mut conn = connect_or_spawn_daemon(&socket, Offer::ops())
-        .await
-        .with_context(|| format!("connect to {}", socket.display()))?;
+    let mut conn = Dial::OrSpawn.connect(Offer::ops()).await?;
     Ok(conn
         .list_sessions()
         .await

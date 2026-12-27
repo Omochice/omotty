@@ -1430,12 +1430,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         match closed {
             // A lost session is left alone: it is gone already, or another window may have taken it over.
             Pane::Terminal { ref control, .. } if control.lost().is_some() => {}
-            Pane::Terminal { .. } => {
-                // A new one the daemon has not answered for yet cannot be named to it.
-                if let Some(session) = closed.session() {
-                    self.terminals.destroy(session);
-                }
+            Pane::Terminal { .. } if let Some(session) = closed.session() => {
+                self.terminals.destroy(session);
             }
+            Pane::Terminal { view, .. } => self.terminals.destroy_once_known(*view),
             Pane::Page { view, .. } => self.pages.close(*view),
             Pane::Dashboard => {}
         }
@@ -1488,6 +1486,8 @@ mod tests {
         /// One per opened terminal, in logical pixels.
         font_sizes: Vec<Rc<Cell<f32>>>,
         destroyed: Vec<u128>,
+        /// The names the terminals had whose sessions are to end though nobody knows them yet.
+        destroyed_once_known: Vec<Rc<Cell<Option<u128>>>>,
         keys: Vec<KeyInput>,
         pasted: Vec<String>,
         scrolled: Vec<Scroll>,
@@ -1591,6 +1591,11 @@ mod tests {
 
         fn destroy(&mut self, session: u128) {
             self.0.borrow_mut().destroyed.push(session);
+        }
+
+        fn destroy_once_known(&mut self, terminal: FakeTerminal) {
+            let mut log = self.0.borrow_mut();
+            log.destroyed_once_known.push(terminal.session);
         }
     }
 
@@ -1777,6 +1782,21 @@ mod tests {
         assert_eq!(log.borrow().destroyed, vec![3]);
         assert_eq!(app.strip().len(), 1);
         assert_eq!(press(&mut app, CMD, "w"), Flow::Quit);
+    }
+
+    #[test]
+    fn closing_a_terminal_the_daemon_has_not_answered_for_ends_its_session_later() {
+        let (mut app, log) = app_with(&[]);
+        press(&mut app, CMD, "w");
+        press(&mut app, ALT, "t");
+        press(&mut app, CMD, "w");
+        let log = log.borrow();
+        assert!(log.destroyed.is_empty());
+        let [column, over_the_columns] = &log.destroyed_once_known[..] else {
+            panic!("{} sessions end later", log.destroyed_once_known.len());
+        };
+        assert!(Rc::ptr_eq(column, &log.sessions[0]));
+        assert!(Rc::ptr_eq(over_the_columns, &log.sessions[1]));
     }
 
     fn end_session(app: &mut App, pane: PaneId, end: SessionEnd) -> Flow {

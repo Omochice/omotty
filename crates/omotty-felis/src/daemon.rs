@@ -65,9 +65,17 @@ impl Daemon {
 
     /// Asks the daemon to end `session` and its shell, keeping the request for [`Self::wait_for_destroys`].
     pub fn destroy(&mut self, session: u128) {
+        self.keep(session::destroy(session));
+    }
+
+    /// Asks the daemon to end `session` and its shell once it has named it, keeping the request as [`Self::destroy`] does.
+    pub fn destroy_once_known(&mut self, session: Session) {
+        self.keep(session.destroy_once_known());
+    }
+
+    fn keep(&mut self, destroying: impl Future<Output = ()> + Send + 'static) {
         self.destroying.retain(|task| !task.is_finished());
-        self.destroying
-            .push(session::destroy(&self.runtime, session));
+        self.destroying.push(self.runtime.spawn(destroying));
     }
 
     /// Waits for the destroy requests still under way, giving up once a second has passed.

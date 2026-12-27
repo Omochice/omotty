@@ -128,4 +128,6 @@ impl Terminals for FakeTerminals {
     }
 
     fn destroy(&mut self, _: u128) {}
+
+    fn destroy_once_known(&mut self, _: FakeTerminal) {}
 }

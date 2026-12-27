@@ -173,4 +173,7 @@ pub trait Terminals {
 
     /// Ends `session` and its shell.
     fn destroy(&mut self, session: u128);
+
+    /// Ends the session of `terminal` and its shell as soon as it is known which one that is.
+    fn destroy_once_known(&mut self, terminal: Self::Terminal);
 }

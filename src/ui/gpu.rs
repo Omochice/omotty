@@ -125,6 +125,8 @@ impl Gpu {
                     self.surface.configure(&self.device, &self.config);
                 }
                 self.free(textures);
+                // Uploads are kept until something is submitted, and no frame is as long as nobody sees the window.
+                self.queue.submit([]);
                 return false;
             }
         };

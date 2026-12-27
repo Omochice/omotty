@@ -1,7 +1,7 @@
 //! The daemon connection of one session: starting the session over it, mirroring what arrives and writing what is asked for.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -9,7 +9,7 @@ use felis_client_core::env_base;
 use felis_client_core::local_socket::resolve_local_socket;
 use felis_client_core::{
     AttachIntent, Carrier, CarrierConnection, CarrierReader, ConnectError, Connection, DialError,
-    ImageShadow, Offer, ReconnectError, Reconnector, ShadowScreen, connect_or_spawn_daemon,
+    ImageShadow, Offer, ReconnectError, Reconnector, ShadowScreen,
 };
 use felis_protocol::MessageKind;
 use felis_protocol::messages::{
@@ -21,8 +21,10 @@ use omotty_core::domain::parked_sessions::SESSION_TAG;
 use omotty_core::port::event::AppEvent;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::terminals::{Command, Lost, SessionEnd, Start};
-use tokio::sync::mpsc;
+use tokio::sync::{SetOnce, mpsc};
 use tokio::time::Instant;
+
+use crate::dial::Dial;
 
 /// What a [`Session`] knows of its daemon session, shared between the connection task that writes it and the pane that reads it.
 #[derive(Clone)]
@@ -70,7 +72,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Returns nothing once nobody is left to tell.
 pub(crate) async fn run(
     mirror: Mirror,
-    id: &OnceLock<u128>,
+    id: &SetOnce<u128>,
     input: mpsc::UnboundedReceiver<InputMsg>,
     events: &dyn EventSink,
     start: Start,
@@ -226,7 +228,7 @@ struct NotOpened {
 
 /// Connects to the daemon, spawning it when none is listening, and creates or attaches the session `start` names.
 async fn open(
-    id: &OnceLock<u128>,
+    id: &SetOnce<u128>,
     start: Start,
     environment: Vec<(String, String)>,
     dims: RequestedDims,
@@ -236,14 +238,10 @@ async fn open(
         reason,
         may_go_on: attaching,
     };
-    let socket = resolve_local_socket(None)
-        .context("resolve the daemon socket")
-        .map_err(unreachable)?;
-    // Eager push rather than pull pacing: a paced window must send `NextGridFrame` every vsync,
-    // which needs a frame clock this proof of concept does not have yet.
-    let mut conn = connect_or_spawn_daemon(&socket, Offer::window(false))
+    // Eager push rather than pull pacing: a paced window must send `NextGridFrame` every vsync, which needs a frame clock the app does not have.
+    let mut conn = Dial::OrSpawn
+        .connect(Offer::window(false))
         .await
-        .with_context(|| format!("connect to {}", socket.display()))
         .map_err(unreachable)?;
     let args = match start {
         Start::Create { cwd } => spawn_args(cwd, None, dims),

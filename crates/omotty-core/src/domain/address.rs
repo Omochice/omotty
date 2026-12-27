@@ -10,7 +10,7 @@ pub fn resolve(input: &str) -> Option<Url> {
     if input.is_empty() {
         return None;
     }
-    if input.contains("://") {
+    if has_scheme(input) {
         return Url::parse(input).ok().or_else(|| search(input));
     }
     if input.chars().any(char::is_whitespace) {
@@ -30,6 +30,16 @@ pub fn resolve(input: &str) -> Option<Url> {
         return Url::parse(&format!("http://{input}")).ok();
     }
     Some(url)
+}
+
+/// Whether `input` begins with a scheme, rather than holding an address with one further in, as a link back to another page does.
+fn has_scheme(input: &str) -> bool {
+    input.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.starts_with(|first: char| first.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
 }
 
 fn search(query: &str) -> Option<Url> {
@@ -101,6 +111,18 @@ mod tests {
         assert_eq!(
             resolved("how https://example.com works"),
             Some("https://duckduckgo.com/?q=how+https%3A%2F%2Fexample.com+works".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_address_within_an_address_does_not_give_it_a_scheme() {
+        assert_eq!(
+            resolved("localhost:3000/login?next=https://example.com/"),
+            Some("http://localhost:3000/login?next=https://example.com/".to_owned())
+        );
+        assert_eq!(
+            resolved("example.com/?u=https://example.org/"),
+            Some("https://example.com/?u=https://example.org/".to_owned())
         );
     }
 
