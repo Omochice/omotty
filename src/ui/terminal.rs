@@ -1,10 +1,11 @@
 use std::num::NonZeroU32;
+use std::sync::MutexGuard;
 
 use anyhow::Context as _;
 use egui::{
     Color32, ColorImage, Mesh, Rect, Rgba, Shape, TextureHandle, TextureOptions, pos2, vec2,
 };
-use felis_client_core::{ImageDraw, ImageLayout};
+use felis_client_core::{ImageDraw, ImageLayout, ImageShadow, ShadowScreen};
 use felis_render_core::display_list::{AtlasKind, RowPaint};
 use felis_render_core::glyphs::{
     AtlasView as _, GLYPH_ATLAS_SIDE, GlyphIndex, GridWalker, ShapeFrame, color_atlas_side,
@@ -12,10 +13,13 @@ use felis_render_core::glyphs::{
 use felis_render_core::painter::CellPainter;
 use felis_render_core::palette::ResolvedTheme;
 use felis_shaping::{GlyphPixels, Shaper};
+use omotty_core::domain::copy_mode::{CopyMode, RowSpan};
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::pty_keys::{KeyInput, key_bytes};
+use omotty_core::domain::screen_text::ScreenText;
 use omotty_core::port::terminals::{Start, Terminal, Terminals};
 use omotty_felis::daemon::Daemon;
+use omotty_felis::screen_text::screen_text;
 use omotty_felis::session::Session;
 
 use crate::look::Look;
@@ -24,6 +28,12 @@ use crate::ui::image_textures::{ImageTextures, source_uv};
 /// One felis session drawn through felis-render-core's cell painter into egui meshes.
 pub struct TerminalPane {
     session: Session,
+    picture: Picture,
+    grid: Option<(u16, u16)>,
+}
+
+/// What a terminal draws, built from its screen and kept until it is built again.
+struct Picture {
     index: GlyphIndex,
     walker: GridWalker,
     shaper: Shaper,
@@ -34,7 +44,6 @@ pub struct TerminalPane {
     color: TextureHandle,
     image_layout: ImageLayout,
     image_textures: ImageTextures,
-    grid: Option<(u16, u16)>,
 }
 
 /// What every terminal of a window starts from.
@@ -84,16 +93,18 @@ impl Terminals for TerminalSpawner {
         );
         Ok(TerminalPane {
             session: self.daemon.session(pane, start, 24, 80),
-            index,
-            walker: GridWalker::default(),
-            shaper: Shaper::new(),
-            shape_frame: ShapeFrame::empty(),
-            theme: ResolvedTheme::new(&self.look.theme()),
-            paint: RowPaint::default(),
-            mono,
-            color,
-            image_layout: ImageLayout::new(),
-            image_textures: ImageTextures::new(self.egui.clone(), max_side),
+            picture: Picture {
+                index,
+                walker: GridWalker::default(),
+                shaper: Shaper::new(),
+                shape_frame: ShapeFrame::empty(),
+                theme: ResolvedTheme::new(&self.look.theme()),
+                paint: RowPaint::default(),
+                mono,
+                color,
+                image_layout: ImageLayout::new(),
+                image_textures: ImageTextures::new(self.egui.clone(), max_side),
+            },
             grid: None,
         })
     }
@@ -115,22 +126,72 @@ impl Terminal for TerminalPane {
             self.session.send_bytes(bytes);
         }
     }
+
+    // The picture is rebuilt here, from the same lock as the text, rather than kept from the last frame, so that output arriving since that frame cannot make the two differ.
+    fn snapshot(&mut self) -> ScreenText {
+        let shadow = self.session.shadow();
+        let text = screen_text(shadow.screen());
+        // Without the terminal's own cursor, as copy mode draws its own.
+        self.picture
+            .rebuild(shadow, || self.session.images(), false);
+        text
+    }
 }
 
 impl TerminalPane {
-    /// Lays the terminal out in `rect`, given in points, and paints it.
+    /// Paints the terminal into `rect`, given in points and already fitted with [`Self::fit`], with the cursor and selection of `copy_mode` over it.
+    ///
+    /// Under a copy mode the terminal paints the picture its snapshot was taken of, whatever its screen has become since.
+    // Whether to hold the picture is read from `copy_mode` rather than kept as a flag here, as a flag would be a second copy of what the app already knows and could fall out of step with it.
     pub fn paint(
         &mut self,
         painter: &egui::Painter,
         rect: Rect,
         pixels_per_point: f32,
         focused: bool,
+        copy_mode: Option<&CopyMode>,
     ) {
-        let origin_px = (rect.min.to_vec2() * pixels_per_point).round();
-        let size_px = rect.size() * pixels_per_point;
-        self.follow_pane_size(size_px);
+        if copy_mode.is_none() {
+            self.picture
+                .rebuild(self.session.shadow(), || self.session.images(), focused);
+        }
+        self.picture.draw(painter, rect, pixels_per_point);
+        if let Some(copy_mode) = copy_mode {
+            self.picture
+                .draw_copy_mode(painter, rect, pixels_per_point, copy_mode);
+        }
+    }
 
-        let mut shadow = self.session.shadow();
+    /// Sizes the grid to the cells that fit `rect`, given in points, and tells the session when that changes it.
+    ///
+    /// Returns whether the grid changed, after which a picture held for a copy mode is of a screen the pane no longer has.
+    pub fn fit(&mut self, rect: Rect, pixels_per_point: f32) -> bool {
+        let size_px = rect.size() * pixels_per_point;
+        let metrics = self.picture.index.cell_metrics();
+        let fit = |extent: f32, cell: u32| ((extent / cell.max(1) as f32).floor() as u16).max(1);
+        let grid = (
+            fit(size_px.y, metrics.height),
+            fit(size_px.x, metrics.width),
+        );
+        let changed = self.grid != Some(grid);
+        if changed {
+            self.grid = Some(grid);
+            self.session
+                .resize(grid.0, grid.1, size_px.x as u32, size_px.y as u32);
+        }
+        changed
+    }
+}
+
+impl Picture {
+    /// Builds the picture from the screen in `shadow` and the images `images` locks, uploading the glyphs it needs.
+    // The images are locked only once the glyphs are done rather than handed over locked, as the session writes arriving image data under that lock and would wait out the shaping and the uploads.
+    fn rebuild<'a>(
+        &mut self,
+        mut shadow: MutexGuard<'_, ShadowScreen>,
+        images: impl FnOnce() -> MutexGuard<'a, ImageShadow>,
+        cursor_visible: bool,
+    ) {
         self.walker.walk(
             &mut self.index,
             shadow.screen(),
@@ -189,12 +250,12 @@ impl TerminalPane {
             &self.index,
             &self.shape_frame,
         )
-        .with_cursor_visible(focused)
+        .with_cursor_visible(cursor_visible)
         .with_viewport(shadow.viewport(), shadow.viewport_max())
         .with_reverse_video(shadow.reverse_video())
         .extend_screen(&mut self.paint);
         let metrics = self.index.cell_metrics();
-        let images = self.session.images();
+        let images = images();
         images.layout_into(
             &mut self.image_layout,
             shadow.screen(),
@@ -205,17 +266,13 @@ impl TerminalPane {
         drop(shadow);
         self.image_textures
             .sync(&images, self.image_layout.live_images());
-        drop(images);
+    }
 
+    /// Paints the picture last built into `rect`, given in points.
+    fn draw(&self, painter: &egui::Painter, rect: Rect, pixels_per_point: f32) {
         let painter = painter.with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, linear(self.theme.bg));
-        let origin = (origin_px / pixels_per_point).to_pos2();
-        let to_points = |[x, y]: [f32; 2], [w, h]: [f32; 2]| {
-            Rect::from_min_size(
-                origin + vec2(x, y) / pixels_per_point,
-                vec2(w, h) / pixels_per_point,
-            )
-        };
+        let to_points = to_points(rect, pixels_per_point);
 
         let mut backgrounds = Mesh::default();
         for r in &self.paint.rects {
@@ -259,6 +316,37 @@ impl TerminalPane {
         }
     }
 
+    /// Shades the cells `copy_mode` selected and the one its cursor is on, over the picture drawn into `rect`.
+    fn draw_copy_mode(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        pixels_per_point: f32,
+        copy_mode: &CopyMode,
+    ) {
+        let metrics = self.index.cell_metrics();
+        let (cell_w, cell_h) = (metrics.width as f32, metrics.height as f32);
+        let to_points = to_points(rect, pixels_per_point);
+        let to_points = |span: RowSpan| {
+            let cells = (span.last + 1).saturating_sub(span.first) as f32;
+            to_points(
+                [span.first as f32 * cell_w, span.row as f32 * cell_h],
+                [cells * cell_w, cell_h],
+            )
+        };
+        // Translucent rather than swapping the colors of the cells, as a picture held since the snapshot can no longer be painted again with other colors.
+        let [r, g, b, _] = self.theme.fg;
+        let selection = linear([r, g, b, SELECTION_ALPHA]);
+        let [r, g, b, _] = self.theme.cursor.unwrap_or(self.theme.fg);
+        let cursor = linear([r, g, b, CURSOR_ALPHA]);
+        let mut overlay = Mesh::default();
+        for span in copy_mode.selection() {
+            overlay.add_colored_rect(to_points(span), selection);
+        }
+        overlay.add_colored_rect(to_points(copy_mode.cursor()), cursor);
+        painter.with_clip_rect(rect).add(Shape::mesh(overlay));
+    }
+
     fn image_meshes<'a>(
         &'a self,
         draws: &'a [ImageDraw],
@@ -272,23 +360,27 @@ impl TerminalPane {
             Some(mesh)
         })
     }
+}
 
-    fn follow_pane_size(&mut self, size_px: egui::Vec2) {
-        let metrics = self.index.cell_metrics();
-        let fit = |extent: f32, cell: u32| ((extent / cell.max(1) as f32).floor() as u16).max(1);
-        let grid = (
-            fit(size_px.y, metrics.height),
-            fit(size_px.x, metrics.width),
-        );
-        if self.grid != Some(grid) {
-            self.grid = Some(grid);
-            self.session
-                .resize(grid.0, grid.1, size_px.x as u32, size_px.y as u32);
-        }
+/// How opaque the shade over the cells selected in copy mode is.
+const SELECTION_ALPHA: f32 = 0.3;
+
+/// How opaque the copy-mode cursor is, which leaves the character under it readable.
+const CURSOR_ALPHA: f32 = 0.5;
+
+/// felis-render-core works in linear RGBA, egui's vertices in gamma-encoded sRGB.
+/// Turns a place and a size in pixels from the corner of `rect` into points.
+// The corner is snapped to a whole pixel, as glyphs laid on a fraction of one blur.
+fn to_points(rect: Rect, pixels_per_point: f32) -> impl Fn([f32; 2], [f32; 2]) -> Rect {
+    let origin = ((rect.min.to_vec2() * pixels_per_point).round() / pixels_per_point).to_pos2();
+    move |[x, y], [w, h]| {
+        Rect::from_min_size(
+            origin + vec2(x, y) / pixels_per_point,
+            vec2(w, h) / pixels_per_point,
+        )
     }
 }
 
-/// felis-render-core works in linear RGBA, egui's vertices in gamma-encoded sRGB.
 fn linear([r, g, b, a]: [f32; 4]) -> Color32 {
     Color32::from(Rgba::from_rgba_unmultiplied(r, g, b, a))
 }

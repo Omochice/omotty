@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::app::dashboard::{Dashboard, Row};
 use crate::app::page_control::PageControl;
+use crate::app::terminal_control::{Pressed, TerminalControl};
 use crate::app::workspace::{CloseRequest, Facts, Workspace};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::{PaneId, PaneIds};
@@ -12,6 +13,7 @@ use crate::domain::pty_keys::writes_to_pty;
 use crate::domain::strip::Strip;
 use crate::domain::strip_keys::{Chord, StripAction, strip_action};
 use crate::domain::working_dir::Locality;
+use crate::port::clipboard::Clipboard;
 use crate::port::event::AppEvent;
 use crate::port::pages::{Page, Pages, Url};
 use crate::port::terminals::{Start, Terminal, Terminals};
@@ -25,14 +27,20 @@ pub enum Flow {
     Quit,
 }
 
-/// Why a key press that asked for a new column opened none.
+/// Why a key press did not do what it asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpenFailed<TE, PE> {
+pub enum KeyFailed<TE, PE, CE> {
     /// A terminal could not be opened.
     Terminal(TE),
     /// A page could not be opened.
     Page(PE),
+    /// The selection could not be put on the clipboard.
+    Clipboard(CE),
 }
+
+/// What a key press handed to the strip comes to.
+type KeyResult<T, P, C> =
+    Result<Flow, KeyFailed<<T as Terminals>::Error, <P as Pages>::Error, <C as Clipboard>::Error>>;
 
 /// What one column shows.
 pub enum Pane<V, W> {
@@ -43,6 +51,8 @@ pub enum Pane<V, W> {
         /// The terminal itself.
         // Boxed because a terminal outweighs the dashboard marker many times over, and columns move on every insert and swap.
         view: Box<V>,
+        /// The keys omotty answers to on the terminal, and the copy mode they start.
+        control: TerminalControl,
     },
     /// A web page.
     Page {
@@ -87,7 +97,7 @@ impl<V: Terminal, W: Page> Pane<V, W> {
 }
 
 /// The workspace of one window, with the terminals and pages it opens and the dashboard listing the terminals.
-pub struct StripApp<T: Terminals, P: Pages> {
+pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     workspace: Workspace<Pane<T::Terminal, P::Page>>,
     // Declared right after the workspace because fields drop in declaration order, and the pages in the columns must go before the engine that drew them.
     pages: P,
@@ -95,19 +105,22 @@ pub struct StripApp<T: Terminals, P: Pages> {
     dashboard: Dashboard,
     terminals: T,
     ids: PaneIds,
+    clipboard: C,
     here: Locality,
 }
 
-impl<T: Terminals, P: Pages> StripApp<T, P> {
+impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Opens a strip holding the dashboard and, right of it, a column for each of the `parked` sessions, or one new terminal when there are none.
     ///
     /// `home` is the page Alt+B opens; reported directories are shortened against `here`, whose home directory is where a new shell starts unless a terminal has focus.
+    /// What is copied out of a terminal goes on `clipboard`.
     ///
     /// # Errors
     /// Fails when a terminal cannot be opened.
     pub fn start(
         terminals: T,
         pages: P,
+        clipboard: C,
         home: Url,
         here: Locality,
         parked: &[u128],
@@ -119,6 +132,7 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
             dashboard: Dashboard::default(),
             terminals,
             ids: PaneIds::default(),
+            clipboard,
             here,
         };
         if parked.is_empty() {
@@ -132,15 +146,11 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
 
     /// Hands a key press to the strip when `chord` is a strip chord, and to the focused pane otherwise.
     ///
-    /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives the input of `stroke`, a page the whole stroke unless its keys claim it.
+    /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives the input of `stroke` unless copy mode claims it, a page the whole stroke unless its keys claim it.
     ///
     /// # Errors
-    /// Fails when the press asks for a column that cannot be opened, leaving the strip as it was.
-    pub fn key(
-        &mut self,
-        chord: Option<Chord<'_>>,
-        stroke: &KeyStroke,
-    ) -> Result<Flow, OpenFailed<T::Error, P::Error>> {
+    /// Fails when the press asks for a column that cannot be opened, leaving the strip as it was, or copies a selection the clipboard refuses, leaving copy mode on.
+    pub fn key(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> KeyResult<T, P, C> {
         let flow = self.press(chord, stroke);
         self.dismiss_overlays_off_focus();
         flow
@@ -314,20 +324,23 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
         self.flow()
     }
 
-    fn press(
-        &mut self,
-        chord: Option<Chord<'_>>,
-        stroke: &KeyStroke,
-    ) -> Result<Flow, OpenFailed<T::Error, P::Error>> {
+    fn press(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> KeyResult<T, P, C> {
         if let Some(action) = chord.and_then(strip_action) {
             return self.apply(action);
         }
         let mut typed_into = None;
         let picked = match self.workspace.strip_mut().focused_mut() {
-            Some(Pane::Terminal { view, .. }) => {
-                view.key(&stroke.input);
-                // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.
-                typed_into = view.session().filter(|_| writes_to_pty(&stroke.input));
+            Some(Pane::Terminal { view, control, .. }) => {
+                let pressed = control
+                    .key(view.as_mut(), chord, &stroke.input, &mut self.clipboard)
+                    .map_err(KeyFailed::Clipboard)?;
+                typed_into = match pressed {
+                    // A modifier pressed alone is where a strip chord starts, so it says nothing of the user having read the terminal.
+                    Pressed::Terminal => view.session().filter(|_| writes_to_pty(&stroke.input)),
+                    // Starting copy mode writes nothing into the PTY, yet setting out to read the terminal says as much as typing into it.
+                    Pressed::EnteredCopyMode => view.session(),
+                    Pressed::CopyMode => None,
+                };
                 None
             }
             Some(Pane::Page { view, control, .. }) => {
@@ -355,14 +368,17 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
         }
     }
 
-    /// Closes what is open over every page but the focused one, as a prompt or hints belong to the page being worked on.
+    /// Closes what is open over every pane but the focused one, as a prompt, hints or copy mode belong to the pane being worked on.
     fn dismiss_overlays_off_focus(&mut self) {
         let focused = self.workspace.strip().focused_index();
         for (index, pane) in self.workspace.strip_mut().items_mut().enumerate() {
-            if let Pane::Page { control, .. } = pane
-                && index != focused
-            {
-                control.dismiss();
+            if index == focused {
+                continue;
+            }
+            match pane {
+                Pane::Page { control, .. } => control.dismiss(),
+                Pane::Terminal { control, .. } => control.leave(),
+                Pane::Dashboard => {}
             }
         }
     }
@@ -376,17 +392,15 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
         }
     }
 
-    fn apply(&mut self, action: StripAction) -> Result<Flow, OpenFailed<T::Error, P::Error>> {
+    fn apply(&mut self, action: StripAction) -> KeyResult<T, P, C> {
         match action {
             StripAction::FocusLeft => self.workspace.strip_mut().focus_left(),
             StripAction::FocusRight => self.workspace.strip_mut().focus_right(),
             StripAction::MoveLeft => self.workspace.strip_mut().move_left(),
             StripAction::MoveRight => self.workspace.strip_mut().move_right(),
             StripAction::CycleWidth => self.workspace.strip_mut().cycle_width(),
-            StripAction::Open => self.open_new_terminal().map_err(OpenFailed::Terminal)?,
-            StripAction::OpenPage => self
-                .open_page(self.home.clone())
-                .map_err(OpenFailed::Page)?,
+            StripAction::Open => self.open_new_terminal().map_err(KeyFailed::Terminal)?,
+            StripAction::OpenPage => self.open_page(self.home.clone()).map_err(KeyFailed::Page)?,
             StripAction::Close => return Ok(self.close_focused()),
         }
         Ok(Flow::Continue)
@@ -406,7 +420,11 @@ impl<T: Terminals, P: Pages> StripApp<T, P> {
     fn open_terminal(&mut self, start: Start) -> Result<(), T::Error> {
         let id = self.ids.allocate();
         let view = Box::new(self.terminals.open(id, start)?);
-        self.workspace.strip_mut().open(Pane::Terminal { id, view });
+        self.workspace.strip_mut().open(Pane::Terminal {
+            id,
+            view,
+            control: TerminalControl::default(),
+        });
         Ok(())
     }
 
@@ -440,6 +458,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
     use crate::app::fake_page::{Call, FakePages, NoPage, PageLog, PageState, rect, release};
     use crate::app::page_control::Overlay;
     use crate::app::workspace::APP_TITLE;
@@ -448,6 +467,8 @@ mod tests {
     use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::program_status::{Record, State};
     use crate::domain::pty_keys::{Key, KeyInput};
+    use crate::domain::screen_text::ScreenText;
+    use crate::domain::screen_text::tests::{hard, screen};
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
     use crate::port::pages::{ClickablesRequest, Scroll};
@@ -461,6 +482,8 @@ mod tests {
         destroyed: Vec<Option<u128>>,
         keys: Vec<KeyInput>,
         refuse_next_open: bool,
+        /// What every terminal has on screen when its snapshot is taken.
+        screen: ScreenText,
     }
 
     struct FakeTerminal {
@@ -475,6 +498,10 @@ mod tests {
 
         fn key(&self, input: &KeyInput) {
             self.log.borrow_mut().keys.push(input.clone());
+        }
+
+        fn snapshot(&mut self) -> ScreenText {
+            self.log.borrow().screen.clone()
         }
     }
 
@@ -513,7 +540,7 @@ mod tests {
         }
     }
 
-    type App = StripApp<FakeTerminals, FakePages>;
+    type App = StripApp<FakeTerminals, FakePages, FakeClipboard>;
 
     fn home() -> Url {
         Url::parse("https://example.test/").unwrap()
@@ -525,17 +552,28 @@ mod tests {
     }
 
     fn app_with_pages(parked: &[u128]) -> (App, Rc<RefCell<Log>>, Rc<RefCell<PageLog>>) {
+        let (app, log, pages, _) = app_with_clipboard(parked);
+        (app, log, pages)
+    }
+
+    type Shared<T> = Rc<RefCell<T>>;
+
+    fn app_with_clipboard(
+        parked: &[u128],
+    ) -> (App, Shared<Log>, Shared<PageLog>, Shared<ClipboardLog>) {
         let log = Rc::new(RefCell::new(Log::default()));
         let pages = Rc::new(RefCell::new(PageLog::default()));
+        let clipboard = Rc::new(RefCell::new(ClipboardLog::default()));
         let app = StripApp::start(
             FakeTerminals(Rc::clone(&log)),
             FakePages(Rc::clone(&pages)),
+            FakeClipboard(Rc::clone(&clipboard)),
             home(),
             here(),
             parked,
         )
         .unwrap_or_else(|_| panic!("the fake opens every terminal"));
-        (app, log, pages)
+        (app, log, pages, clipboard)
     }
 
     fn chord(modifiers: Modifiers, key: &str) -> Chord<'_> {
@@ -738,7 +776,7 @@ mod tests {
         };
         assert_eq!(
             app.key(Some(chord(ALT, "c")), &stroke(input)).err(),
-            Some(OpenFailed::Terminal(Refused))
+            Some(KeyFailed::Terminal(Refused))
         );
         assert_eq!(app.strip().len(), 2);
         assert_eq!(press(&mut app, ALT, "c"), Flow::Continue);
@@ -752,7 +790,14 @@ mod tests {
             ..Log::default()
         }));
         let pages = Rc::new(RefCell::new(PageLog::default()));
-        let started = StripApp::start(FakeTerminals(log), FakePages(pages), home(), here(), &[]);
+        let started = StripApp::start(
+            FakeTerminals(log),
+            FakePages(pages),
+            FakeClipboard(Rc::default()),
+            home(),
+            here(),
+            &[],
+        );
         assert!(matches!(started, Err(Refused)));
     }
 
@@ -900,6 +945,7 @@ mod tests {
         let started = StripApp::start(
             FakeTerminals(Rc::clone(&log)),
             FakePages(pages),
+            FakeClipboard(Rc::default()),
             home(),
             here,
             &[],
@@ -950,7 +996,7 @@ mod tests {
         };
         assert_eq!(
             app.key(Some(chord(ALT, "b")), &stroke(input)).err(),
-            Some(OpenFailed::Page(NoPage))
+            Some(KeyFailed::Page(NoPage))
         );
         assert_eq!(app.strip().len(), 2);
         assert_eq!(app.strip().focused_index(), 1);
@@ -1205,5 +1251,87 @@ mod tests {
         app.submit_prompt();
         assert_eq!(app.prompt_mut(), None);
         assert_eq!(pages.borrow().calls, vec![]);
+    }
+
+    /// Starts copy mode on the focused terminal, which shows `hello world` with its cursor at the start.
+    fn enter_copy_mode(app: &mut App, log: &RefCell<Log>) {
+        log.borrow_mut().screen = screen(12, &[hard("hello world")]);
+        press(app, ALT, "q");
+        assert_eq!(in_copy_mode(app), 1);
+    }
+
+    /// How many terminals are in copy mode.
+    fn in_copy_mode(app: &App) -> usize {
+        let on = |pane: &&Pane<_, _>| matches!(pane, Pane::Terminal { control, .. } if control.copy_mode().is_some());
+        app.strip().items().filter(on).count()
+    }
+
+    #[test]
+    fn keys_in_copy_mode_stay_out_of_the_terminal_and_y_copies_what_they_selected() {
+        let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
+        enter_copy_mode(&mut app, &log);
+        for key in ["w", "v", "e", "x", "y"] {
+            press(&mut app, Modifiers::default(), key);
+        }
+        assert_eq!(clipboard.borrow().copied, vec!["world".to_owned()]);
+        assert!(log.borrow().keys.is_empty());
+        assert_eq!(in_copy_mode(&app), 0);
+        press(&mut app, Modifiers::default(), "a");
+        assert_eq!(log.borrow().keys, vec![typed("a")]);
+    }
+
+    #[test]
+    fn entering_copy_mode_takes_what_a_terminal_finished_off_the_dashboard() {
+        let (mut app, log) = app_with(&[]);
+        report_status(&mut app, &log, "done");
+        enter_copy_mode(&mut app, &log);
+        assert_eq!(shown_state(&mut app), None);
+    }
+
+    #[test]
+    fn a_strip_chord_moving_focus_off_a_terminal_ends_its_copy_mode() {
+        let (mut app, log) = app_with(&[]);
+        enter_copy_mode(&mut app, &log);
+        press(&mut app, ALT, "h");
+        assert_eq!(app.strip().focused_index(), 0);
+        assert_eq!(in_copy_mode(&app), 0);
+        press(&mut app, ALT, "l");
+        press(&mut app, Modifiers::default(), "a");
+        assert_eq!(log.borrow().keys, vec![typed("a")]);
+    }
+
+    #[test]
+    fn focusing_another_pane_by_its_id_ends_the_copy_mode_of_a_terminal() {
+        let (mut app, log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        press(&mut app, ALT, "h");
+        enter_copy_mode(&mut app, &log);
+        let (page, _) = pages.borrow().opened[0].clone();
+        app.focus_pane(page);
+        assert_eq!(in_copy_mode(&app), 0);
+    }
+
+    #[test]
+    fn closing_a_terminal_in_copy_mode_destroys_its_session_as_usual() {
+        let (mut app, log) = app_with(&[]);
+        log.borrow().sessions[0].set(Some(3));
+        enter_copy_mode(&mut app, &log);
+        assert_eq!(press(&mut app, CMD, "w"), Flow::Continue);
+        assert_eq!(log.borrow().destroyed, vec![Some(3)]);
+        assert_eq!(app.strip().len(), 1);
+    }
+
+    #[test]
+    fn a_selection_the_clipboard_refused_is_reported_with_copy_mode_still_on() {
+        let (mut app, log, _pages, clipboard) = app_with_clipboard(&[]);
+        enter_copy_mode(&mut app, &log);
+        press(&mut app, Modifiers::default(), "v");
+        clipboard.borrow_mut().refuse_next = true;
+        let y = stroke(typed("y"));
+        assert_eq!(
+            app.key(Some(chord(Modifiers::default(), "y")), &y).err(),
+            Some(KeyFailed::Clipboard(Unreachable))
+        );
+        assert_eq!(in_copy_mode(&app), 1);
     }
 }

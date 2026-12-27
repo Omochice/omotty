@@ -59,7 +59,8 @@ pub fn strip_action(chord: Chord<'_>) -> Option<StripAction> {
     Some(action)
 }
 
-const ALT: Modifiers = Modifiers {
+/// Alt held alone, which is what omotty's own chords are pressed with.
+pub(crate) const ALT: Modifiers = Modifiers {
     control: false,
     alt: true,
     shift: false,

@@ -1,0 +1,147 @@
+//! The text of a terminal's screen as it stood at one moment, cell by cell.
+
+/// A cell of a [`ScreenText`], counted from its first row and its left edge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Position {
+    /// The row, from the top.
+    pub row: usize,
+    /// The column, from the left.
+    pub col: usize,
+}
+
+/// What one cell holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextCell {
+    /// Nothing was ever written here: it reads as a space, but not where the row runs on into the next.
+    Blank,
+    /// A character with the marks combined with it; a wide one is followed by a [`Self::Spacer`].
+    Char(String),
+    /// A cell that a character to its left reaches over.
+    Spacer,
+}
+
+/// One row of cells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextRow {
+    /// The cells from the left edge.
+    pub cells: Vec<TextCell>,
+    /// Whether the row goes on from the row above because the text ran past the edge, rather than starting after a line break.
+    pub continued: bool,
+}
+
+/// The cells of a screen and where the cursor was among them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScreenText {
+    /// The rows from the top.
+    pub rows: Vec<TextRow>,
+    /// Where the terminal's cursor was.
+    pub cursor: Position,
+}
+
+impl ScreenText {
+    /// The cell at `at`, or `None` outside the text.
+    pub fn cell(&self, at: Position) -> Option<&TextCell> {
+        self.rows.get(at.row)?.cells.get(at.col)
+    }
+
+    /// How many cells wide `row` is, or 0 for a row outside the text.
+    pub fn width(&self, row: usize) -> usize {
+        self.rows.get(row).map_or(0, |row| row.cells.len())
+    }
+
+    /// Whether `row` goes on into the row below it without a line break.
+    pub fn runs_on(&self, row: usize) -> bool {
+        self.rows.get(row + 1).is_some_and(|next| next.continued)
+    }
+
+    /// The first and last column of the character covering `at`: a wide character's own cell and the spacers after it, reached from any of them.
+    pub fn char_span(&self, at: Position) -> (usize, usize) {
+        let spacer = |col| matches!(self.cell(Position { col, ..at }), Some(TextCell::Spacer));
+        let mut first = at.col;
+        while first > 0 && spacer(first) {
+            first -= 1;
+        }
+        let mut last = at.col;
+        while spacer(last + 1) {
+            last += 1;
+        }
+        (first, last)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A row holding `text` and then blanks up to `width` cells, where a character wider than one column also takes a spacer and a space is a space that was written.
+    fn cells(text: &str, width: usize) -> Vec<TextCell> {
+        let mut cells = Vec::new();
+        for character in text.chars() {
+            cells.push(TextCell::Char(character.to_string()));
+            if is_wide(character) {
+                cells.push(TextCell::Spacer);
+            }
+        }
+        cells.resize(width.max(cells.len()), TextCell::Blank);
+        cells
+    }
+
+    /// Whether `character` takes two columns, close enough for the text the tests use.
+    fn is_wide(character: char) -> bool {
+        ('\u{3000}'..='\u{9fff}').contains(&character)
+            || ('\u{ff01}'..='\u{ff60}').contains(&character)
+    }
+
+    /// A row of the text written in [`screen`], which follows a line break.
+    pub(crate) fn hard(text: &str) -> (&str, bool) {
+        (text, false)
+    }
+
+    /// A row of the text written in [`screen`], which the row above ran on into.
+    pub(crate) fn soft(text: &str) -> (&str, bool) {
+        (text, true)
+    }
+
+    /// A screen `width` cells wide holding `rows`, with the cursor at its top-left cell.
+    pub(crate) fn screen(width: usize, rows: &[(&str, bool)]) -> ScreenText {
+        ScreenText {
+            rows: rows
+                .iter()
+                .map(|&(text, continued)| TextRow {
+                    cells: cells(text, width),
+                    continued,
+                })
+                .collect(),
+            cursor: Position::default(),
+        }
+    }
+
+    pub(crate) fn at(row: usize, col: usize) -> Position {
+        Position { row, col }
+    }
+
+    #[test]
+    fn a_wide_character_spans_its_cell_and_its_spacer_from_either() {
+        let text = screen(6, &[hard("a字b")]);
+        assert_eq!(text.char_span(at(0, 1)), (1, 2));
+        assert_eq!(text.char_span(at(0, 2)), (1, 2));
+        assert_eq!(text.char_span(at(0, 0)), (0, 0));
+        assert_eq!(text.char_span(at(0, 3)), (3, 3));
+    }
+
+    #[test]
+    fn a_cell_outside_the_text_is_its_own_span() {
+        let text = screen(2, &[hard("ab")]);
+        assert_eq!(text.char_span(at(5, 7)), (7, 7));
+        assert_eq!(text.cell(at(0, 2)), None);
+        assert_eq!(text.width(1), 0);
+    }
+
+    #[test]
+    fn a_row_runs_on_only_into_a_row_that_continues_it() {
+        let text = screen(3, &[hard("abc"), soft("de"), hard("f")]);
+        assert!(text.runs_on(0));
+        assert!(!text.runs_on(1));
+        assert!(!text.runs_on(2));
+    }
+}

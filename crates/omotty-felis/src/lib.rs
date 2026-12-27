@@ -4,5 +4,6 @@
 
 pub mod cwd_feed;
 pub mod daemon;
+pub mod screen_text;
 pub mod session;
 pub mod status_feed;

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::domain::pane_id::PaneId;
 use crate::domain::pty_keys::KeyInput;
+use crate::domain::screen_text::ScreenText;
 
 /// Where a terminal gets its daemon session from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,11 @@ pub trait Terminal {
 
     /// Writes the bytes a key press stands for into the PTY.
     fn key(&self, input: &KeyInput);
+
+    /// The text on the screen as it is now, for a copy mode to move over.
+    ///
+    /// The terminal keeps the picture of that very screen to show under the copy mode, so that what is picked out of the text is what the user sees.
+    fn snapshot(&mut self) -> ScreenText;
 }
 
 /// Opens and ends the terminals of a window.

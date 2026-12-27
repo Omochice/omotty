@@ -1,12 +1,14 @@
 [dependencies]
 anyhow = "1.0.105"
 felis-client-core = "0.4.0"
+felis-grid = "0.4.0"
 felis-protocol = "0.3.0"
 felis-transport = "0.3.0"
 omotty-core = { path = "../omotty-core" }
 tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
+felis-vt = "0.3.0"
 tokio = { version = "=1.55.0", features = ["rt-multi-thread"] }
 
 [package]
