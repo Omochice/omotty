@@ -25,6 +25,11 @@ pub enum AppEvent {
         /// The column of the terminal.
         pane: PaneId,
     },
+    /// The program in some terminal wants `text` on the clipboard.
+    ProgramCopied {
+        /// What it wants there.
+        text: String,
+    },
     /// The program status of some session changed.
     Status(StatusEvent),
     /// The working directory of some session changed.

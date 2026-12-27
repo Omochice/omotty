@@ -9,8 +9,8 @@ use crate::domain::geometry::Rect;
 use crate::domain::hints::{HintPicker, Pick};
 use crate::domain::key_input::Key;
 use crate::domain::key_stroke::{KeyCode, KeyStroke};
-use crate::domain::page_keys::{PageCommand, PageKeys};
-use crate::domain::sequences::{Sequences, Typed};
+use crate::domain::page_keys::PageCommand;
+use crate::domain::sequences::{Sequences, Typed, Typing};
 use crate::port::default_browser::DefaultBrowser;
 use crate::port::pages::{ClickablesRequest, Page};
 
@@ -48,7 +48,7 @@ pub enum Overlay {
 /// The keys of one page and whatever they have open over it.
 #[derive(Debug, Default)]
 pub struct PageControl {
-    keys: PageKeys,
+    typing: Typing,
     /// Keys whose press reached the page, so that only their release follows it there.
     forwarded: HashSet<KeyCode>,
     overlay: Overlay,
@@ -100,14 +100,14 @@ impl PageControl {
             Key::Character(text) if !chorded => text.as_str(),
             _ => {
                 if escape {
-                    self.keys.cancel();
+                    self.typing.cancel();
                     self.awaited = None;
                 }
                 self.forward(page, stroke);
                 return;
             }
         };
-        match self.keys.press(bound, typed) {
+        match self.typing.press(bound, typed) {
             Typed::Complete(command) => self.run(page, browser, command),
             Typed::Begun => {}
             Typed::Unbound => self.forward(page, stroke),

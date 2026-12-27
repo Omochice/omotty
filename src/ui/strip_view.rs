@@ -1,9 +1,11 @@
 //! Terminals, pages and the dashboard in columns side by side that scroll horizontally to keep the focused one in view.
 
 use egui::{Color32, Rect, Stroke, StrokeKind, pos2, vec2};
+use omotty_core::app::copying::Copying;
 use omotty_core::app::strip_app::{Pane, StripApp};
 use omotty_core::domain::pane_id::PaneId;
 use omotty_core::domain::strip::GAP;
+use omotty_core::domain::text_search::Direction;
 use omotty_servo::{Browser, Button, WebPage, Wheel};
 use winit::dpi::PhysicalPosition;
 use winit::event::{MouseButton, MouseScrollDelta};
@@ -11,7 +13,8 @@ use winit::event::{MouseButton, MouseScrollDelta};
 use crate::system_clipboard::SystemClipboard;
 use crate::ui::dashboard;
 use crate::ui::notice;
-use crate::ui::page::{PageViews, PromptAction};
+use crate::ui::page::PageViews;
+use crate::ui::prompt::{self, Prompt, PromptAction};
 use crate::ui::terminal::TerminalSpawner;
 
 /// The app of one window with the adapters the binary runs it on.
@@ -27,6 +30,8 @@ pub struct StripView {
     /// How opaque the background of the dashboard is, from 0 to 1.
     opacity: f32,
     pages: PageViews,
+    /// The text typed to look for in the focused terminal.
+    search: Prompt,
     /// The pointer, in device pixels of the window.
     cursor: PhysicalPosition<f64>,
     capture: PointerCapture,
@@ -39,6 +44,7 @@ impl StripView {
             offset: 0.0,
             opacity,
             pages: PageViews::default(),
+            search: Prompt::default(),
             cursor: PhysicalPosition::default(),
             capture: PointerCapture::default(),
         }
@@ -58,6 +64,7 @@ impl StripView {
         let (panes, state) = app.panes_mut();
         let columns = layout.columns.iter().zip(panes);
         let mut prompt_action = None;
+        let mut searching = false;
         for (index, (placement, pane)) in columns.enumerate() {
             let is_focused = index == focused;
             // Told before the visibility check, because Servo keeps a page's focus until told otherwise and a page scrolled out of view is never painted.
@@ -97,6 +104,23 @@ impl StripView {
                     if let Some(notice) = control.notice() {
                         notice::paint(&notice, &painter, inner);
                     }
+                    if let Some((direction, text)) =
+                        control.copying_mut().and_then(Copying::prompt_mut)
+                    {
+                        searching = true;
+                        let caption = match direction {
+                            Direction::Down => "/",
+                            Direction::Up => "?",
+                        };
+                        let shown = self.search.show(
+                            egui::Id::unique("search prompt"),
+                            painter.ctx(),
+                            prompt::along_bottom(inner),
+                            caption,
+                            text,
+                        );
+                        prompt_action = shown.inner.or(prompt_action);
+                    }
                 }
                 Pane::Page {
                     id,
@@ -114,6 +138,9 @@ impl StripView {
                 }
                 Pane::Dashboard => dashboard::paint(state, &painter, inner, self.opacity),
             }
+        }
+        if !searching {
+            self.search.hide();
         }
         // Applied once the panes are no longer borrowed, because acting on the prompt reaches into the strip.
         match prompt_action {

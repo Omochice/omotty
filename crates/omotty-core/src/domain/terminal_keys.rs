@@ -16,6 +16,8 @@ pub enum TerminalAction {
     Scroll(Scroll),
     /// Shows another prompt of the shell, with what the command after it wrote.
     JumpToPrompt(PromptJump),
+    /// Asks for text to look for in what the terminal showed.
+    Search,
     /// Labels the links on screen, for one to be opened by typing its label.
     Links,
 }
@@ -31,6 +33,7 @@ name_actions!(TerminalAction {
     Scroll(Scroll::Bottom) => "bottom",
     JumpToPrompt(PromptJump::Previous) => "previous-prompt",
     JumpToPrompt(PromptJump::Next) => "next-prompt",
+    Search => "search",
     Links => "links",
 });
 
@@ -41,6 +44,7 @@ pub fn terminal_bindings() -> Bindings<TerminalAction> {
         // Far from Ctrl+C on purpose: a chord a slip away from it would interrupt the program whose output was about to be copied.
         bound(ALT, "q", TerminalAction::CopyMode),
         bound(CMD, "v", TerminalAction::Paste),
+        bound(CMD, "f", TerminalAction::Search),
         bound(ALT, "o", TerminalAction::Links),
         bound(ALT, "k", TerminalAction::Scroll(Scroll::StepUp)),
         bound(ALT, "j", TerminalAction::Scroll(Scroll::StepDown)),

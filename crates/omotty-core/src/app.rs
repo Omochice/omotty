@@ -3,6 +3,7 @@
 //! Like the domain, nothing here may use egui, winit, felis or tokio.
 
 pub mod call;
+pub mod copying;
 pub mod dashboard;
 #[cfg(test)]
 mod fake_clipboard;

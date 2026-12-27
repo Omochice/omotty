@@ -13,7 +13,8 @@ use felis_client_core::{
 };
 use felis_protocol::MessageKind;
 use felis_protocol::messages::{
-    AttachFailure, GridMsg, ImageMsg, InputMsg, PushMsg, RequestedDims, SpawnArgs,
+    AttachFailure, ClipboardSelection, ClipboardWrite, GridMsg, ImageMsg, InputMsg, PushMsg,
+    RequestedDims, SpawnArgs,
 };
 use felis_transport::{ClientDriver, Delivery, FrameReader, Incoming, TransportError};
 use omotty_core::domain::parked_sessions::SESSION_TAG;
@@ -351,7 +352,14 @@ async fn mirror_frames(
                 let Delivery::Deliver(delivered) = driver.decode::<GridMsg>(&payload)? else {
                     continue;
                 };
-                mirror.screen().apply(&delivered.msg)?;
+                let written = {
+                    let mut screen = mirror.screen();
+                    screen.apply(&delivered.msg)?;
+                    screen.take_pending_clipboard_set()
+                };
+                if let Some(text) = written.and_then(clipboard_text) {
+                    let _ = events.send(AppEvent::ProgramCopied { text });
+                }
             }
             MessageKind::Image => {
                 let Delivery::Deliver(delivered) = driver.decode::<ImageMsg>(&payload)? else {
@@ -378,6 +386,14 @@ async fn mirror_frames(
     anyhow::bail!("the daemon closed the connection")
 }
 
+/// The text `write` has for the clipboard, or `None` when it is for the selection of X11 alone or no text at all.
+fn clipboard_text(write: ClipboardWrite) -> Option<String> {
+    if !write.selection.contains(ClipboardSelection::CLIPBOARD) {
+        return None;
+    }
+    String::from_utf8(write.data).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +409,21 @@ mod tests {
 
     fn typed(byte: u8) -> InputMsg {
         InputMsg::KeyBytes(vec![byte])
+    }
+
+    #[test]
+    fn only_text_for_the_clipboard_is_told() {
+        let write = |selection, data: &[u8]| {
+            clipboard_text(ClipboardWrite {
+                selection,
+                data: data.to_vec(),
+            })
+        };
+        let (clipboard, primary) = (ClipboardSelection::CLIPBOARD, ClipboardSelection::PRIMARY);
+        assert_eq!(write(clipboard, "字".as_bytes()).as_deref(), Some("字"));
+        assert_eq!(write(clipboard | primary, b"a").as_deref(), Some("a"));
+        assert_eq!(write(primary, b"a"), None);
+        assert_eq!(write(clipboard, b"\xff"), None);
     }
 
     #[test]

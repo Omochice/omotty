@@ -8,5 +8,6 @@ pub mod hint;
 pub mod image_textures;
 pub mod notice;
 pub mod page;
+pub mod prompt;
 pub mod strip_view;
 pub mod terminal;
