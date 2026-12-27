@@ -13,8 +13,8 @@ use felis_client_core::{
 };
 use felis_protocol::MessageKind;
 use felis_protocol::messages::{
-    AttachFailure, ClipboardSelection, ClipboardWrite, GridMsg, ImageMsg, InputMsg, PushMsg,
-    RequestedDims, SpawnArgs,
+    AttachFailure, ClipboardSelection, ClipboardWrite, GridDims, GridMsg, ImageMsg, InputMsg,
+    PushMsg, RequestedDims, SpawnArgs,
 };
 use felis_transport::{ClientDriver, Delivery, FrameReader, Incoming, TransportError};
 use omotty_core::domain::parked_sessions::SESSION_TAG;
@@ -40,10 +40,9 @@ impl Mirror {
         }
     }
 
-    /// Empties the mirror for a new connection, which sends everything again to a screen of `dims`.
-    fn clear(&self, dims: RequestedDims) {
-        let cells = |axis| u16::try_from(axis).unwrap_or(u16::MAX);
-        *self.screen() = ShadowScreen::new(cells(dims.rows), cells(dims.cols));
+    /// Empties the mirror for a new connection, which sends everything the session shows on a screen of `dims`.
+    fn clear(&self, dims: GridDims) {
+        *self.screen() = ShadowScreen::new(dims.rows, dims.cols);
         *self.images() = ImageShadow::new();
     }
 
@@ -79,14 +78,16 @@ pub(crate) async fn run(
     dims: RequestedDims,
 ) -> Option<SessionEnd> {
     let mut outbox = Outbox::new(input, dims);
-    let mut conn = match open(id, start, environment, dims).await {
-        Ok(conn) => conn,
+    let mut opened = match open(id, start, environment, dims).await {
+        Ok(opened) => opened,
         Err(NotOpened { reason, may_go_on }) => return Some(lost(&reason, may_go_on)),
     };
     let mut quick_breaks = 0;
     loop {
         let served_since = Instant::now();
-        let broken = match serve(conn, &mirror, &mut outbox, events).await {
+        // At the size the daemon has the session in rather than the one the pane asked for, as that is what the daemon goes on sending until it has heard of the other.
+        mirror.clear(opened.dims);
+        let broken = match serve(opened.conn, &mirror, &mut outbox, events).await {
             Served::Exited => return Some(SessionEnd::Exited),
             Served::TakenAway(reason) => {
                 return Some(SessionEnd::Lost(Lost {
@@ -106,13 +107,19 @@ pub(crate) async fn run(
         let Some(&session) = id.get().filter(|_| quick_breaks < MAX_QUICK_BREAKS) else {
             return Some(lost(&broken, true));
         };
-        conn = match redial(session).await {
-            Ok(conn) => conn,
+        opened = match redial(session).await {
+            Ok(opened) => opened,
             Err(end) => return Some(end),
         };
-        let dims = outbox.start_over();
-        mirror.clear(dims);
+        outbox.start_over();
     }
+}
+
+/// A connection to the daemon attached to a session.
+struct Opened {
+    conn: CarrierConnection,
+    /// The size the daemon has the session in.
+    dims: GridDims,
 }
 
 /// A connection that broke this soon after it was made counts against making another.
@@ -122,7 +129,7 @@ const QUICK_BREAK: Duration = Duration::from_secs(5);
 const MAX_QUICK_BREAKS: u32 = 3;
 
 /// Attaches to `session` again, trying for a while as the daemon may be in the middle of replacing itself.
-async fn redial(session: u128) -> Result<CarrierConnection, SessionEnd> {
+async fn redial(session: u128) -> Result<Opened, SessionEnd> {
     let socket = resolve_local_socket(None)
         .context("resolve the daemon socket")
         .map_err(|err| lost(&err, true))?;
@@ -131,7 +138,10 @@ async fn redial(session: u128) -> Result<CarrierConnection, SessionEnd> {
         offer: Offer::window(false),
     };
     match reconnector.redial(session).await {
-        Ok(landed) => Ok(landed.conn),
+        Ok(landed) => Ok(Opened {
+            conn: landed.conn,
+            dims: landed.attach.dims,
+        }),
         Err(ReconnectError::SessionGone(err)) if shell_exited(&err) => Err(SessionEnd::Exited),
         Err(ReconnectError::SessionGone(err)) => Err(lost(&err.into(), false)),
         Err(err) => Err(lost(&err.into(), true)),
@@ -180,16 +190,15 @@ impl Outbox {
         Some(msg)
     }
 
-    /// Gets ready for a new connection, returning the size it is to be told first.
+    /// Gets ready for a new connection, which is to be told the size first.
     ///
     /// Whatever else was asked for while there was no connection is dropped.
     // Dropped rather than written late, as keys pressed at a screen that did not answer would act on whatever is there by then.
-    fn start_over(&mut self) -> RequestedDims {
+    fn start_over(&mut self) {
         while let Ok(msg) = self.input.try_recv() {
             self.note(&msg);
         }
         self.size_untold = true;
-        self.dims
     }
 
     fn note(&mut self, msg: &InputMsg) {
@@ -219,7 +228,7 @@ async fn open(
     start: Start,
     environment: Vec<(String, String)>,
     dims: RequestedDims,
-) -> Result<CarrierConnection, NotOpened> {
+) -> Result<Opened, NotOpened> {
     let attaching = matches!(start, Start::Attach(_));
     let unreachable = |reason| NotOpened {
         reason,
@@ -245,12 +254,15 @@ async fn open(
             if !refused {
                 let _ = id.set(session);
             }
-            attached.map_err(|err| NotOpened {
+            let info = attached.map_err(|err| NotOpened {
                 may_go_on: !refused,
                 reason: anyhow::Error::from(err)
                     .context(format!("attach to the session {session:032x}")),
             })?;
-            return Ok(conn);
+            return Ok(Opened {
+                conn,
+                dims: info.dims,
+            });
         }
     };
     let info = conn
@@ -262,7 +274,10 @@ async fn open(
         .context("create a session")
         .map_err(unreachable)?;
     let _ = id.set(info.id);
-    Ok(conn)
+    Ok(Opened {
+        conn,
+        dims: info.dims,
+    })
 }
 
 /// A session of omotty's that runs `command`, or a shell when there is none, in `cwd` on a screen of `dims`.
@@ -467,7 +482,7 @@ mod tests {
         pane.send(typed(b'a')).unwrap();
         pane.send(InputMsg::Resize { dims: dims(30, 90) }).unwrap();
         pane.send(typed(b'b')).unwrap();
-        assert_eq!(outbox.start_over(), dims(30, 90));
+        outbox.start_over();
         pane.send(typed(b'c')).unwrap();
         assert_eq!(
             outbox.next().await,
