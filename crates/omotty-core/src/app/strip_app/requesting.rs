@@ -113,6 +113,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Answers the programs whose terminals have started, failed to or gone.
     // Before a column closes too, as a terminal that started since the last event would count as one that never did once it is gone.
+    // And before another session takes the place of one that was lost, as the program would be told of that one.
     pub(super) fn answer_what_is_known(&mut self) {
         for waiting in std::mem::take(&mut self.waiting) {
             match self.start_of(waiting.pane) {
@@ -228,7 +229,7 @@ mod tests {
     use crate::app::strip_app::rig::{
         ALT, App, CMD, CMD_SHIFT, Log, MINUTE, Shared, app_with_clipboard, app_with_pages,
         app_with_two_terminals, ask, ask_until, end_session, focused_hints_open, home, last_start,
-        lost, open_hints, open_page, pane_ids, press, run_make,
+        lost, open_hints, open_page, pane_ids, press, press_enter, run_make,
     };
     use crate::domain::pane_id::PaneId;
     use crate::domain::strip_keys::Modifiers;
@@ -481,6 +482,18 @@ mod tests {
         let (mut app, log, until, answered) = app_with_a_program_waiting();
         let (pane, _) = log.borrow().opened[2];
         end_session(&mut app, pane, lost(false));
+        app.answer_programs(until);
+        assert_eq!(answered.try_recv(), Ok(Answer::Failed("why".to_owned())));
+    }
+
+    #[test]
+    fn a_program_is_not_told_of_what_the_user_starts_in_place_of_its_terminal() {
+        let (mut app, log, until, answered) = app_with_a_program_waiting();
+        let (pane, _) = log.borrow().opened[2];
+        press(&mut app, ALT, "l");
+        end_session(&mut app, pane, lost(false));
+        press_enter(&mut app);
+        log.borrow().sessions[3].set(Some(7));
         app.answer_programs(until);
         assert_eq!(answered.try_recv(), Ok(Answer::Failed("why".to_owned())));
     }
