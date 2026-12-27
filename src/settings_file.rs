@@ -10,6 +10,10 @@
 //! # A closed terminal goes on unseen for as long, and with 0 it ends at once.
 //! bring-back-within = 60
 //!
+//! # What the text of a page's field is edited in, as a command for the shell.
+//! # Without it that is what VISUAL or EDITOR name, or else vim.
+//! editor = "nvim"
+//!
 //! # Without these the window looks as the felis config says.
 //! [window]
 //! opacity = 0.9
@@ -23,9 +27,10 @@
 //! [keys.terminal]
 //! "cmd+shift+c" = "copy-mode"
 //!
-//! # The keys of a page and of copy mode are named by the text they type.
+//! # The keys of a page and of copy mode are named by the text they type, unless a modifier is held with them.
 //! [keys.page]
 //! "ge" = "bottom"
+//! "ctrl+d" = "half-page-down"
 //!
 //! [keys.copy-mode]
 //! "y" = "unbind"
@@ -53,6 +58,8 @@ const FILE_NAME: &str = "config.toml";
 pub struct Loaded {
     /// The settings, with omotty's own choice for whatever the file leaves out or gets wrong.
     pub settings: Settings,
+    /// The command the user edits text with, where the file names one.
+    pub editor: Option<String>,
     /// What the file says of the window's looks.
     pub window: WindowSettings,
     /// What the file gets wrong, for the user to read.
@@ -150,6 +157,7 @@ impl<'a> Reader<'a> {
         for entry in self.entries(document) {
             match entry.key {
                 "home" => self.home(&entry, &mut loaded.settings),
+                "editor" => loaded.editor = self.editor(&entry),
                 "bring-back-within" => self.bring_back_within(&entry, &mut loaded.settings),
                 "keys" => {
                     if let Some(places) = self.table(&entry) {
@@ -242,6 +250,17 @@ impl<'a> Reader<'a> {
                 "home is not an address such as \"https://example.com/\"".to_owned(),
             ),
         }
+    }
+
+    fn editor(&mut self, entry: &Entry<'_>) -> Option<String> {
+        let command = entry.value.as_str().filter(|text| !text.trim().is_empty());
+        if command.is_none() {
+            self.report(
+                entry.line,
+                "editor is not a command such as \"nvim\"".to_owned(),
+            );
+        }
+        command.map(str::to_owned)
     }
 
     fn bring_back_within(&mut self, entry: &Entry<'_>, settings: &mut Settings) {
@@ -348,6 +367,20 @@ mod tests {
             loaded.problems,
             vec!["config.toml line 1: there is no setting \"colour\""]
         );
+    }
+
+    #[test]
+    fn the_editor_is_the_command_the_file_names() {
+        let loaded = parse("editor = \"nvim -u NONE\"");
+        assert_eq!(loaded.editor.as_deref(), Some("nvim -u NONE"));
+        for text in ["editor = \" \"", "editor = 1"] {
+            let loaded = parse(text);
+            assert_eq!(loaded.editor, None);
+            assert_eq!(
+                loaded.problems,
+                vec!["config.toml line 1: editor is not a command such as \"nvim\""]
+            );
+        }
     }
 
     #[test]

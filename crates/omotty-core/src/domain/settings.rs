@@ -10,7 +10,7 @@ use crate::domain::bindings::Bindings;
 use crate::domain::copy_mode_keys::CopyKeys;
 use crate::domain::font_size::FontSize;
 use crate::domain::key_notation::{BadKeys, WrittenChord, typed_sequence};
-use crate::domain::page_keys::{PageCommand, page_sequences};
+use crate::domain::page_keys::PageKeys;
 use crate::domain::sequences::Sequences;
 use crate::domain::strip_keys::{StripAction, strip_bindings};
 use crate::domain::terminal_keys::{TerminalAction, terminal_bindings};
@@ -55,7 +55,7 @@ pub struct Keys {
     /// On a terminal.
     pub terminal: Bindings<TerminalAction>,
     /// On a page.
-    pub page: Sequences<PageCommand>,
+    pub page: PageKeys,
     /// In the copy mode of a terminal.
     pub copy_mode: CopyKeys,
 }
@@ -65,7 +65,7 @@ impl Default for Keys {
         Self {
             strip: strip_bindings(),
             terminal: terminal_bindings(),
-            page: page_sequences(),
+            page: PageKeys::default(),
             copy_mode: CopyKeys::default(),
         }
     }
@@ -115,15 +115,21 @@ impl Keys {
             KeyPlace::Strip => set_chord(&mut self.strip, &pressed(keys)?, action),
             KeyPlace::Terminal => set_chord(&mut self.terminal, &pressed(keys)?, action),
             KeyPlace::CopyMode => {
-                if let Ok(keys) = typed_sequence(keys) {
+                if let Some(keys) = typed_sequence(keys) {
                     return set_sequence(&mut self.copy_mode.typed, keys, action);
                 }
                 let chord = WrittenChord::typed(keys).map_err(BadBinding::Keys)?;
                 set_chord(&mut self.copy_mode.pressed, &chord, action)
             }
             KeyPlace::Page => {
-                let keys = typed_sequence(keys).map_err(BadBinding::Keys)?;
-                set_sequence(&mut self.page, keys, action)
+                if let Some(keys) = typed_sequence(keys) {
+                    return set_sequence(&mut self.page.typed, keys, action);
+                }
+                let chord = pressed(keys)?;
+                if chord.chord().key == "escape" {
+                    return Err(BadBinding::Keys(BadKeys::Escape));
+                }
+                set_chord(&mut self.page.pressed, &chord, action)
             }
         }
     }
@@ -171,6 +177,7 @@ fn named<A: NamedAction>(name: &str) -> Result<Option<A>, BadBinding> {
 mod tests {
     use super::*;
     use crate::domain::copy_mode_keys::CopyCommand;
+    use crate::domain::page_keys::PageCommand;
     use crate::domain::scroll::Scroll;
     use crate::domain::sequences::Typed;
     use crate::domain::strip_keys::{ALT, Chord};
@@ -205,6 +212,7 @@ mod tests {
         keys.set(KeyPlace::Terminal, "alt+v", "copy-mode").unwrap();
         keys.set(KeyPlace::Page, "ge", "bottom").unwrap();
         keys.set(KeyPlace::Page, "G", "unbind").unwrap();
+        keys.set(KeyPlace::Page, "alt+u", "top").unwrap();
         keys.set(KeyPlace::CopyMode, "y", "unbind").unwrap();
         keys.set(KeyPlace::CopyMode, "yy", "copy").unwrap();
         keys.set(KeyPlace::CopyMode, "ctrl+y", "copy").unwrap();
@@ -213,10 +221,14 @@ mod tests {
             Some(TerminalAction::CopyMode)
         );
         assert_eq!(
-            keys.page.typed("ge"),
+            keys.page.typed.typed("ge"),
             Typed::Complete(PageCommand::Scroll(Scroll::Bottom))
         );
-        assert_eq!(keys.page.typed("G"), Typed::Unbound);
+        assert_eq!(keys.page.typed.typed("G"), Typed::Unbound);
+        assert_eq!(
+            keys.page.pressed.action(alt("u")),
+            Some(PageCommand::Scroll(Scroll::Top))
+        );
         assert_eq!(
             keys.copy_mode.typed.typed("yy"),
             Typed::Complete(CopyCommand::Copy)
@@ -246,9 +258,9 @@ mod tests {
             ),
             (
                 KeyPlace::Page,
-                "ctrl+d",
+                "escape",
                 "half-page-down",
-                BadBinding::Keys(BadKeys::NotText),
+                BadBinding::Keys(BadKeys::Escape),
             ),
             (
                 KeyPlace::CopyMode,

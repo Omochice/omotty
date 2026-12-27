@@ -36,13 +36,8 @@ struct Claimed {
 impl StripFiles {
     /// Keeps the files where the XDG base directory specification has a program keep its state.
     pub fn new() -> Self {
-        let base = xdg::base(
-            std::env::var_os("XDG_STATE_HOME"),
-            std::env::home_dir(),
-            ".local/state",
-        );
         Self {
-            directory: base.map(|base| base.join("omotty")),
+            directory: xdg::state(),
             ..Self::default()
         }
     }

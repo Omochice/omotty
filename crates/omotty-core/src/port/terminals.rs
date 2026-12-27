@@ -41,8 +41,11 @@ pub struct Command {
 /// How a terminal came to follow its session no longer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEnd {
-    /// Its shell exited.
-    Exited,
+    /// Its shell exited, or the command it ran in place of one.
+    Exited {
+        /// Whether the program said that it failed, as far as is known.
+        failed: bool,
+    },
     /// It lost the session, though its shell did not exit as far as is known.
     Lost(Lost),
 }

@@ -81,12 +81,12 @@ impl<P> Workspace<P> {
         &mut self.strip
     }
 
-    /// The pane over the columns.
+    /// The panes over the columns.
     pub fn drop_down(&self) -> &DropDown<P> {
         &self.drop_down
     }
 
-    /// The pane over the columns, for bringing it up and putting it away.
+    /// The panes over the columns, for bringing them up and putting them away.
     pub fn drop_down_mut(&mut self) -> &mut DropDown<P> {
         &mut self.drop_down
     }
@@ -105,22 +105,26 @@ impl<P> Workspace<P> {
 
     /// Every pane but the one the keys go to.
     pub fn unfocused_mut(&mut self) -> impl Iterator<Item = &mut P> {
-        let covered = self.drop_down.shown().is_some();
+        let covered = self.drop_down.shown_slot().is_some();
         let focused = (!covered).then_some(self.strip.focused_index());
         let columns = self.strip.items_mut().enumerate();
+        let shown = self.drop_down.shown_slot();
+        let over = self.drop_down.panes_mut();
         columns
             .filter_map(move |(index, pane)| (Some(index) != focused).then_some(pane))
-            .chain(self.drop_down.held_mut().filter(|_| !covered))
+            .chain(over.filter_map(move |(slot, pane)| (Some(slot) != shown).then_some(pane)))
     }
 
     /// Every pane, in sight or not.
     pub fn panes(&self) -> impl Iterator<Item = &P> {
-        self.strip.items().chain(self.drop_down.held())
+        let over = self.drop_down.panes().map(|(_, pane)| pane);
+        self.strip.items().chain(over)
     }
 
     /// Every pane, in sight or not, for changing them in place.
     pub fn panes_mut(&mut self) -> impl Iterator<Item = &mut P> {
-        self.strip.items_mut().chain(self.drop_down.held_mut())
+        let over = self.drop_down.panes_mut().map(|(_, pane)| pane);
+        self.strip.items_mut().chain(over)
     }
 
     /// Keeps `records` as everything `session` reports now, and returns the status it is shown with when that is news.

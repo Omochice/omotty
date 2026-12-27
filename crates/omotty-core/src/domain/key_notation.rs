@@ -16,10 +16,8 @@ pub enum BadKeys {
     Key(String),
     /// Shift was named beside a key that goes by the text it types.
     Shift,
-    /// The key always leaves copy mode.
+    /// The key always leaves copy mode or the field of a page.
     Escape,
-    /// The keys of a page were not written as the text they type.
-    NotText,
 }
 
 impl fmt::Display for BadKeys {
@@ -31,10 +29,7 @@ impl fmt::Display for BadKeys {
             ),
             Self::Key(name) => write!(f, "there is no key \"{name}\""),
             Self::Shift => f.write_str("shift goes without saying here, as in \"V\" or \"$\""),
-            Self::Escape => f.write_str("escape always leaves copy mode"),
-            Self::NotText => {
-                f.write_str("the keys of a page are written as the text they type, as in \"gg\"")
-            }
+            Self::Escape => f.write_str("escape always leaves copy mode or the field of a page"),
         }
     }
 }
@@ -109,21 +104,17 @@ impl WrittenChord {
     }
 }
 
-/// Reads keys typed one after another, written as the text they type.
+/// `text` as keys typed one after another, written as the text they type.
 ///
-/// # Errors
-/// Fails when `text` is the notation of a chord or the name of a key instead, or holds blanks.
-pub fn typed_sequence(text: &str) -> Result<&str, BadKeys> {
+/// `None` when it is the notation of a chord or the name of a key instead, or holds blanks.
+pub fn typed_sequence(text: &str) -> Option<&str> {
     let chord = WrittenChord::read(text).is_ok_and(|read| {
         // A single character reads as a chord too, one that is the text it types.
         read.key != text
     });
     let named = key_name(text).is_some();
     let blank = text.chars().any(|c| c.is_whitespace() || c.is_control());
-    if text.is_empty() || chord || named || blank {
-        return Err(BadKeys::NotText);
-    }
-    Ok(text)
+    (!(text.is_empty() || chord || named || blank)).then_some(text)
 }
 
 fn modifier<'a>(modifiers: &'a mut Modifiers, name: &str) -> Option<&'a mut bool> {
@@ -199,14 +190,14 @@ mod tests {
     #[test]
     fn a_sequence_is_the_text_its_keys_type() {
         for text in ["j", "gg", "G", "+", "/"] {
-            assert_eq!(typed_sequence(text), Ok(text));
+            assert_eq!(typed_sequence(text), Some(text));
         }
     }
 
     #[test]
     fn a_chord_a_key_name_or_a_blank_is_no_sequence() {
         for text in ["", "ctrl+d", "down", "g g"] {
-            assert_eq!(typed_sequence(text), Err(BadKeys::NotText), "{text:?}");
+            assert_eq!(typed_sequence(text), None, "{text:?}");
         }
     }
 }

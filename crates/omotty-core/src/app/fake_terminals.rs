@@ -105,6 +105,12 @@ pub(crate) struct FakeTerminals(pub Rc<RefCell<TerminalLog>>);
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Never {}
 
+impl std::fmt::Display for Never {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {}
+    }
+}
+
 impl Terminals for FakeTerminals {
     type Terminal = FakeTerminal;
     type Error = Never;
