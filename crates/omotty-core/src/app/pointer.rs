@@ -289,13 +289,14 @@ impl Pointer {
         let goes_on = (button == PointerButton::Left)
             .then(|| self.clicked_before(now))
             .flatten();
-        let Some((on, count)) = goes_on.or_else(|| Some((self.target()?, 1))) else {
+        let first = || Some((self.target()?, self.at, 1));
+        let Some((on, first_at, count)) = goes_on.or_else(first) else {
             return Outcome::Nothing;
         };
         if button == PointerButton::Left {
             self.clicks.note(Click {
                 on,
-                at: self.at,
+                at: first_at,
                 reach: on.click_reach(),
                 when: now,
                 count,
@@ -304,14 +305,14 @@ impl Pointer {
         match on {
             Target::Terminal(on) => {
                 app.focus_pane(on.pane);
-                let spot = on.spot(self.at);
                 if app.program_has_pointer(on.pane, modifiers) {
                     self.held.press(button, Holder::Program(on));
-                    self.report(app, on.pane, pressed, modifiers, spot);
+                    self.report(app, on.pane, pressed, modifiers, on.spot(self.at));
                 } else if button == PointerButton::Left {
                     self.held.press(button, Holder::Selection(on));
                     let press = SelectStep::Press {
-                        spot,
+                        // Where the first of the clicks was, as the pointer may have slipped onto another row since.
+                        spot: on.spot(first_at),
                         clicks: count,
                     };
                     select(app, on.pane, press);
@@ -339,8 +340,8 @@ impl Pointer {
         Outcome::Strip
     }
 
-    /// What a click made now is on because it goes on from the one before, and how many there are in a row with it.
-    fn clicked_before(&self, now: Instant) -> Option<(Target, u32)> {
+    /// What a click made now is on because it goes on from the one before, where the first of them was, and how many there are in a row with it.
+    fn clicked_before(&self, now: Instant) -> Option<(Target, Point, u32)> {
         if self.is_on_prompt() {
             return None;
         }
@@ -357,7 +358,7 @@ impl Pointer {
             }
             _ => return None,
         };
-        Some((on, last.count + 1))
+        Some((on, last.at, last.count + 1))
     }
 
     /// Scrolls the terminal text is being selected in, as long as the pointer is held above or below its cells, by as many rows as it is away from them.
@@ -1364,6 +1365,30 @@ mod tests {
             rig.click_at(x, y);
             assert_eq!(selected_text(&rig).as_deref(), selected, "{x} {y}");
         }
+    }
+
+    #[test]
+    fn a_double_and_a_triple_click_that_slip_onto_the_next_row_stay_on_the_first() {
+        let mut rig = rig_of_text();
+        rig.click_at(151.0, 21.0);
+        for selected in ["two", "one two"] {
+            rig.click_at(151.0, 23.0);
+            assert_eq!(selected_text(&rig).as_deref(), Some(selected));
+        }
+    }
+
+    #[test]
+    fn a_program_hears_where_the_second_click_of_two_is() {
+        let mut rig = rig_of_mouse_programs();
+        rig.press_at(FIRST, 21.0, Left);
+        rig.release(Left);
+        rig.press_at(FIRST, 23.0, Left);
+        let presses: Vec<_> = reported(&rig)
+            .into_iter()
+            .filter(|(_, action, _)| *action == MouseAction::Press(Left))
+            .map(|(_, _, cell)| cell)
+            .collect();
+        assert_eq!(presses, [(0, 4), (1, 4)]);
     }
 
     #[test]

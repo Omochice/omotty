@@ -15,7 +15,7 @@ const MOST: u32 = 3;
 pub struct Click<T> {
     /// What it was on.
     pub on: T,
-    /// Where in the window it was, in device pixels.
+    /// Where in the window it was, or the first of those in a row with it, in device pixels.
     pub at: Point,
     /// How far from there the next click has to stay to count as made at the same place, in pixels.
     pub reach: f64,
