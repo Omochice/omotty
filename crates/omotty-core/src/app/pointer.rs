@@ -1671,22 +1671,35 @@ mod tests {
 
     #[test]
     fn a_file_dropped_without_a_terminal_to_take_it_goes_nowhere() {
-        let mut rig = rig();
-        assert!(!rig.app.drop_file("/tmp/a"));
-        lose_first(&mut rig);
-        rig.app.focus_pane(rig.terminals[0]);
-        assert!(!rig.app.drop_file("/tmp/a"));
-        assert_eq!(rig.calls(), []);
+        for path in ["/tmp/a", "/tmp/a\nb"] {
+            let mut rig = rig();
+            assert!(!rig.app.drop_file(path));
+            lose_first(&mut rig);
+            rig.app.focus_pane(rig.terminals[0]);
+            assert!(!rig.app.drop_file(path));
+            assert_eq!(rig.calls(), []);
+            assert_eq!(told(&mut rig), None);
+        }
+    }
+
+    /// What the user is told over the window.
+    fn told(rig: &mut Rig) -> Option<String> {
+        rig.app.notice_mut().keep_up(rig.now);
+        rig.app.notice().text().map(str::to_owned)
     }
 
     #[test]
-    fn a_file_whose_name_could_press_keys_is_not_typed() {
-        let mut rig = rig();
-        rig.app.focus_pane(rig.terminals[0]);
+    fn a_file_whose_name_could_press_keys_is_not_typed_and_the_user_told() {
         for path in ["/tmp/a\u{15}b\r", "/tmp/a\nb", "/tmp/\u{1b}[201~b"] {
+            let mut rig = rig();
+            rig.app.focus_pane(rig.terminals[0]);
             assert!(!rig.app.drop_file(path), "{path:?}");
+            assert_eq!(rig.calls(), []);
+            assert_eq!(
+                told(&mut rig).as_deref(),
+                Some("the path of a dropped file holds control characters, so it was not typed")
+            );
         }
-        assert_eq!(rig.calls(), []);
     }
 
     #[test]

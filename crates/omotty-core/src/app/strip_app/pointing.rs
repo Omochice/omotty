@@ -2,7 +2,7 @@
 
 use super::StripApp;
 use crate::app::pane::Pane;
-use crate::app::terminal_control::{SelectStep, Spot, TerminalControl, Wheel};
+use crate::app::terminal_control::{Dropped, SelectStep, Spot, TerminalControl, Wheel};
 use crate::domain::mouse_report::MouseAction;
 use crate::domain::pane_id::PaneId;
 use crate::domain::strip_keys::Modifiers;
@@ -35,13 +35,27 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.look_at(pane, |view, control| control.select(view, step))
     }
 
-    /// Types the path of a file dropped on the window into the focused terminal, telling whether that is one that takes it.
+    /// Types the path of a file dropped on the window into the focused terminal, telling whether it did.
+    ///
+    /// The user is told of a path that a terminal cannot be given, as it may be one of several dropped together.
     pub fn drop_file(&mut self, path: &str) -> bool {
         let focused = self.workspace.focused_mut();
         let Some(pane) = focused.and_then(|pane| pane.terminal_id()) else {
             return false;
         };
-        self.look_at(pane, |view, control| control.drop_file(view, path))
+        let mut is_unsafe = false;
+        let typed = self.look_at(pane, |view, control| {
+            let dropped = control.drop_file(view, path);
+            is_unsafe = dropped == Dropped::Unsafe;
+            dropped == Dropped::Typed
+        });
+        if is_unsafe {
+            self.notice.tell_soon(
+                "the path of a dropped file holds control characters, so it was not typed"
+                    .to_owned(),
+            );
+        }
+        typed
     }
 
     /// Whether the presses and moves of the pointer over the terminal named `pane` are for its program.
