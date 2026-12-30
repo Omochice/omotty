@@ -350,11 +350,10 @@ impl Pointer {
                 Target::Terminal(on.carried_to(self.grid(on.pane)?)?)
             }
             Target::Row { pane, rect } => {
-                let row = self.row(pane);
+                let row = self.row(pane)?;
                 // While the row is where it was, a pointer beside it is on another one, however near.
-                let carried_off = row != Some(rect) && last.is_near(self.at);
-                let is_on_it = row.is_some_and(|row| row.contains(self.at));
-                (is_on_it || carried_off).then_some(last.on)?
+                let carried_off = row != rect && last.is_near(self.at);
+                (row.contains(self.at) || carried_off).then_some(last.on)?
             }
             _ => return None,
         };
@@ -1456,6 +1455,23 @@ mod tests {
         rig.click_at(FIRST, 10.0);
         assert_eq!(rig.focused(), 2);
         assert!(rig.copy_mode(1).is_none());
+    }
+
+    #[test]
+    fn a_click_goes_on_from_none_on_a_row_of_the_dashboard_that_is_gone_by_now() {
+        let mut rig = rig();
+        let first = rig.terminals[0];
+        rig.click_at(DASHBOARD, 50.0);
+        for area in &mut rig.pointer.areas {
+            if let Shows::Dashboard { rows } = &mut area.shows {
+                *rows = vec![(first, rect(0.0, 40.0, 100.0, 20.0))];
+            }
+        }
+        rig.click_at(DASHBOARD, 50.0);
+        assert_eq!(rig.selected(), Some(first));
+        assert_eq!(rig.focused(), 0);
+        rig.click_at(DASHBOARD, 50.0);
+        assert_eq!(rig.focused(), 1);
     }
 
     #[test]
