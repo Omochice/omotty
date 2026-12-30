@@ -25,14 +25,16 @@ pub struct History {
     rows: Vec<Row>,
 }
 
-/// Where a row is among the lines of a history.
+/// The end of a row whose text is to be found again among rows of another width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Place {
-    line: usize,
-    offset: usize,
+pub(crate) enum RowEnd {
+    /// Its first character.
+    First,
+    /// Its last character.
+    Last,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Row {
     /// The text with the escape sequences that color it.
     styled: String,
@@ -205,23 +207,22 @@ impl History {
         self.rows.resize_with(len, Row::default);
     }
 
-    /// Which line `row` belongs to and how far into it the row is, which names the row whatever width the lines are laid out for.
-    pub(crate) fn place_of(&self, row: usize) -> Place {
-        let up_to = &self.rows[..self.rows.len().min(row + 1)];
-        let begins = |row: &Row| !row.continued;
-        let first = up_to.iter().rposition(begins).unwrap_or(0);
-        Place {
-            line: up_to.iter().skip(1).filter(|row| begins(row)).count(),
-            offset: up_to.len().saturating_sub(first + 1),
+    /// The row of `other`, which has the same lines laid out for another width, that shows what is at `end` of `row` here.
+    ///
+    /// One past the last row when `other` ends before the line of `row`.
+    pub(crate) fn row_in(&self, other: &Self, row: usize, end: RowEnd) -> usize {
+        let mut above = 0;
+        let mut others_above = 0;
+        let mut others = other.lines();
+        for line in self.lines() {
+            let there = others.next().unwrap_or_default();
+            if row < above + line.len() {
+                return others_above + row_in_line(line, there, row - above, end);
+            }
+            above += line.len();
+            others_above += there.len();
         }
-    }
-
-    /// The row at `place`, or the last one of its line when that takes fewer rows here.
-    pub(crate) fn row_at(&self, place: Place) -> usize {
-        let mut lines = self.lines();
-        let above: usize = lines.by_ref().take(place.line).map(<[Row]>::len).sum();
-        let rows = lines.next().map_or(0, <[Row]>::len);
-        above + place.offset.min(rows.saturating_sub(1))
+        others_above
     }
 
     /// The rows of each line, which are several where its text ran past the edge.
@@ -284,6 +285,27 @@ impl History {
         Parser::new().advance(&mut grid, written.as_bytes());
         grid
     }
+}
+
+/// The row of `there` that shows what is at `end` of the row `at` of `line`, both being the rows of one line.
+fn row_in_line(line: &[Row], there: &[Row], at: usize, end: RowEnd) -> usize {
+    // Not left to the count, as a row that the program erased in the middle of a line has no character to go by.
+    if line == there {
+        return at;
+    }
+    let lengths = |rows| up_to_edges(rows).map(|text| characters(&text).count());
+    let before = |rows: usize| lengths(line).take(rows).sum::<usize>();
+    let character = match end {
+        RowEnd::First => before(at),
+        RowEnd::Last => before(at + 1).saturating_sub(1),
+    };
+    let mut seen = 0;
+    lengths(there)
+        .position(|length| {
+            seen += length;
+            character < seen
+        })
+        .unwrap_or(there.len().saturating_sub(1))
 }
 
 /// Tells whether text fits a row of a screen.
@@ -440,6 +462,39 @@ pub(crate) mod tests {
             rows(&history.laid_out(9)),
             owned(&[("ab字cd", false), ("", false), ("efg", false)])
         );
+    }
+
+    #[test]
+    fn a_row_is_found_again_by_the_text_at_either_end_of_it() {
+        let given = [
+            ("x", false),
+            ("abcd", false),
+            ("efgh", true),
+            ("ij", true),
+            ("y", false),
+        ];
+        let history = history(4, &given);
+        for (cols, end, found) in [
+            (4, RowEnd::First, [0, 1, 2, 3, 4]),
+            (6, RowEnd::First, [0, 1, 1, 2, 3]),
+            (6, RowEnd::Last, [0, 1, 2, 2, 3]),
+            (3, RowEnd::First, [0, 1, 2, 3, 5]),
+            (3, RowEnd::Last, [0, 2, 3, 4, 5]),
+        ] {
+            let other = history.laid_out(cols);
+            let rows = [0, 1, 2, 3, 4].map(|row| history.row_in(&other, row, end));
+            assert_eq!(rows, found, "{cols} {end:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_without_text_is_found_again_in_a_line_that_stays_as_it_is() {
+        let history = history(4, &[("abcd", false), ("", true), ("ij", true)]);
+        let other = history.laid_out(4);
+        for end in [RowEnd::First, RowEnd::Last] {
+            let rows = [0, 1, 2].map(|row| history.row_in(&other, row, end));
+            assert_eq!(rows, [0, 1, 2], "{end:?}");
+        }
     }
 
     #[test]
