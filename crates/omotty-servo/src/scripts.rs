@@ -305,7 +305,15 @@ const WRITE_FIELD: &str = concat!(
     const { prototype } = field.localName === "input" ? view.HTMLInputElement : view.HTMLTextAreaElement;
     const before = field.value;
     // Assigning to the field itself could go through a property that a framework put there to track the value, which would then take the event for no change.
-    Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, value);
+    const set = (value) => Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, value);
+    set(value);
+    // The page may have made the field one for numbers, dates or colors meanwhile, which drops a text that is none of those, along with what it held.
+    // One for addresses only takes spaces out of the text.
+    const bare = (text) => text.replace(/\s+/g, "");
+    if (bare(field.value) !== bare(value)) {
+      set(before);
+      return false;
+    }
     // Compared after the field has made a text of its own kind of it, as one for an address drops the spaces around it.
     if (field.value === before) return true;
     field.dispatchEvent(new view.InputEvent("input", { bubbles: true, composed: true, inputType }));
