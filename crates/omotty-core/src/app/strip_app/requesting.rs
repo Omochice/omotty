@@ -158,14 +158,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         T::Error: fmt::Display,
         P::Error: fmt::Display,
     {
-        // After the column under it, as the terminal over the columns has no place among them.
-        let under = || self.workspace.strip().focused_index();
-        let index = self
-            .index_of_session(asker)
-            .or_else(|| self.drops_down(asker).then(under));
-        let Some(index) = index else {
-            return Err(Answer::NotHere);
-        };
+        let index = self.index_of_asker(asker).ok_or(Answer::NotHere)?;
         let strip = self.workspace.strip();
         self.requested
             .retain(|pane| strip.items().any(|item| item.id() == Some(*pane)));
@@ -206,6 +199,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             Some(directory) => format!("opened by the terminal in {directory}"),
             None => "opened by a terminal".to_owned(),
         }
+    }
+
+    /// Where the terminal showing `asker` is in the strip, or nothing when this window does not show it.
+    fn index_of_asker(&self, asker: u128) -> Option<usize> {
+        // That of the column under it, as the terminal over the columns has no place among them.
+        let under = || self.workspace.strip().focused_index();
+        self.index_of_session(asker)
+            .or_else(|| self.drops_down(asker).then(under))
     }
 
     /// Where the terminal showing `session` is in the strip.
