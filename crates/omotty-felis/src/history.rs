@@ -165,7 +165,7 @@ impl History {
         };
         let mut rows = Vec::with_capacity(self.rows.len());
         let mut broken: Vec<&[Row]> = Vec::new();
-        for line in self.rows.chunk_by(|_, next| next.continued) {
+        for line in self.lines() {
             if stays(line) {
                 break_lines(&mut broken, cols, &mut rows);
                 rows.extend_from_slice(line);
@@ -218,10 +218,15 @@ impl History {
 
     /// The row at `place`, or the last one of its line when that takes fewer rows here.
     pub(crate) fn row_at(&self, place: Place) -> usize {
-        let mut lines = self.rows.chunk_by(|_, next| next.continued);
+        let mut lines = self.lines();
         let above: usize = lines.by_ref().take(place.line).map(<[Row]>::len).sum();
         let rows = lines.next().map_or(0, <[Row]>::len);
         above + place.offset.min(rows.saturating_sub(1))
+    }
+
+    /// The rows of each line, which are several where its text ran past the edge.
+    fn lines(&self) -> impl Iterator<Item = &[Row]> {
+        self.rows.chunk_by(|_, next| next.continued)
     }
 
     /// How many cells wide the rows are.
