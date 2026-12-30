@@ -542,7 +542,13 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                         }
                         None
                     }
-                    Pressed::CopyMode => None,
+                    Pressed::CopyMode => {
+                        // The pointer may start copy mode again while the key that left it is still held, which then must not act there.
+                        if control.reading().is_none() {
+                            self.pressed.remove(&stroke.code);
+                        }
+                        None
+                    }
                     Pressed::Reopen => {
                         reopen = Some(InPlace::Same);
                         None

@@ -388,6 +388,21 @@ mod tests {
     }
 
     #[test]
+    fn a_key_held_on_after_it_left_copy_mode_leaves_the_next_copy_mode_alone() {
+        let (mut app, log) = app_with(&[]);
+        enter_copy_mode(&mut app, &log);
+        let q = KeyStroke {
+            code: KeyCode(2),
+            ..stroke(typed("q"))
+        };
+        app.key(Some(chord(PLAIN, "q")), &q).unwrap();
+        assert_eq!(in_copy_mode(&app), 0);
+        enter_copy_mode(&mut app, &log);
+        app.key(Some(chord(PLAIN, "q")), &held(&q)).unwrap();
+        assert_eq!(in_copy_mode(&app), 1);
+    }
+
+    #[test]
     fn a_key_held_on_after_it_closed_the_labels_or_picked_a_link_types_nothing() {
         for (key, columns) in [("z", 2), ("a", 3)] {
             let (mut app, log, pages) = app_with_pages(&[]);
