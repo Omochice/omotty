@@ -444,6 +444,13 @@ impl ApplicationHandler<UserEvent> for App {
         };
         // As servoshell does, so that input handed to a page is acted on without waiting for Servo to wake the loop.
         running.app.pages().spin();
+        // A prompt acts on what was typed into it once it is painted, and a key that is not for it can close it before that or open another in its place.
+        if running.app.takes_text()
+            && !running.is_for_egui(&event)
+            && !running.egui_input.egui_input().events.is_empty()
+        {
+            running.redraw();
+        }
         // Asked of the app, as egui knows only what is typed: it leaves out the text of a key held with Control or Command, but not that of one held with Alt or of the key that opened the prompt.
         if running.is_for_egui(&event) {
             let _ = running.egui_input.on_window_event(&running.window, &event);
