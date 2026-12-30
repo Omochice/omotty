@@ -76,6 +76,20 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.follow_focus();
     }
 
+    /// `request` as long as the program still waits for the answer `now`, and otherwise nothing, once the program was told why.
+    ///
+    /// To be asked right before [`Self::handle`] is handed the request, as that is not told the time.
+    pub fn unless_late(&self, request: ColumnRequest, now: Instant) -> Option<ColumnRequest> {
+        // A program in a terminal of another window goes on to that one once it hears that the terminal is not here, but not after a refusal.
+        let is_here = self.index_of_asker(request.asker).is_some();
+        if is_here && request.until <= now {
+            let reason = "the window was busy for too long".to_owned();
+            request.reply.send(Answer::Failed(reason));
+            return None;
+        }
+        Some(request)
+    }
+
     /// Opens the column a program asks for, and answers it unless that has to wait for [`Self::answer_programs`].
     pub(super) fn column_requested(&mut self, request: ColumnRequest)
     where
@@ -230,12 +244,12 @@ mod tests {
     use crate::app::strip_app::rig::{
         ALT, App, CMD, CMD_SHIFT, Log, MINUTE, Shared, app_with_clipboard, app_with_pages,
         app_with_two_terminals, ask, ask_until, end_session, focused_hints_open, home, last_start,
-        lost, open_hints, open_page, pane_ids, press, press_enter, run_make,
+        lost, open_hints, open_page, pane_ids, press, press_enter, request, run_make,
     };
     use crate::domain::pane_id::PaneId;
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
-    use crate::port::column_request::{Answer, Wanted};
+    use crate::port::column_request::{Answer, ColumnRequest, Wanted};
     use crate::port::event::AppEvent;
     use crate::port::terminals::{SessionEnd, Start, Terminal};
 
@@ -553,6 +567,43 @@ mod tests {
         let answer = ask(&mut app, 6, Wanted::Page(home()));
         assert_eq!(answer, Some(Answer::NotHere));
         assert_eq!(app.strip().len(), 3);
+    }
+
+    /// What becomes of the request of a program in the terminal showing `asker` that waits no longer, and what the program hears.
+    fn late(app: &App, asker: u128) -> (Option<ColumnRequest>, Result<Answer, TryRecvError>) {
+        let now = Instant::now();
+        let (request, answered) = request(asker, Wanted::Page(home()), now);
+        (app.unless_late(request, now), answered.try_recv())
+    }
+
+    #[test]
+    fn a_program_that_waits_no_longer_is_told_so_and_asks_for_nothing() {
+        let (mut app, log, _pages) = app_with_two_terminals();
+        press(&mut app, ALT, "t");
+        log.borrow().sessions[2].set(Some(6));
+        for asker in [5, 6] {
+            let (request, answer) = late(&app, asker);
+            assert!(request.is_none(), "{asker}");
+            assert!(matches!(answer, Ok(Answer::Failed(_))), "{asker}");
+        }
+    }
+
+    #[test]
+    fn a_program_in_no_terminal_of_the_window_is_not_told_that_it_came_too_late() {
+        let (app, _log, _pages) = app_with_two_terminals();
+        let (request, answer) = late(&app, 6);
+        assert!(request.is_some());
+        assert_eq!(answer, Err(TryRecvError::Empty));
+    }
+
+    #[test]
+    fn a_program_that_still_waits_gets_no_answer_before_there_is_one() {
+        let (app, _log, _pages) = app_with_two_terminals();
+        let now = Instant::now();
+        let (request, answered) = request(5, Wanted::Page(home()), now + MINUTE);
+        let request = app.unless_late(request, now);
+        assert!(request.is_some());
+        assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
     }
 
     #[test]

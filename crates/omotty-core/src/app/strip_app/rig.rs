@@ -601,15 +601,26 @@ pub(super) fn ask_until(
     wanted: Wanted,
     until: Instant,
 ) -> Receiver<Answer> {
+    let (request, answered) = request(asker, wanted, until);
+    app.handle(AppEvent::ColumnRequested(request));
+    answered
+}
+
+/// What a program in the terminal showing `asker` that waits until `until` asks with, and where it hears the answer.
+pub(super) fn request(
+    asker: u128,
+    wanted: Wanted,
+    until: Instant,
+) -> (ColumnRequest, Receiver<Answer>) {
     let (answer, answered) = std::sync::mpsc::channel();
-    app.handle(AppEvent::ColumnRequested(ColumnRequest {
+    let request = ColumnRequest {
         asker,
         wanted,
         until,
         // Nobody listens any more in the tests that are about something else.
         reply: Reply::new(move |said| drop(answer.send(said))),
-    }));
-    answered
+    };
+    (request, answered)
 }
 
 pub(super) fn run_make() -> Start {
