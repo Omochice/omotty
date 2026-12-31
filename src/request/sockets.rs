@@ -182,6 +182,10 @@ mod tests {
         fs::create_dir(&scratch.0).unwrap();
         let stale = scratch.0.join("0.sock");
         drop(UnixListener::bind(&stale).unwrap());
+        // A program that another test is just starting holds the socket as well, until it runs.
+        while !UnixStream::connect(&stale).is_err_and(|err| nobody_listens(&err)) {
+            std::thread::yield_now();
+        }
         let (_listener, socket) = listen(&scratch.0).unwrap();
         assert_eq!(socket.0, stale);
     }

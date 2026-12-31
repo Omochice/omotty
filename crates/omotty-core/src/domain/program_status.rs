@@ -37,6 +37,8 @@ pub enum StatusEvent {
     Available {
         /// Every record each session holds already, by the session's id.
         held: Vec<(u128, Vec<Record>)>,
+        /// When the daemon told of them.
+        at: Instant,
     },
 }
 
@@ -92,6 +94,11 @@ pub struct Reports {
 }
 
 impl Reports {
+    /// Whether `records` are everything the session holds.
+    pub fn are(&self, records: &[Record]) -> bool {
+        self.records == records
+    }
+
     /// Takes `records` as everything the session holds, without a program having just reported any of them.
     ///
     /// A record the user has seen stays seen.

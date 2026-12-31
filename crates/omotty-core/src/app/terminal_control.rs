@@ -12,7 +12,7 @@ use crate::app::link_hints::{LinkHints, LinkPick};
 use crate::domain::copy_mode::CopyMode;
 use crate::domain::copy_mode_keys::CopyKeys;
 use crate::domain::key_input::{Key, reaches_program};
-use crate::domain::key_stroke::{KeyCode, KeyStroke};
+use crate::domain::key_stroke::KeyStroke;
 use crate::domain::scroll::Scroll;
 use crate::domain::terminal_keys::TerminalAction;
 use crate::domain::text_search::Direction;
@@ -43,8 +43,6 @@ pub enum Pressed {
     Reopen,
     /// Nowhere, as the terminal has no session to hear of it.
     Nowhere,
-    /// Nowhere, as the key is only still held from the press that put an end to copy mode or the labels.
-    LeftOver,
 }
 
 /// Why a key press on a terminal did not do what it asked for.
@@ -65,24 +63,20 @@ pub enum Reading {
     Links(LinkHints),
 }
 
-/// What omotty keeps of one terminal apart from the terminal itself: what the user reads it with, how it lost its session, how far the wheel is on its way to the next line, what the pointer is about to select, and which key put an end to the reading.
+/// What omotty keeps of one terminal apart from the terminal itself: what the user reads it with, how it lost its session, how far the wheel is on its way to the next line, and what the pointer is about to select.
 #[derive(Debug, Default)]
 pub struct TerminalControl {
     reading: Option<Reading>,
     lost: Option<Lost>,
     wheel: WheelRemainder,
     selecting: Selecting,
-    /// The key whose press ended the reading last, until it is pressed anew.
-    // Not forgotten with the press of another key, as Shift may go down while the one held goes on repeating.
-    left_by: Option<KeyCode>,
 }
 
 impl TerminalControl {
     /// Does what a key press asks for: `action` when its chord is bound to one, the command it stands for by `copy_keys` while copy mode is on, and otherwise whatever `terminal` makes of it.
     ///
     /// While copy mode is on, or once the session is lost, no key reaches `terminal`.
-    /// Copy mode answers to no action but [`TerminalAction::Copy`].
-    /// A key held on after it put an end to the reading does nothing more, as the user meant it for what they read.
+    /// Copy mode answers to no action but [`TerminalAction::Copy`], while a key bound to any but the labels takes those away and acts, unless it types a letter.
     ///
     /// # Errors
     /// Fails when the selection cannot be put on `clipboard`, which leaves copy mode on with the selection in it, or when what `clipboard` holds cannot be pasted.
@@ -94,36 +88,40 @@ impl TerminalControl {
         stroke: &KeyStroke,
         clipboard: &mut C,
     ) -> Result<Pressed, TerminalKeyFailed<C::Error>> {
-        if self.left_by == Some(stroke.code) {
-            if stroke.repeat {
-                return Ok(Pressed::LeftOver);
-            }
-            self.left_by = None;
-        }
         match &mut self.reading {
             Some(Reading::CopyMode(copying)) => {
                 let after = if action == Some(TerminalAction::Copy) {
                     copying.copy(clipboard)
                 } else {
-                    copying.key(copy_keys, &stroke.input, clipboard)
+                    copying.key(copy_keys, stroke, clipboard)
                 }
                 .map_err(TerminalKeyFailed::Clipboard)?;
                 if after == After::Leave {
-                    self.leave_by(stroke.code);
+                    self.leave();
                 }
                 Ok(Pressed::CopyMode)
             }
-            Some(Reading::Links(hints)) => Ok(match hints.press(&stroke.input) {
-                LinkPick::Narrowed => Pressed::Links,
+            Some(Reading::Links(hints)) => match hints.press(&stroke.input) {
+                LinkPick::Narrowed => Ok(Pressed::Links),
                 LinkPick::Chosen(url) => {
-                    self.leave_by(stroke.code);
-                    Pressed::Follow(url)
+                    self.leave();
+                    Ok(Pressed::Follow(url))
+                }
+                LinkPick::Missed => {
+                    self.leave();
+                    Ok(Pressed::Links)
                 }
                 LinkPick::Closed => {
-                    self.leave_by(stroke.code);
-                    Pressed::Links
+                    self.leave();
+                    // The labels only go when asked for once more, as they would come up again looking the same.
+                    let asked = action.filter(|asked| *asked != TerminalAction::Links);
+                    if asked.is_some() {
+                        self.act(terminal, asked, stroke, clipboard)
+                    } else {
+                        Ok(Pressed::Links)
+                    }
                 }
-            }),
+            },
             None => self.act(terminal, action, stroke, clipboard),
         }
     }
@@ -211,11 +209,6 @@ impl TerminalControl {
         self.selecting = Selecting::default();
     }
 
-    fn leave_by(&mut self, key: KeyCode) {
-        self.leave();
-        self.left_by = Some(key);
-    }
-
     /// Has copy mode go on over the history `terminal` read for it.
     pub fn history_read(&mut self, terminal: &mut impl Terminal) {
         // Taken even when copy mode was left meanwhile, as the terminal would hold on to it otherwise.
@@ -276,7 +269,7 @@ mod tests {
     use crate::app::fake_clipboard::{ClipboardLog, FakeClipboard, Unreachable};
     use crate::domain::font_size::FontSize;
     use crate::domain::key_input::KeyInput;
-    use crate::domain::key_stroke::Code;
+    use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::links::Link;
     use crate::domain::mouse_report::MouseReport;
     use crate::domain::screen_text::tests::{at, hard, screen};
@@ -370,30 +363,19 @@ mod tests {
         }
     }
 
+    const CONTROL: Modifiers = Modifiers {
+        control: true,
+        alt: false,
+        shift: false,
+        platform: false,
+        function: false,
+    };
+
     fn typed(text: &str, modifiers: Modifiers) -> KeyInput {
         KeyInput {
             key: Key::Character(text.to_owned()),
             text: Some(text.to_owned()),
             modifiers,
-        }
-    }
-
-    /// The press of `input` on the physical key `code`.
-    fn stroke_on(code: u32, input: &KeyInput) -> KeyStroke {
-        KeyStroke {
-            input: input.clone(),
-            code: KeyCode(code),
-            position: Code::Unidentified,
-            pressed: true,
-            repeat: false,
-        }
-    }
-
-    /// `stroke` over again, as its key is held.
-    fn held(stroke: &KeyStroke) -> KeyStroke {
-        KeyStroke {
-            repeat: true,
-            ..stroke.clone()
         }
     }
 
@@ -403,20 +385,19 @@ mod tests {
             action: Option<TerminalAction>,
             input: &KeyInput,
         ) -> Result<Pressed, TerminalKeyFailed<Unreachable>> {
-            self.stroke(action, &stroke_on(1, input))
-        }
-
-        fn stroke(
-            &mut self,
-            action: Option<TerminalAction>,
-            stroke: &KeyStroke,
-        ) -> Result<Pressed, TerminalKeyFailed<Unreachable>> {
+            let stroke = KeyStroke {
+                input: input.clone(),
+                code: KeyCode(1),
+                position: Code::Unidentified,
+                pressed: true,
+                repeat: false,
+            };
             let mut clipboard = FakeClipboard(Rc::clone(&self.clipboard));
             self.control.key(
                 &mut self.terminal,
                 action,
                 &CopyKeys::default(),
-                stroke,
+                &stroke,
                 &mut clipboard,
             )
         }
@@ -438,6 +419,13 @@ mod tests {
         fn enter(&mut self) {
             let pressed = self.press(Some(TerminalAction::CopyMode), &typed("q", ALT));
             assert_eq!(pressed, Ok(Pressed::EnteredCopyMode));
+        }
+
+        fn label_links(&mut self) {
+            let pressed = self.press(Some(TerminalAction::Links), &typed("o", ALT));
+            assert_eq!(pressed, Ok(Pressed::Links));
+            let labelled = matches!(self.control.reading(), Some(Reading::Links(_)));
+            assert!(labelled);
         }
 
         fn cursor(&self) -> Option<RowSpan> {
@@ -578,6 +566,63 @@ mod tests {
         assert_eq!(picked, Ok(Pressed::Follow(url)));
         assert!(rig.control.reading().is_none());
         assert!(rig.terminal.keys.borrow().is_empty());
+    }
+
+    /// A terminal whose four links are labelled, of which `f` is the last.
+    fn labelled() -> Rig {
+        let row = "http://a.example/ http://b.example/";
+        let mut rig = rig(screen(40, &[hard(row), hard(row)]));
+        rig.label_links();
+        rig
+    }
+
+    #[test]
+    fn a_chord_on_a_letter_picks_no_link_but_does_what_it_is_bound_to() {
+        let mut rig = labelled();
+        let pressed = rig.press(Some(TerminalAction::Search), &typed("f", CMD));
+        assert_eq!(pressed, Ok(Pressed::EnteredCopyMode));
+        assert!(rig.control.copying_mut().unwrap().is_asking());
+    }
+
+    #[test]
+    fn a_key_that_types_no_letter_does_what_it_is_bound_to_while_links_are_labelled() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        for modifiers in [shift, Modifiers::default()] {
+            let mut rig = labelled();
+            let page_up = KeyInput {
+                key: Key::PageUp,
+                text: None,
+                modifiers,
+            };
+            let scroll = Some(TerminalAction::Scroll(Scroll::HalfPageUp));
+            assert_eq!(rig.press(scroll, &page_up), Ok(Pressed::Scrolled));
+            assert!(rig.control.reading().is_none());
+        }
+    }
+
+    #[test]
+    fn a_letter_of_no_label_only_takes_the_labels_away_whatever_it_is_bound_to() {
+        let mut rig = labelled();
+        let scroll = Some(TerminalAction::Scroll(Scroll::HalfPageUp));
+        let pressed = rig.press(scroll, &typed("z", Modifiers::default()));
+        assert_eq!(pressed, Ok(Pressed::Links));
+        assert!(rig.control.reading().is_none());
+    }
+
+    #[test]
+    fn a_chord_bound_to_nothing_or_to_the_labels_themselves_only_takes_them_away() {
+        for (action, modifiers) in [(None, CONTROL), (Some(TerminalAction::Links), ALT)] {
+            let mut rig = labelled();
+            assert_eq!(
+                rig.press(action, &typed("f", modifiers)),
+                Ok(Pressed::Links)
+            );
+            assert!(rig.control.reading().is_none());
+            assert!(rig.terminal.keys.borrow().is_empty());
+        }
     }
 
     #[test]
@@ -874,71 +919,6 @@ mod tests {
             let a = typed("a", Modifiers::default());
             assert_eq!(rig.press(None, &a), Ok(Pressed::Terminal));
         }
-    }
-
-    #[test]
-    fn a_key_held_on_after_it_left_copy_mode_types_nothing_until_it_is_pressed_again() {
-        for leave in [
-            escape(),
-            typed("q", Modifiers::default()),
-            typed("y", Modifiers::default()),
-        ] {
-            let mut rig = rig(two_rows());
-            rig.enter();
-            rig.type_keys("v");
-            let leave = stroke_on(2, &leave);
-            assert_eq!(rig.stroke(None, &leave), Ok(Pressed::CopyMode));
-            assert_eq!(rig.cursor(), None);
-            let shift = KeyInput {
-                key: Key::Shift,
-                text: None,
-                modifiers: Modifiers::default(),
-            };
-            assert_eq!(rig.stroke(None, &held(&leave)), Ok(Pressed::LeftOver));
-            let _ = rig.stroke(None, &stroke_on(3, &shift));
-            assert_eq!(rig.stroke(None, &held(&leave)), Ok(Pressed::LeftOver));
-            assert!(!rig.terminal.keys.borrow().contains(&leave.input));
-            for stroke in [&leave, &held(&leave)] {
-                assert_eq!(rig.stroke(None, stroke), Ok(Pressed::Terminal));
-            }
-        }
-    }
-
-    #[test]
-    fn another_key_held_after_copy_mode_repeats_in_the_terminal() {
-        let mut rig = rig(two_rows());
-        rig.enter();
-        rig.type_keys("q");
-        let a = stroke_on(2, &typed("a", Modifiers::default()));
-        for stroke in [&a, &held(&a)] {
-            assert_eq!(rig.stroke(None, stroke), Ok(Pressed::Terminal));
-        }
-    }
-
-    #[test]
-    fn a_key_held_on_after_it_closed_the_labels_types_nothing() {
-        let mut rig = rig(screen(20, &[hard("http://a.example/")]));
-        let links = Some(TerminalAction::Links);
-        let _ = rig.press(links, &typed("o", ALT));
-        let x = stroke_on(2, &typed("x", Modifiers::default()));
-        assert_eq!(rig.stroke(None, &x), Ok(Pressed::Links));
-        assert_eq!(rig.stroke(None, &held(&x)), Ok(Pressed::LeftOver));
-        assert!(rig.terminal.keys.borrow().is_empty());
-    }
-
-    #[test]
-    fn a_key_held_on_after_it_picked_a_link_types_nothing() {
-        let mut rig = rig(screen(20, &[hard("http://a.example/")]));
-        let _ = rig.press(Some(TerminalAction::Links), &typed("o", ALT));
-        let Some(Reading::Links(hints)) = rig.control.reading() else {
-            panic!("no links are labelled");
-        };
-        let (label, _) = hints.labels().next().unwrap();
-        let pick = stroke_on(2, &typed(label, Modifiers::default()));
-        let url = Url::parse("http://a.example/").unwrap();
-        assert_eq!(rig.stroke(None, &pick), Ok(Pressed::Follow(url)));
-        assert_eq!(rig.stroke(None, &held(&pick)), Ok(Pressed::LeftOver));
-        assert!(rig.terminal.keys.borrow().is_empty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::app::drop_down::DropDown;
+use crate::app::drop_down::{DropDown, Slot};
 use crate::domain::program_status::{Record, Reports, Summary};
 use crate::domain::strip::Strip;
 use crate::domain::working_dir::{self, CwdChange, Locality};
@@ -25,10 +25,11 @@ pub enum Facts {
 /// What one dashboard row describes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowContent {
-    /// A terminal, with the status its program reported and the directory its shell is in, as far as they are known.
+    /// A terminal, with the status its program reported and the directory its shell is in, as far as they are known, and whether it is the one over the columns.
     Terminal {
         status: Option<Summary>,
         directory: Option<String>,
+        over_columns: bool,
     },
 }
 
@@ -50,6 +51,8 @@ pub struct Workspace<P> {
     strip: Strip<P>,
     drop_down: DropDown<P>,
     statuses: HashMap<u128, Reports>,
+    /// Whether what all sessions report was ever listed.
+    statuses_listed: bool,
     directories: HashMap<u128, Directory>,
 }
 
@@ -67,6 +70,7 @@ impl<P> Workspace<P> {
             strip: Strip::new(dashboard),
             drop_down: DropDown::default(),
             statuses: HashMap::new(),
+            statuses_listed: false,
             directories: HashMap::new(),
         }
     }
@@ -132,19 +136,32 @@ impl<P> Workspace<P> {
         self.statuses.entry(session).or_default().replace(records)
     }
 
-    /// Keeps `held` as everything the sessions report, forgetting the sessions it leaves out.
+    /// Keeps `held` as everything the sessions report, forgetting the sessions it leaves out, and returns those that report something else than when they were last heard of, each with its news as [`Self::record_status`] returns it.
     ///
     /// What the user has seen of them stays seen.
-    pub fn hold_statuses(&mut self, held: Vec<(u128, Vec<Record>)>) {
+    /// The first time returns none, as nothing tells then what is new.
+    pub fn hold_statuses(
+        &mut self,
+        held: Vec<(u128, Vec<Record>)>,
+    ) -> Vec<(u128, Option<Summary>)> {
+        let first = !std::mem::replace(&mut self.statuses_listed, true);
         let mut before = std::mem::take(&mut self.statuses);
-        self.statuses = held
-            .into_iter()
-            .map(|(session, records)| {
-                let mut reports = before.remove(&session).unwrap_or_default();
+        let mut changed = Vec::new();
+        for (session, records) in held {
+            let mut reports = before.remove(&session).unwrap_or_default();
+            if first {
                 reports.hold(records);
-                (session, reports)
-            })
-            .collect();
+            } else if !reports.are(&records) {
+                changed.push((session, reports.replace(records)));
+            }
+            self.statuses.insert(session, reports);
+        }
+        changed
+    }
+
+    /// Forgets everything `session` reported.
+    pub fn forget_status(&mut self, session: u128) {
+        self.statuses.remove(&session);
     }
 
     /// The status `session` is shown with, or `None` when it reported nothing that is still to be seen.
@@ -198,15 +215,20 @@ impl<P> Workspace<P> {
         title.unwrap_or_else(|| APP_TITLE.to_owned())
     }
 
-    /// How the dashboard lists every pane but itself, in strip order.
+    /// How the dashboard lists the terminals: those in the columns in strip order, and then the user's own over them.
+    ///
+    /// The editor over the columns is left out, as it is there only for the page it was opened from.
     pub fn rows(&self, facts: impl Fn(&P) -> Facts) -> Vec<(&P, RowContent)> {
-        self.strip
-            .items()
-            .filter_map(|pane| {
+        let columns = self.strip.items().map(|pane| (pane, false));
+        let over = self.drop_down.held(Slot::Shell).map(|pane| (pane, true));
+        columns
+            .chain(over)
+            .filter_map(|(pane, over_columns)| {
                 let content = match facts(pane) {
                     Facts::Terminal { session } => RowContent::Terminal {
                         status: session.and_then(|id| self.status(id)),
                         directory: session.and_then(|id| self.label(id)).cloned(),
+                        over_columns,
                     },
                     Facts::Dashboard | Facts::Page { .. } => return None,
                 };
@@ -365,10 +387,12 @@ mod tests {
                         msg: None,
                     }),
                     directory: Some("/tmp".to_owned()),
+                    over_columns: false,
                 },
                 RowContent::Terminal {
                     status: None,
                     directory: None,
+                    over_columns: false,
                 },
             ]
         );

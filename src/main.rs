@@ -399,8 +399,8 @@ impl ApplicationHandler<UserEvent> for App {
         };
         // As servoshell does, so that input handed to a page is acted on without waiting for Servo to wake the loop.
         running.app.pages().spin();
-        // egui leaves out the text of a key held with Control or Command, but a prompt would take that of one held with Alt for typed.
-        if !running.is_for_strip(&event) {
+        // Asked of the app, as egui knows only what is typed: it leaves out the text of a key held with Control or Command, but not that of one held with Alt or of the key that opened the prompt.
+        if running.is_for_egui(&event) {
             let _ = running.egui_input.on_window_event(&running.window, &event);
         }
         match event {
@@ -473,14 +473,17 @@ impl Running {
         self.window.request_redraw();
     }
 
-    /// Whether `event` is the press of a chord that the strip answers to.
-    fn is_for_strip(&self, event: &WindowEvent) -> bool {
+    /// Whether egui is to hear of `event`, which it is of all but the key presses that a prompt must not take for typed.
+    fn is_for_egui(&self, event: &WindowEvent) -> bool {
         let WindowEvent::KeyboardInput { event, .. } = event else {
-            return false;
+            return true;
         };
-        event.state.is_pressed()
-            && chord(&event.key_without_modifiers(), self.modifiers)
-                .is_some_and(|chord| self.app.is_for_strip(chord))
+        let key = event.key_without_modifiers();
+        !event.state.is_pressed()
+            || self.app.may_be_typed(
+                chord(&key, self.modifiers),
+                &key_stroke(event, self.modifiers),
+            )
     }
 
     /// Shows `what` went wrong over the window, and writes it to stderr, where it stays.

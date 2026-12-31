@@ -2,7 +2,7 @@
 
 use crate::domain::copy_mode::CopyMode;
 use crate::domain::copy_mode_keys::{CopyCommand, CopyKeys};
-use crate::domain::key_input::KeyInput;
+use crate::domain::key_stroke::KeyStroke;
 use crate::domain::screen_text::ScreenText;
 use crate::domain::sequences::Typing;
 use crate::domain::text_search::{Direction, Pattern};
@@ -45,20 +45,22 @@ impl Copying {
     /// Does what a key press asks for by `keys`, if anything.
     ///
     /// A key pressed while text is typed to look for does nothing, as the UI edits the text from the same key events.
+    /// One that starts a selection does not take it back by being held on.
     ///
     /// # Errors
     /// Fails when the selection cannot be put on `clipboard`, which leaves the selection as it was.
     pub fn key<C: Clipboard>(
         &mut self,
         keys: &CopyKeys,
-        input: &KeyInput,
+        stroke: &KeyStroke,
         clipboard: &mut C,
     ) -> Result<After, C::Error> {
         if self.prompt.is_some() {
             return Ok(After::Stay);
         }
-        match keys.command(&mut self.typing, input) {
+        match keys.command(&mut self.typing, &stroke.input) {
             Some(CopyCommand::Go(motion)) => self.mode.go(motion),
+            Some(CopyCommand::Select(_)) if stroke.repeat => {}
             Some(CopyCommand::Select(kind)) => self.mode.toggle_selection(kind),
             Some(CopyCommand::Search(direction)) => self.ask(direction),
             Some(CopyCommand::NextMatch) => self.mode.next_match(),
@@ -95,6 +97,11 @@ impl Copying {
             direction,
             text: String::new(),
         });
+    }
+
+    /// Whether text is typed to look for.
+    pub fn is_asking(&self) -> bool {
+        self.prompt.is_some()
     }
 
     /// The text typed to look for and the way it is looked for, for the UI to edit in place, or `None` while none is asked for.
@@ -142,7 +149,8 @@ mod tests {
 
     use super::*;
     use crate::app::fake_clipboard::FakeClipboard;
-    use crate::domain::key_input::Key;
+    use crate::domain::key_input::{Key, KeyInput};
+    use crate::domain::key_stroke::{Code, KeyCode};
     use crate::domain::screen_text::tests::{at, hard, screen};
     use crate::domain::strip_keys::Modifiers;
 
@@ -155,14 +163,20 @@ mod tests {
     }
 
     fn press(copying: &mut Copying, key: Key) -> After {
-        let input = KeyInput {
-            key,
-            text: None,
-            modifiers: Modifiers::default(),
+        let stroke = KeyStroke {
+            input: KeyInput {
+                key,
+                text: None,
+                modifiers: Modifiers::default(),
+            },
+            code: KeyCode(1),
+            position: Code::Unidentified,
+            pressed: true,
+            repeat: false,
         };
         let mut clipboard = FakeClipboard(Rc::default());
         copying
-            .key(&CopyKeys::default(), &input, &mut clipboard)
+            .key(&CopyKeys::default(), &stroke, &mut clipboard)
             .unwrap()
     }
 

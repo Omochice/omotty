@@ -6,6 +6,7 @@ mod editing;
 mod finding;
 mod following;
 mod keeping;
+mod listening;
 mod opening;
 mod pointing;
 mod requesting;
@@ -13,10 +14,12 @@ mod requesting;
 mod rig;
 mod turning;
 
+use std::collections::HashMap;
 use std::fmt;
 
 use editing::{Edit, Written};
 use keeping::Keeper;
+use listening::Listener;
 use opening::InPlace;
 use requesting::Waiting;
 
@@ -35,7 +38,7 @@ use crate::domain::axis::Axis;
 use crate::domain::focus_trail::FocusTrail;
 use crate::domain::font_size::{FontSize, FontSizeChange};
 use crate::domain::key_input::{Key, reaches_program};
-use crate::domain::key_stroke::KeyStroke;
+use crate::domain::key_stroke::{KeyCode, KeyStroke};
 use crate::domain::pane_id::{PaneId, PaneIds};
 use crate::domain::parked_sessions::ListedSession;
 use crate::domain::program_status::StatusEvent;
@@ -100,25 +103,6 @@ type KeyResult<T, P, C> =
 /// What the strip of a window shows in one column.
 type PaneOf<T, P> = Pane<<T as Terminals>::Terminal, <P as Pages>::Page>;
 
-/// Whether what `action` does is seen in the columns of a strip along `axis`.
-fn is_among_columns(action: StripAction, axis: Axis) -> bool {
-    match action {
-        StripAction::Focus(side) | StripAction::Move(side) => axis.step(side).is_some(),
-        StripAction::CycleShare
-        | StripAction::Open
-        | StripAction::OpenPage
-        | StripAction::FocusNumber(_)
-        | StripAction::FocusDashboard
-        | StripAction::FocusPrevious
-        | StripAction::BringBack => true,
-        // What the finder is asked for puts the terminal away, and not before anything is.
-        StripAction::FindColumn
-        | StripAction::Close
-        | StripAction::FontSize(_)
-        | StripAction::DropDown => false,
-    }
-}
-
 /// What a window can start from.
 pub struct Past {
     /// Where the columns of earlier windows are kept, and those of this one from now on.
@@ -158,6 +142,9 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     /// The texts that pages were given and have not answered for.
     written: Vec<Written>,
     keeper: Keeper,
+    /// What the last press of each key went to that is not known to be up again.
+    // By key rather than the last press alone, as Shift may go down while the one held goes on repeating.
+    pressed: HashMap<KeyCode, Listener>,
 }
 
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
@@ -211,6 +198,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             edit: None,
             written: Vec::new(),
             keeper: Keeper::over(store),
+            pressed: HashMap::new(),
         };
         let Beginning { columns, drop_down } = restore::beginning(recalled, sessions);
         problems.extend(app.restore(columns)?);
@@ -229,10 +217,17 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     ///
     /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key; a terminal receives `stroke` unless copy mode claims it, a page unless its keys claim it.
     /// The notice over the window goes away with the press.
+    /// A key held on goes only where its press went, and does nothing once the keys go elsewhere.
     ///
     /// # Errors
     /// Fails when the press asks for a column that cannot be opened, leaving the strip as it was, or for a copy or paste the clipboard or the terminal refuses.
     pub fn key(&mut self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> KeyResult<T, P, C> {
+        if self.is_left_over(chord, stroke) {
+            return Ok(Flow::Continue);
+        }
+        if !stroke.repeat {
+            self.note_press(chord, stroke);
+        }
         // A modifier pressed alone is no more than the start of a chord, so the user has not gone on yet.
         if !stroke.input.key.is_modifier() {
             self.notice.clear();
@@ -242,17 +237,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         flow
     }
 
-    /// Whether a press of `chord` is one for the strip, whatever else is open over the columns.
-    ///
-    /// None is while a column is looked for, as every key belongs to that.
-    pub fn is_for_strip(&self, chord: Chord<'_>) -> bool {
-        self.finder.is_none() && self.settings.keys.strip.action(chord).is_some()
-    }
-
     /// Hands a key release to the page its press went to, which a script in it may listen for; no other pane wants releases.
     ///
     /// The focus may have moved since the press, so the release goes by where the press went rather than by where the focus is.
     pub fn key_released(&mut self, stroke: &KeyStroke) {
+        self.pressed.remove(&stroke.code);
         // Each control is asked rather than a map from key to page kept here, so that a press is forgotten with the page that closes on it.
         for pane in self.workspace.panes_mut() {
             if let Pane::Page { view, control, .. } = pane {
@@ -274,9 +263,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.window_focused = focused;
     }
 
-    /// Focuses the column named `pane`, putting away the terminal over the columns, or stays put when no column has that name.
+    /// Focuses the column named `pane`, putting away the terminal over the columns, or brings up the terminal over the columns that has that name, or stays put when none does.
     pub fn focus_pane(&mut self, pane: PaneId) {
-        self.workspace.focus_where(|item| item.id() == Some(pane));
+        let named = |item: &PaneOf<T, P>| item.id() == Some(pane);
+        if !self.workspace.focus_where(named) {
+            let drop_down = self.workspace.drop_down_mut();
+            if let Some(slot) = drop_down.slot_where(named) {
+                drop_down.bring_up(slot);
+            }
+        }
         self.follow_focus();
     }
 
@@ -355,9 +350,9 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.dashboard.set_unavailable(Some(reason));
                 Flow::Continue
             }
-            AppEvent::Status(StatusEvent::Available { held }) => {
+            AppEvent::Status(StatusEvent::Available { held, at }) => {
                 self.dashboard.set_unavailable(None);
-                self.workspace.hold_statuses(held);
+                self.statuses_listed(held, at);
                 Flow::Continue
             }
             AppEvent::ProgramNotified {
@@ -428,7 +423,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.workspace.title(Pane::facts)
     }
 
-    /// Lists the columns on the dashboard as they are now.
+    /// Lists the terminals on the dashboard as they are now, in the columns and over them.
     ///
     /// The dashboard's keys act on the rows listed last, so this is called before the dashboard is shown.
     pub fn list_columns_on_the_dashboard(&mut self) {
@@ -481,7 +476,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.press_in_finder(chord, stroke);
             return Ok(Flow::Continue);
         }
-        if let Some(action) = chord.and_then(|chord| self.settings.keys.strip.action(chord)) {
+        if let Some(action) = self.strip_action(chord) {
             return self.apply(action);
         }
         let mut typed_into = None;
@@ -518,7 +513,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                         .then_some(InPlace::Shell);
                         None
                     }
-                    Pressed::CopyMode | Pressed::LeftOver => None,
+                    Pressed::CopyMode => None,
                     Pressed::Reopen => {
                         reopen = Some(InPlace::Same);
                         None
@@ -557,6 +552,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.see(session);
         }
         if let Some(in_place) = reopen {
+            // The new session may be lost as well while the key is still held, which then must not answer that.
+            self.pressed.remove(&stroke.code);
             self.reopen_focused(in_place).map_err(KeyFailed::Terminal)?;
         }
         if let Some(url) = follow {
@@ -566,8 +563,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             self.edit_field();
         }
         if let Some(picked) = picked {
-            self.workspace
-                .focus_where(|pane| pane.terminal_id() == Some(picked));
+            self.focus_pane(picked);
         }
         Ok(Flow::Continue)
     }
@@ -603,18 +599,19 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
     }
 
+    /// Does what a chord of the strip asks for.
+    ///
+    /// The terminal over the columns goes out of the way of what happens among them, which it would hide, but stays when nothing does.
     fn apply(&mut self, action: StripAction) -> KeyResult<T, P, C> {
-        let directory = self.new_shell_directory();
-        // Out of the way of what happens among the columns, which it would hide.
-        if is_among_columns(action, self.axis()) {
-            self.workspace.drop_down_mut().put_away();
-        }
         match action {
             StripAction::Focus(side) => self.step_towards(side, Strip::focus_neighbour),
             StripAction::Move(side) => self.step_towards(side, Strip::move_focused),
-            StripAction::CycleShare => self.workspace.strip_mut().cycle_share(),
+            StripAction::CycleShare => {
+                self.workspace.strip_mut().cycle_share();
+                self.workspace.drop_down_mut().put_away();
+            }
             StripAction::Open => self
-                .open_new_terminal(directory)
+                .open_new_terminal(self.new_shell_directory())
                 .map_err(KeyFailed::Terminal)?,
             StripAction::OpenPage => self
                 .open_page(self.settings.home.clone())
@@ -645,15 +642,11 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Focuses the column numbered `number`, staying put when there are fewer.
     fn focus_number(&mut self, number: ColumnNumber) {
-        let numbered = self
-            .workspace
-            .strip()
-            .items()
-            .enumerate()
-            .filter(|(_, pane)| pane.id().is_some())
-            .nth(number.index());
-        if let Some((index, _)) = numbered {
-            self.workspace.strip_mut().focus(index);
+        let columns = self.workspace.strip().items();
+        let numbered = columns.filter_map(Pane::id).nth(number.index());
+        if let Some(numbered) = numbered {
+            self.workspace
+                .focus_where(|pane| pane.id() == Some(numbered));
         }
     }
 
@@ -692,7 +685,6 @@ mod tests {
     use crate::app::workspace::APP_TITLE;
     use crate::domain::geometry::Point;
     use crate::domain::key_input::KeyInput;
-    use crate::domain::key_stroke::KeyCode;
     use crate::domain::screen_text::tests::{hard, screen};
     use crate::domain::settings::KeyPlace;
     use crate::domain::strip_keys::Modifiers;
@@ -757,17 +749,6 @@ mod tests {
         press(&mut app, Modifiers::default(), "a");
         assert_eq!(app.notice().text(), None);
         assert_eq!(log.borrow().keys, vec![alt, typed("a")]);
-    }
-
-    #[test]
-    fn the_chords_of_the_strip_are_for_it_until_a_column_is_looked_for() {
-        let (mut app, _log) = app_with(&[]);
-        for key in ["h", "j", "k", "l"] {
-            assert!(app.is_for_strip(chord(ALT, key)), "{key}");
-        }
-        assert!(!app.is_for_strip(chord(ALT, "q")));
-        press(&mut app, ALT, "g");
-        assert!(!app.is_for_strip(chord(ALT, "h")));
     }
 
     #[test]
