@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::domain::geometry::{Point, Rect};
 use crate::domain::key_stroke::KeyStroke;
 use crate::domain::pane_id::PaneId;
-use crate::port::pages::{ClickablesRequest, Page, Pages, Scroll, Url};
+use crate::port::pages::{ClickablesRequest, FieldRequest, Page, Pages, Scroll, Url};
 
 /// One thing a fake page was asked to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,8 +24,12 @@ pub(crate) enum Call {
     NextMatch,
     PreviousMatch,
     LeaveEditing,
-    ReadField,
-    WriteField(String),
+    ReadField(FieldRequest),
+    WriteField {
+        request: FieldRequest,
+        text: String,
+        focus: bool,
+    },
 }
 
 /// What a fake page answers, set by the test as the engine would.
@@ -147,12 +151,16 @@ impl Page for FakePage {
         self.record(Call::LeaveEditing);
     }
 
-    fn read_field(&self) {
-        self.record(Call::ReadField);
+    fn read_field(&self, request: FieldRequest) {
+        self.record(Call::ReadField(request));
     }
 
-    fn write_field(&self, text: &str) {
-        self.record(Call::WriteField(text.to_owned()));
+    fn write_field(&self, request: FieldRequest, text: &str, focus: bool) {
+        self.record(Call::WriteField {
+            request,
+            text: text.to_owned(),
+            focus,
+        });
     }
 }
 
