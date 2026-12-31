@@ -37,6 +37,16 @@ impl Spot {
         self.grid.nearest_cell(self.at)
     }
 
+    /// Whether the pointer may have got here from `other` by the trembling of the hand alone.
+    pub fn is_near(self, other: Self) -> bool {
+        self.at.distance(other.at) < self.grid.tremble()
+    }
+
+    /// How many rows it lies above the cells, or below them when negative.
+    pub fn rows_beyond(self) -> i32 {
+        self.grid.rows_beyond(self.at)
+    }
+
     /// What the program is told when the mouse did `action` here.
     fn report(self, action: MouseAction, modifiers: Modifiers) -> MouseReport {
         let Self { at, grid } = self;
@@ -79,9 +89,13 @@ impl WheelFor {
 impl TerminalControl {
     /// Whether the presses and moves of the pointer over `terminal` are for its program, which has to have asked for them.
     ///
-    /// Holding Shift keeps the pointer with omotty, and so does reading the terminal, whose screen is then not the one the program would take the cells for.
+    /// Holding Shift keeps the pointer with omotty, and so does reading the terminal or having scrolled it back, as the rows shown are then not those the program would take the cells for.
     pub fn program_has_pointer(&self, terminal: &impl Terminal, modifiers: Modifiers) -> bool {
-        !modifiers.shift && self.reading.is_none() && self.lost.is_none() && terminal.modes().mouse
+        !modifiers.shift
+            && self.reading.is_none()
+            && self.lost.is_none()
+            && !terminal.scrolled_back()
+            && terminal.modes().mouse
     }
 
     /// Tells the program in `terminal` that the mouse did `action` at `spot`, as long as there is one.
@@ -99,7 +113,8 @@ impl TerminalControl {
 
     /// Scrolls `terminal` through what it showed before, or copy mode while that is on, telling whether it did.
     ///
-    /// A program that asked for the mouse is told of every notch instead, unless Shift asks for the history.
+    /// A terminal that is scrolled back goes on scrolling until its bottom is on screen again.
+    /// At the bottom, a program that asked for the mouse is told of every notch instead, unless Shift asks for the history.
     /// Any other program on the alternate screen, which has nothing to scroll back to, gets a key that scrolls it for every notch, and for whole pages with Shift.
     /// Labels over the links go away, as they would no longer be where the links are.
     /// A terminal without its session stays where it is out of copy mode.
@@ -107,7 +122,7 @@ impl TerminalControl {
         let Wheel {
             modifiers, spot, ..
         } = wheel;
-        let wheel_for = if self.copy_mode().is_some() {
+        let wheel_for = if self.copy_mode().is_some() || terminal.scrolled_back() {
             WheelFor::Reader
         } else {
             WheelFor::of(terminal.modes(), modifiers.shift)

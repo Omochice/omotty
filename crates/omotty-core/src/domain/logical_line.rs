@@ -16,10 +16,17 @@ impl LogicalLine {
     /// The lines of `text` that have a row in `rows`, from the top, each in full.
     pub fn over(text: &ScreenText, rows: Range<usize>) -> impl Iterator<Item = Self> + '_ {
         let end = rows.end.min(text.rows.len());
-        let mut next = line_start(text, rows.start);
+        let end = end.checked_sub(1).map_or(0, |last| line_end(text, last));
+        Self::parts(text, line_start(text, rows.start)..end)
+    }
+
+    /// The lines of `text` in `rows`, from the top, without what they have outside of these.
+    pub fn parts(text: &ScreenText, rows: Range<usize>) -> impl Iterator<Item = Self> + '_ {
+        let end = rows.end.min(text.rows.len());
+        let mut next = rows.start;
         std::iter::from_fn(move || {
             (next < end).then(|| {
-                let rows = next..line_end(text, next);
+                let rows = next..line_end(text, next).min(end);
                 next = rows.end;
                 Self::joined(text, rows)
             })
@@ -135,6 +142,21 @@ mod tests {
         assert_eq!(texts(&screen, 1..2), ["abcdef"]);
         assert_eq!(texts(&screen, 2..4), ["abcdef", "ghi"]);
         assert_eq!(texts(&screen, 9..12), [""; 0]);
+    }
+
+    #[test]
+    fn a_part_of_a_line_is_read_without_the_rows_not_asked_for() {
+        let screen = screen(
+            2,
+            &[hard("ab"), soft("cd"), soft("ef"), hard("gh"), soft("i")],
+        );
+        let parts: Vec<_> = LogicalLine::parts(&screen, 1..4).collect();
+        assert_eq!(
+            parts.iter().map(LogicalLine::text).collect::<Vec<_>>(),
+            ["cdef", "gh"]
+        );
+        assert_eq!(parts[1].spans(&screen, 0..2), [span(3, 0, 1)]);
+        assert_eq!(LogicalLine::parts(&screen, 9..12).count(), 0);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Where things are, in device pixels from the top-left corner of the page or the window they are in.
 
+use std::ops::{Add, Sub};
+
 /// A position.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -7,6 +9,35 @@ pub struct Point {
     pub x: f64,
     /// Pixels below the top edge.
     pub y: f64,
+}
+
+impl Point {
+    /// How far it is to `other` as the crow flies, in pixels.
+    pub fn distance(self, other: Self) -> f64 {
+        (self.x - other.x).hypot(self.y - other.y)
+    }
+}
+
+impl Add for Point {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            x: self.x + other.x,
+            y: self.y + other.y,
+        }
+    }
+}
+
+impl Sub for Point {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self {
+            x: self.x - other.x,
+            y: self.y - other.y,
+        }
+    }
 }
 
 /// An axis-aligned rectangle.
@@ -41,6 +72,12 @@ impl Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_distance_of_two_points_is_that_of_the_straight_line_between_them() {
+        let (here, there) = (Point { x: 1.0, y: 6.0 }, Point { x: 4.0, y: 2.0 });
+        assert_eq!([here.distance(there), there.distance(here)], [5.0, 5.0]);
+    }
 
     #[test]
     fn the_center_is_halfway_along_both_edges() {

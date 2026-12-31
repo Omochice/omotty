@@ -120,8 +120,14 @@ impl CopyKeys {
     /// The command `input` completes together with the keys held in `typing`, or `None` for a key that asks for nothing yet.
     ///
     /// Shift is left out of the lookup, as the text a key types, such as `$` or `V`, tells of it already.
+    /// A key that Option has type another character is looked up by the key of its `chord` as well.
     /// Escape leaves copy mode whatever is bound.
-    pub fn command(&self, typing: &mut Typing, input: &KeyInput) -> Option<CopyCommand> {
+    pub fn command(
+        &self,
+        typing: &mut Typing,
+        input: &KeyInput,
+        chord: Option<Chord<'_>>,
+    ) -> Option<CopyCommand> {
         let modifiers = Modifiers {
             shift: false,
             ..input.modifiers
@@ -137,17 +143,29 @@ impl CopyKeys {
             key if key.is_modifier() => return None,
             // Not in the table, so that no choice of keys can leave the user without a way out.
             Key::Escape => return Some(CopyCommand::Leave),
-            Key::Character(text) => text.as_str(),
-            key => key.name()?,
+            Key::Character(text) => Some(text.as_str()),
+            key => key.name(),
         };
         typing.cancel();
-        self.pressed.action(Chord::new(modifiers, key))
+        let bound = |key: &str| self.pressed.action(Chord::new(modifiers, key));
+        // Not by the chord alone, as only the text a key types tells of the symbols on it.
+        key.and_then(bound).or_else(|| bound(&shifted(chord?)))
+    }
+}
+
+/// The key of `chord` as Shift makes it when held, as far as that goes without knowing the keyboard: for letters.
+fn shifted(chord: Chord<'_>) -> String {
+    if chord.modifiers.shift {
+        chord.key.to_uppercase()
+    } else {
+        chord.key.to_owned()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::strip_keys::ALT;
 
     fn typed(text: &str, modifiers: Modifiers) -> KeyInput {
         KeyInput {
@@ -174,7 +192,7 @@ mod tests {
         let mut typing = Typing::default();
         inputs
             .iter()
-            .map(|input| keys.command(&mut typing, input))
+            .map(|input| keys.command(&mut typing, input, None))
             .collect()
     }
 
@@ -200,6 +218,29 @@ mod tests {
             commands(&keys, &[typed("d", CONTROL)]),
             [Some(CopyCommand::Go(Motion::HalfScreenDown))]
         );
+    }
+
+    #[test]
+    fn a_key_held_with_option_is_looked_up_by_what_it_types_with_option_and_without() {
+        let shifted = Modifiers { shift: true, ..ALT };
+        let mut keys = CopyKeys::default();
+        for (key, command) in [
+            ("j", CopyCommand::Go(Motion::Down)),
+            ("J", CopyCommand::Go(Motion::LastRow)),
+            ("$", CopyCommand::Go(Motion::RowEnd)),
+        ] {
+            keys.pressed.bind(Chord::new(ALT, key), command);
+        }
+        for (modifiers, key, types, motion) in [
+            (ALT, "j", "∆", Motion::Down),
+            (ALT, "j", "j", Motion::Down),
+            (shifted, "j", "Ô", Motion::LastRow),
+            (shifted, "4", "$", Motion::RowEnd),
+        ] {
+            let chord = Some(Chord::new(modifiers, key));
+            let command = keys.command(&mut Typing::default(), &typed(types, modifiers), chord);
+            assert_eq!(command, Some(CopyCommand::Go(motion)), "{key} {types}");
+        }
     }
 
     #[test]

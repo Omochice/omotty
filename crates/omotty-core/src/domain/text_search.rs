@@ -65,8 +65,13 @@ impl Pattern {
     }
 
     /// The cells of `text` in `rows` that hold a match, row by row from the top.
+    // Not looked for in the lines as a whole, as this is asked for at every frame and one line can be all there is of a long history.
+    // A text that overlaps itself may thus be found a few cells beside where [`Self::next`] finds it, when it repeats without a gap from above the rows on.
     pub fn matches(&self, text: &ScreenText, rows: Range<usize>) -> Vec<RowSpan> {
-        LogicalLine::over(text, rows.clone())
+        // Wide characters are the fewest a row can hold.
+        let beside = self.characters.len().div_ceil((text.cols / 2).max(1));
+        let read = rows.start.saturating_sub(beside)..rows.end.saturating_add(beside);
+        LogicalLine::parts(text, read)
             .flat_map(|line| {
                 self.matches_in(line.text())
                     .into_iter()
@@ -223,5 +228,28 @@ mod tests {
             [span(0, 2, 3), span(1, 0, 0), span(2, 0, 2)]
         );
         assert_eq!(pattern("字a").matches(&shown, 1..2), [span(1, 0, 0)]);
+    }
+
+    #[test]
+    fn a_match_that_reaches_over_all_the_rows_asked_for_is_named_in_them() {
+        let shown = screen(
+            4,
+            &[
+                hard("xxab"),
+                soft("字字"),
+                soft("cdef"),
+                soft("字字"),
+                soft("ghxx"),
+            ],
+        );
+        let span = |row| RowSpan {
+            row,
+            first: 0,
+            last: 3,
+        };
+        let long = pattern("ab字字cdef字字gh");
+        assert_eq!(long.matches(&shown, 2..3), [span(2)]);
+        assert_eq!(long.matches(&shown, 1..4), [span(1), span(2), span(3)]);
+        assert_eq!(pattern("ab字字cdef字字gx").matches(&shown, 2..3), []);
     }
 }

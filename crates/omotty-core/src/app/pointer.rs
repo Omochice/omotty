@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::app::strip_app::StripApp;
 use crate::app::terminal_control::{SelectStep, Spot, Wheel};
 use crate::domain::cell_grid::CellGrid;
-use crate::domain::click_streak::ClickStreak;
+use crate::domain::click_streak::{Click, ClickStreak};
 use crate::domain::geometry::{Point, Rect};
 use crate::domain::mouse_report::MouseAction;
 use crate::domain::pane_id::PaneId;
@@ -79,27 +79,92 @@ impl From<Option<OnPage>> for Outcome {
     }
 }
 
+/// A terminal the pointer is on, or was when a button went down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OnTerminal {
+    /// Names the column.
+    pane: PaneId,
+    /// Where the cells were then.
+    // The program waits for the release even when the terminal is out of view by then and has no cells to go by.
+    grid: CellGrid,
+    /// How far the strip had carried the terminal by then since the first of the clicks in a row, which the pointer is taken to have gone along with.
+    carried: Point,
+}
+
+impl OnTerminal {
+    fn new(pane: PaneId, grid: CellGrid) -> Self {
+        Self {
+            pane,
+            grid,
+            carried: Point { x: 0.0, y: 0.0 },
+        }
+    }
+
+    /// The same place on the same terminal now that its cells are at `grid`, or nothing when it has other cells by now.
+    fn carried_to(self, grid: CellGrid) -> Option<Self> {
+        let moved = CellGrid {
+            origin: grid.origin,
+            ..self.grid
+        };
+        (grid == moved).then(|| Self {
+            grid,
+            carried: self.carried + (grid.origin - self.grid.origin),
+            ..self
+        })
+    }
+
+    /// The place on it of the pointer at `at` of the window.
+    fn spot(self, at: Point) -> Spot {
+        Spot {
+            at: at + self.carried,
+            grid: self.grid,
+        }
+    }
+}
+
+/// What a press is on.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    Terminal(OnTerminal),
+    Page(PaneId),
+    /// The row of the dashboard that stands for a column.
+    Row {
+        /// Names the column.
+        pane: PaneId,
+        /// Where the row was then.
+        rect: Rect,
+    },
+    /// The dashboard beside its rows.
+    Dashboard,
+}
+
+impl Target {
+    /// How far the next click has to stay from one on this to go on from it, which is nowhere on what tells no double clicks.
+    fn click_reach(self) -> f64 {
+        match self {
+            Self::Terminal(on) => on.grid.click_reach(),
+            Self::Row { rect, .. } => rect.height / 2.0,
+            Self::Page(_) | Self::Dashboard => 0.0,
+        }
+    }
+}
+
 /// What took the press of a button, and hears of the pointer until that is let go.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Holder {
     /// The page in this column.
     Page(PaneId),
     /// The program in a terminal.
-    Program {
-        /// Names the column.
-        pane: PaneId,
-        /// Where the cells were at the press.
-        // The program waits for the release even when the terminal is out of view by then and has no cells to go by.
-        grid: CellGrid,
-    },
-    /// The selection made in the terminal of this column.
-    Selection(PaneId),
+    Program(OnTerminal),
+    /// The selection made in a terminal.
+    Selection(OnTerminal),
 }
 
 impl Holder {
     fn pane(self) -> PaneId {
         match self {
-            Self::Page(pane) | Self::Program { pane, .. } | Self::Selection(pane) => pane,
+            Self::Page(pane) => pane,
+            Self::Program(on) | Self::Selection(on) => on.pane,
         }
     }
 }
@@ -116,10 +181,7 @@ pub struct Pointer {
     held: HeldButtons<Holder>,
     /// The cell a program heard last that the pointer is on.
     told: Option<(PaneId, Position)>,
-    /// The clicks on the rows of the dashboard.
-    clicks: ClickStreak<PaneId>,
-    /// The clicks on the cells of the terminals.
-    cell_clicks: ClickStreak<(PaneId, Position)>,
+    clicks: ClickStreak<Target>,
     /// When the terminal scrolls on under a selection held beyond its edge.
     scrolls_at: Option<Instant>,
     /// How many lines a notch of the wheel scrolls a terminal.
@@ -136,7 +198,6 @@ impl Pointer {
             held: HeldButtons::default(),
             told: None,
             clicks: ClickStreak::default(),
-            cell_clicks: ClickStreak::default(),
             scrolls_at: None,
             lines_per_notch,
         }
@@ -169,23 +230,23 @@ impl Pointer {
         modifiers: Modifiers,
     ) -> Outcome {
         self.at = at;
-        let (held, pane) = match self.held.first() {
+        let (held, on) = match self.held.first() {
             Some((_, &Holder::Page(pane))) => return self.nearest(pane).into(),
-            Some((button, &Holder::Program { pane, .. })) => (Some(button), pane),
-            Some((_, &Holder::Selection(pane))) => {
-                let Some(spot) = self.spot(pane) else {
+            Some((button, &Holder::Program(on))) => (Some(button), on),
+            Some((_, &Holder::Selection(on))) => {
+                let Some(spot) = self.spot(on) else {
                     return Outcome::Nothing;
                 };
-                let outcome = select(app, pane, SelectStep::Drag(spot.cell()));
+                let outcome = select(app, on.pane, SelectStep::Drag(spot));
                 // A press that became a drag was no click for the next one to go on from.
                 if outcome == Outcome::Strip {
-                    self.cell_clicks = ClickStreak::default();
+                    self.clicks = ClickStreak::default();
                 }
                 return outcome;
             }
-            None => match self.area().map(|area| &area.shows) {
-                Some(&Shows::Terminal { pane, .. }) if app.program_has_pointer(pane, modifiers) => {
-                    (None, pane)
+            None => match self.target() {
+                Some(Target::Terminal(on)) if app.program_has_pointer(on.pane, modifiers) => {
+                    (None, on)
                 }
                 _ => {
                     self.told = None;
@@ -193,10 +254,10 @@ impl Pointer {
                 }
             },
         };
-        if let Some(spot) = self.spot(pane)
-            && self.told != Some((pane, spot.cell()))
+        if let Some(spot) = self.spot(on)
+            && self.told != Some((on.pane, spot.cell()))
         {
-            self.report(app, pane, MouseAction::Move { held }, modifiers, spot);
+            self.report(app, on.pane, MouseAction::Move { held }, modifiers, spot);
         }
         Outcome::Nothing
     }
@@ -205,6 +266,7 @@ impl Pointer {
     ///
     /// Over any other terminal the left button starts to select text, a double click selects a word and a triple click a row.
     /// On a row of the dashboard the left button selects the row, and a double click focuses the column the row stands for.
+    /// A click that goes on from the one before is on what that one was on, wherever the strip has carried it since.
     /// While another button is held, the press goes where the press of that one went, or nowhere while a terminal it went to is out of view.
     pub fn press<T: Terminals, P: Pages, C: Clipboard>(
         &mut self,
@@ -216,59 +278,87 @@ impl Pointer {
         let pressed = MouseAction::Press(button);
         if let Some((_, &holder)) = self.held.first() {
             // Not held either, as the program would then hear of the release alone.
-            if let Holder::Program { pane, .. } = holder
-                && self.spot(pane).is_none()
+            if let Holder::Program(on) = holder
+                && self.spot(on).is_none()
             {
                 return Outcome::Nothing;
             }
             self.held.press(button, holder);
             return self.tell(app, holder, pressed, modifiers);
         }
-        let Some(area) = self.area() else {
+        let goes_on = (button == PointerButton::Left)
+            .then(|| self.clicked_before(now))
+            .flatten();
+        let Some((on, count)) = goes_on.or_else(|| Some((self.target()?, 1))) else {
             return Outcome::Nothing;
         };
-        match &area.shows {
-            &Shows::Terminal { pane, grid } => {
-                app.focus_pane(pane);
-                if app.program_has_pointer(pane, modifiers) {
-                    self.held.press(button, Holder::Program { pane, grid });
-                    let spot = Spot { at: self.at, grid };
-                    self.report(app, pane, pressed, modifiers, spot);
+        if button == PointerButton::Left {
+            self.clicks.note(Click {
+                on,
+                at: self.at,
+                reach: on.click_reach(),
+                when: now,
+                count,
+            });
+        }
+        match on {
+            Target::Terminal(on) => {
+                app.focus_pane(on.pane);
+                let spot = on.spot(self.at);
+                if app.program_has_pointer(on.pane, modifiers) {
+                    self.held.press(button, Holder::Program(on));
+                    self.report(app, on.pane, pressed, modifiers, spot);
                 } else if button == PointerButton::Left {
-                    self.held.press(button, Holder::Selection(pane));
-                    let cell = grid.nearest_cell(self.at);
-                    let clicks = self.cell_clicks.click((pane, cell), now);
-                    let level = grid.rows_beyond(self.at) == 0;
+                    self.held.press(button, Holder::Selection(on));
                     let press = SelectStep::Press {
-                        cell,
-                        clicks,
-                        level,
+                        spot,
+                        clicks: count,
                     };
-                    select(app, pane, press);
+                    select(app, on.pane, press);
                 }
             }
-            &Shows::Page { pane, .. } => {
+            Target::Page(pane) => {
                 app.focus_pane(pane);
                 if let Some(on_page) = self.under() {
                     self.held.press(button, Holder::Page(pane));
                     return Outcome::Page(on_page);
                 }
             }
-            Shows::Dashboard { rows } => {
+            Target::Dashboard => app.focus_dashboard(),
+            Target::Row { pane, .. } => {
                 app.focus_dashboard();
-                let row = rows.iter().find(|(_, row)| row.contains(self.at));
-                if let Some(&(pane, _)) = row
-                    && button == PointerButton::Left
-                {
+                if button == PointerButton::Left {
                     app.select_on_dashboard(pane);
                     // A double click rather than a click on the row selected already, because one is selected before anybody has clicked.
-                    if self.clicks.click(pane, now) == 2 {
+                    if count == 2 {
                         app.focus_pane(pane);
                     }
                 }
             }
         }
         Outcome::Strip
+    }
+
+    /// What a click made now is on because it goes on from the one before, and how many there are in a row with it.
+    fn clicked_before(&self, now: Instant) -> Option<(Target, u32)> {
+        if self.is_on_prompt() {
+            return None;
+        }
+        let last = self.clicks.before(now)?;
+        let on = match last.on {
+            Target::Terminal(on) if last.is_near(self.at) => {
+                Target::Terminal(on.carried_to(self.grid(on.pane)?)?)
+            }
+            Target::Row { pane, rect } => {
+                let row = self.row(pane);
+                // While the row is where it was, a pointer beside it is on another one, however near.
+                let carried_off = row != Some(rect) && last.is_near(self.at);
+                let is_on_it = row.is_some_and(|row| row.contains(self.at));
+                (is_on_it || carried_off).then_some(last.on)?
+            }
+            _ => return None,
+        };
+        Some((on, last.count + 1))
     }
 
     /// Scrolls the terminal text is being selected in, as long as the pointer is held above or below its cells, by as many rows as it is away from them.
@@ -297,13 +387,11 @@ impl Pointer {
 
     /// The step that scrolls the terminal text is being selected in, or nothing while the pointer is level with its cells.
     fn scroll_step(&self) -> Option<(PaneId, SelectStep)> {
-        let Some((_, &Holder::Selection(pane))) = self.held.first() else {
+        let Some((_, &Holder::Selection(on))) = self.held.first() else {
             return None;
         };
-        let spot = self.spot(pane)?;
-        let rows = spot.grid.rows_beyond(self.at);
-        let cell = spot.cell();
-        (rows != 0).then_some((pane, SelectStep::Scroll { rows, cell }))
+        let spot = self.spot(on)?;
+        (spot.rows_beyond() != 0).then_some((on.pane, SelectStep::Scroll(spot)))
     }
 
     /// Lets go of `button`, which the page or the program its press went to hears of wherever the pointer is, and nobody when its press reached none.
@@ -329,13 +417,13 @@ impl Pointer {
     ) -> Outcome {
         match holder {
             Holder::Page(pane) => self.nearest(pane).into(),
-            Holder::Program { pane, grid } => {
-                let spot = self.spot(pane).unwrap_or(Spot { at: self.at, grid });
-                self.report(app, pane, action, modifiers, spot);
+            Holder::Program(on) => {
+                let spot = self.spot(on).unwrap_or(on.spot(self.at));
+                self.report(app, on.pane, action, modifiers, spot);
                 Outcome::Nothing
             }
-            Holder::Selection(pane) if action == MouseAction::Release(PointerButton::Left) => {
-                select(app, pane, SelectStep::Release)
+            Holder::Selection(on) if action == MouseAction::Release(PointerButton::Left) => {
+                select(app, on.pane, SelectStep::Release)
             }
             Holder::Selection(_) => Outcome::Nothing,
         }
@@ -380,12 +468,40 @@ impl Pointer {
         }
     }
 
+    /// Whether the pointer is on the prompt, which hides the columns from it.
+    fn is_on_prompt(&self) -> bool {
+        self.prompt.is_some_and(|prompt| prompt.contains(self.at))
+    }
+
     /// The column under the pointer, or nothing while the prompt is.
     fn area(&self) -> Option<&Area> {
-        if self.prompt.is_some_and(|prompt| prompt.contains(self.at)) {
+        if self.is_on_prompt() {
             return None;
         }
         self.areas.iter().find(|area| area.column.contains(self.at))
+    }
+
+    /// What a press is on where the pointer is.
+    fn target(&self) -> Option<Target> {
+        Some(match &self.area()?.shows {
+            &Shows::Terminal { pane, grid } => Target::Terminal(OnTerminal::new(pane, grid)),
+            &Shows::Page { pane, .. } => Target::Page(pane),
+            Shows::Dashboard { rows } => rows.iter().find(|(_, row)| row.contains(self.at)).map_or(
+                Target::Dashboard,
+                |&(pane, rect)| Target::Row { pane, rect },
+            ),
+        })
+    }
+
+    /// Where the row of the dashboard is that stands for the column `pane`, or nothing while that is out of view.
+    fn row(&self, pane: PaneId) -> Option<Rect> {
+        self.areas
+            .iter()
+            .find_map(|area| match &area.shows {
+                Shows::Dashboard { rows } => rows.iter().find(|&&(id, _)| id == pane),
+                _ => None,
+            })
+            .map(|&(_, rect)| rect)
     }
 
     /// The page under the pointer.
@@ -399,10 +515,16 @@ impl Pointer {
         })
     }
 
-    /// Where the pointer is on the terminal in `pane`, or nothing while that is out of view.
-    fn spot(&self, pane: PaneId) -> Option<Spot> {
+    /// Where the pointer is on a terminal, or nothing while that is out of view.
+    fn spot(&self, on: OnTerminal) -> Option<Spot> {
+        let grid = self.grid(on.pane)?;
+        Some(OnTerminal { grid, ..on }.spot(self.at))
+    }
+
+    /// Where the cells of the terminal in `pane` are, or nothing while that is out of view.
+    fn grid(&self, pane: PaneId) -> Option<CellGrid> {
         self.areas.iter().find_map(|area| match area.shows {
-            Shows::Terminal { pane: id, grid } if id == pane => Some(Spot { at: self.at, grid }),
+            Shows::Terminal { pane: id, grid } if id == pane => Some(grid),
             _ => None,
         })
     }
@@ -959,6 +1081,45 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_selects_while_the_terminal_of_a_mouse_program_is_scrolled_back() {
+        let mut rig = rig_of_text();
+        rig.log.borrow_mut().modes.mouse = true;
+        rig.log.borrow_mut().scrolled_back = true;
+        rig.click_at(151.0, 10.0);
+        rig.click_at(151.0, 10.0);
+        assert_eq!(selected_text(&rig).as_deref(), Some("two"));
+        assert_eq!(reported(&rig), []);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_terminal_of_a_mouse_program_down_to_the_bottom_first() {
+        let mut rig = rig_of_mouse_programs();
+        rig.log.borrow_mut().scrolled_back = true;
+        rig.wheel_at(FIRST, Turn::Notches(-1.0));
+        assert_eq!(rig.calls(), [Call::ScrollLines(-3)]);
+        rig.log.borrow_mut().scrolled_back = false;
+        rig.wheel_at(FIRST, Turn::Notches(-1.0));
+        let first = rig.terminals[0];
+        assert_eq!(
+            reported(&rig).last(),
+            Some(&(first, MouseAction::WheelDown, (2, 4)))
+        );
+    }
+
+    #[test]
+    fn a_program_still_hears_of_the_release_when_its_terminal_was_scrolled_back_meanwhile() {
+        let mut rig = rig_of_mouse_programs();
+        let first = rig.terminals[0];
+        rig.press_at(FIRST, 50.0, Left);
+        rig.log.borrow_mut().scrolled_back = true;
+        rig.release(Left);
+        assert_eq!(
+            reported(&rig).last(),
+            Some(&(first, MouseAction::Release(Left), (2, 4)))
+        );
+    }
+
+    #[test]
     fn a_program_hears_of_a_move_once_for_every_cell() {
         let mut rig = rig_of_mouse_programs();
         let first = rig.terminals[0];
@@ -1123,6 +1284,28 @@ mod tests {
     }
 
     #[test]
+    fn a_click_that_trembles_over_the_edge_of_a_cell_is_no_drag() {
+        for (from, to) in [((151.0, 10.0), (152.0, 10.0)), ((150.0, 4.0), (150.0, 0.0))] {
+            let mut rig = rig_of_text();
+            rig.press_at(from.0, from.1, Left);
+            rig.move_to(to.0, to.1);
+            rig.pointer.tick(&mut rig.app, rig.now);
+            rig.release(Left);
+            assert!(rig.copy_mode(0).is_none(), "{from:?}");
+        }
+    }
+
+    #[test]
+    fn a_drag_starts_at_the_cell_pressed_on_and_follows_the_pointer_back_to_it() {
+        let mut rig = rig_of_text();
+        rig.press_at(151.0, 10.0, Left);
+        rig.move_to(156.0, 10.0);
+        assert_eq!(selected_text(&rig).as_deref(), Some("tw"));
+        rig.move_to(151.0, 10.0);
+        assert_eq!(selected_text(&rig).as_deref(), Some("t"));
+    }
+
+    #[test]
     fn a_click_leaves_the_copy_mode_a_drag_started_and_keeps_the_one_a_key_started() {
         let mut rig = rig_of_text();
         drag(&mut rig, (0, 0), (0, 2));
@@ -1155,6 +1338,123 @@ mod tests {
         rig.move_to(x + 10.0, y + 20.0);
         rig.release(Left);
         assert_eq!(selected_text(&rig).as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn a_double_click_may_tremble_over_the_edge_of_a_cell_between_its_presses() {
+        let mut rig = rig_of_text();
+        rig.press_at(151.0, 10.0, Left);
+        rig.move_to(152.0, 10.0);
+        rig.release(Left);
+        rig.click_at(153.0, 11.0);
+        assert_eq!(selected_text(&rig).as_deref(), Some("two"));
+        rig.click_at(170.0, 10.0);
+        assert_eq!(selected_text(&rig), None);
+    }
+
+    #[test]
+    fn a_double_click_may_slip_by_up_to_half_the_height_of_a_cell() {
+        for ((x, y), selected) in [
+            ((151.0, 13.0), Some("two")),
+            ((158.0, 4.0), Some("two")),
+            ((151.0, 15.0), None),
+        ] {
+            let mut rig = rig_of_text();
+            rig.click_at(151.0, 4.0);
+            rig.click_at(x, y);
+            assert_eq!(selected_text(&rig).as_deref(), selected, "{x} {y}");
+        }
+    }
+
+    #[test]
+    fn clicks_on_two_rows_of_the_dashboard_are_no_double_click_however_near_they_are() {
+        let mut rig = rig();
+        rig.click_at(DASHBOARD, 42.0);
+        rig.click_at(DASHBOARD, 38.0);
+        assert_eq!(rig.focused(), 0);
+        assert_eq!(rig.selected(), Some(rig.terminals[0]));
+    }
+
+    #[test]
+    fn a_double_click_on_a_row_of_the_dashboard_may_be_anywhere_on_the_row() {
+        let mut rig = rig();
+        rig.click_at(5.0, 41.0);
+        rig.click_at(95.0, 59.0);
+        assert_eq!(rig.focused(), 2);
+
+        let mut rig = self::rig();
+        rig.click_at(5.0, 41.0);
+        scroll_strip(&mut rig, 5.0);
+        rig.click_at(90.0, 59.0);
+        assert_eq!(rig.focused(), 2);
+    }
+
+    /// Paints the strip `by` pixels further left, as after it was scrolled.
+    fn scroll_strip(rig: &mut Rig, by: f64) {
+        let moved = |rect: Rect| Rect {
+            left: rect.left - by,
+            ..rect
+        };
+        for area in &mut rig.pointer.areas {
+            area.column = moved(area.column);
+            match &mut area.shows {
+                Shows::Terminal { grid, .. } => grid.origin.x -= by,
+                Shows::Dashboard { rows } => {
+                    for (_, row) in rows {
+                        *row = moved(*row);
+                    }
+                }
+                Shows::Page { page, .. } => *page = moved(*page),
+            }
+        }
+    }
+
+    #[test]
+    fn a_double_and_a_triple_click_stay_on_their_cell_when_the_strip_scrolls_in_between() {
+        for by in [30.0, 100.0, -100.0] {
+            let mut rig = rig_of_text();
+            let (x, y) = cell_of_first(0, 5);
+            rig.click_at(x, y);
+            for selected in ["two", "one two"] {
+                scroll_strip(&mut rig, by);
+                rig.click_at(x, y);
+                assert_eq!(rig.focused(), 1, "{by}");
+                assert_eq!(selected_text(&rig).as_deref(), Some(selected), "{by}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_hears_of_a_double_click_on_one_cell_though_the_strip_scrolls_in_between() {
+        let mut rig = rig_of_mouse_programs();
+        rig.press_at(FIRST, 50.0, Left);
+        rig.release(Left);
+        scroll_strip(&mut rig, 40.0);
+        rig.press(Left);
+        rig.release(Left);
+        let cells: Vec<_> = reported(&rig).iter().map(|&(_, _, cell)| cell).collect();
+        assert_eq!(cells, [(2, 4); 5]);
+    }
+
+    #[test]
+    fn a_double_click_on_a_row_of_the_dashboard_stays_on_it_when_the_strip_scrolls_in_between() {
+        let mut rig = rig();
+        rig.click_at(DASHBOARD, 50.0);
+        scroll_strip(&mut rig, 100.0);
+        rig.click_at(DASHBOARD, 50.0);
+        assert_eq!(rig.focused(), 2);
+    }
+
+    #[test]
+    fn a_click_goes_on_from_none_on_a_terminal_that_is_out_of_view_by_now() {
+        let mut rig = rig_of_text();
+        let first = rig.terminals[0];
+        rig.click_at(FIRST, 10.0);
+        paint_without(&mut rig, first);
+        scroll_strip(&mut rig, 100.0);
+        rig.click_at(FIRST, 10.0);
+        assert_eq!(rig.focused(), 2);
+        assert!(rig.copy_mode(1).is_none());
     }
 
     #[test]
@@ -1195,7 +1495,7 @@ mod tests {
         let mut rig = rig();
         copy_mode_on(&mut rig, 0);
         rig.press_at(105.0, 5.0, Left);
-        rig.move_to(105.0, 1.0);
+        rig.move_to(105.0, -1.0);
         let outcome = rig.pointer.tick(&mut rig.app, rig.now);
         assert_eq!(outcome, Outcome::Strip);
         assert_eq!(selected_text(&rig).as_deref(), Some("5\n6"));

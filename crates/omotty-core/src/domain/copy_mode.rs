@@ -70,6 +70,8 @@ pub struct CopyMode {
     whole: bool,
     /// Always the first cell of a character, never a spacer.
     cursor: Position,
+    /// Whether the cursor is where the user means it to be, rather than where the program happens to have its own.
+    placed: bool,
     want: Want,
     selection: Option<Selection>,
     search: Option<Search>,
@@ -112,7 +114,13 @@ enum Outcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
     Blank,
-    /// Letters, digits and underscores.
+    // Japanese puts no blanks between words, and a change of script is the nearest thing to the end of one.
+    Hiragana,
+    Katakana,
+    Ideograph,
+    Hangul,
+    Emoji,
+    /// Letters of any other script, digits and underscores.
     Word,
     /// Anything else that is not blank.
     Punctuation,
@@ -164,10 +172,16 @@ impl CopyMode {
             whole: false,
             text,
             cursor: Position { row, col },
+            placed: true,
             want: Want::Column(col),
             selection: None,
             search: None,
         }
+    }
+
+    /// Has searches upwards set out from below the screen rather than from the cursor, until the cursor is moved.
+    pub fn disregard_cursor(&mut self) {
+        self.placed = false;
     }
 
     /// Goes on over `history`, everything the terminal showed, of which the text so far is the screenful with `below` rows under it.
@@ -235,6 +249,7 @@ impl CopyMode {
     /// Moves the cursor, staying put where the text gives it nowhere to go.
     pub fn go(&mut self, motion: Motion) {
         self.settle_search();
+        self.placed = true;
         let Position { row, col } = self.cursor;
         match motion {
             Motion::Left if col > 0 => self.land(Some(self.lead(row, col - 1))),
@@ -333,11 +348,19 @@ impl CopyMode {
     }
 
     fn step(&mut self, direction: Direction) {
+        let from = if self.placed || direction == Direction::Down {
+            self.cursor
+        } else {
+            Position {
+                row: self.top + self.height,
+                col: 0,
+            }
+        };
         let Some(search) = &mut self.search else {
             return;
         };
         let next = |from| search.pattern.next(&self.text, from, direction);
-        let found = next(Some(self.cursor));
+        let found = next(Some(from));
         // Not from the other end of the screen alone, which would pass over what the history has on the way there.
         let found = found.or_else(|| self.whole.then(|| next(None)).flatten());
         search.outcome = match found {
@@ -345,6 +368,7 @@ impl CopyMode {
             None if self.whole => Outcome::Missing,
             None => Outcome::Awaited(direction),
         };
+        self.placed |= found.is_some();
         self.land(found);
         // In the middle rather than at the edge, because what stands around a match is what tells whether it is the one.
         if !(self.top..self.top + self.height).contains(&self.cursor.row) {
@@ -589,10 +613,25 @@ fn class(cell: Option<&TextCell>) -> Class {
     let Some(TextCell::Char(text)) = cell else {
         return Class::Blank;
     };
-    match text.chars().next() {
-        Some(c) if c == '_' || c.is_alphanumeric() => Class::Word,
-        Some(c) if !c.is_whitespace() => Class::Punctuation,
-        _ => Class::Blank,
+    let Some(first) = text.chars().next() else {
+        return Class::Blank;
+    };
+    match first {
+        '\u{3040}'..='\u{309f}' => Class::Hiragana,
+        '\u{30a0}'..='\u{30ff}' => Class::Katakana,
+        // Not among the punctuation, where Vim has the first of these, as `々` and `〇` stand within words such as `佐々木`.
+        '\u{3005}'..='\u{3007}'
+        | '\u{3021}'..='\u{3029}'
+        | '\u{3038}'..='\u{303b}'
+        | '\u{3300}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{20000}'..='\u{3ffff}' => Class::Ideograph,
+        '\u{ac00}'..='\u{d7a3}' => Class::Hangul,
+        // Those of the older blocks are left with the punctuation, as they lie scattered among symbols that are none.
+        '\u{1f000}'..='\u{1faff}' => Class::Emoji,
+        c if c == '_' || c.is_alphanumeric() => Class::Word,
+        c if c.is_whitespace() => Class::Blank,
+        _ => Class::Punctuation,
     }
 }
 
@@ -676,6 +715,29 @@ mod tests {
         mode.toggle_selection(SelectionKind::Characters);
         assert_eq!(mode.cursor(), span(0, 0, 0));
         assert_eq!(mode.selected_text().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn words_end_where_the_script_changes() {
+        let text = screen(24, &[hard("設定ファイルを読む한글ab👍!")]);
+        let starts = [0, 4, 12, 14, 16, 18, 20, 22, 23];
+        let starts = starts.map(|col| at(0, col));
+        assert_eq!(trail(&text, starts[0], NextWord, 8), starts[1..]);
+        let back: Vec<_> = starts[..8].iter().rev().copied().collect();
+        assert_eq!(trail(&text, starts[8], PreviousWord, 8), back);
+        assert_eq!(
+            trail(&text, starts[0], WordEnd, 3),
+            [at(0, 2), at(0, 10), at(0, 12)]
+        );
+    }
+
+    #[test]
+    fn marks_and_numerals_that_stand_for_ideographs_are_no_end_of_a_word() {
+        let text = screen(22, &[hard("佐々木と人々〇〆〡〸、")]);
+        assert_eq!(
+            trail(&text, at(0, 0), NextWord, 3),
+            [at(0, 6), at(0, 8), at(0, 20)]
+        );
     }
 
     #[test]
@@ -1020,7 +1082,7 @@ mod tests {
 
     #[test]
     fn w_takes_a_word_across_the_blank_a_wide_character_left_at_the_edge_as_one() {
-        let text = screen(4, &[hard("abc"), soft("字字"), hard("d")]);
+        let text = screen(5, &[hard("字字"), soft("字字"), hard("d")]);
         assert_eq!(trail(&text, at(0, 0), NextWord, 1), vec![at(2, 0)]);
     }
 
