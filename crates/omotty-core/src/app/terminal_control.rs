@@ -218,10 +218,6 @@ impl TerminalControl {
 
     /// Has copy mode go on over the history `terminal` read for it.
     pub fn history_read(&mut self, terminal: &mut impl Terminal) {
-        // The one read for an earlier copy mode may arrive first and serves as well, and the one after it is left alone, as the cursor would have to be found in it all over again.
-        if self.copy_mode().is_some_and(CopyMode::is_whole) {
-            return;
-        }
         // Taken even when copy mode was left meanwhile, as the terminal would hold on to it otherwise.
         let history = terminal.take_history();
         if let (Some(Reading::CopyMode(copying)), Some(History { text, below })) =
@@ -241,14 +237,15 @@ impl TerminalControl {
         self.lost.as_ref()
     }
 
-    /// What to tell the user over the terminal: that it lost its session, or what became of a search in it.
+    /// What to tell the user over the terminal: what became of a search in it, or once nothing is read any more that it lost its session.
+    // The loss waits although it is the graver of the two, because it would cover the last rows of a screen that cannot be scrolled out from under it, and the keys it names do something else meanwhile.
     pub fn notice(&self) -> Option<String> {
-        let Some(Lost { reason, may_go_on }) = &self.lost else {
-            return match &self.reading {
-                Some(Reading::CopyMode(copying)) => copying.notice().map(str::to_owned),
-                _ => None,
-            };
-        };
+        match &self.reading {
+            Some(Reading::CopyMode(copying)) => return copying.notice().map(str::to_owned),
+            Some(Reading::Links(_)) => return None,
+            None => {}
+        }
+        let Lost { reason, may_go_on } = self.lost.as_ref()?;
         Some(if *may_go_on {
             format!("disconnected: {reason} · Enter attaches again")
         } else {
@@ -551,18 +548,6 @@ mod tests {
     }
 
     #[test]
-    fn a_history_read_for_an_earlier_copy_mode_is_not_followed_by_another() {
-        let mut rig = rig(two_rows());
-        rig.enter();
-        rig.terminal.history = Some(history());
-        rig.control.history_read(&mut rig.terminal);
-        rig.terminal.history = Some(history());
-        rig.control.history_read(&mut rig.terminal);
-        assert!(rig.terminal.history.is_some());
-        assert_eq!(rig.control.copy_mode().map(CopyMode::top), Some(1));
-    }
-
-    #[test]
     fn a_history_arriving_after_copy_mode_was_left_changes_nothing() {
         let mut rig = rig(two_rows());
         rig.terminal.history = Some(history());
@@ -747,6 +732,25 @@ mod tests {
             control.notice().as_deref(),
             Some("the session is gone: why · Enter starts a new shell")
         );
+    }
+
+    #[test]
+    fn the_loss_of_the_session_is_not_told_over_what_is_being_read() {
+        let mut rig = rig(screen(20, &[hard("http://a.example/")]));
+        rig.control.lose(lost(false));
+        let told = rig.control.notice();
+        rig.enter();
+        assert_eq!(rig.control.notice(), None);
+        rig.control.copying_mut().unwrap().ask(Direction::Up);
+        let copying = rig.control.copying_mut().unwrap();
+        copying.prompt_mut().unwrap().1.push_str("absent");
+        copying.submit_prompt();
+        assert_eq!(rig.control.notice().as_deref(), Some("nothing found"));
+        let _ = rig.press(None, &escape());
+        assert_eq!(rig.control.notice(), told);
+        let _ = rig.press(Some(TerminalAction::Links), &typed("o", ALT));
+        assert!(rig.control.reading().is_some());
+        assert_eq!(rig.control.notice(), None);
     }
 
     #[test]

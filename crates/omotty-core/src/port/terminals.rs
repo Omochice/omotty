@@ -142,6 +142,8 @@ pub trait Terminal {
 
     /// The history read last, or `None` when none was read since the last call or the screen has another size by now.
     ///
+    /// One asked for before the last snapshot is never handed over, as it may lack what the snapshot shows.
+    ///
     /// From here on the picture under a copy mode is that of the rows the copy mode has on screen, counted from the top of this history.
     fn take_history(&mut self) -> Option<History>;
 

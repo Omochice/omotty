@@ -65,7 +65,7 @@ fn is_reached_from_the_left(screen: &ScreenBuffer, row: u16, col: u16) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use felis_client_core::ShadowScreen;
     use felis_grid::{Cell, Grid, RowEncode, encode_row};
     use felis_protocol::RowPayload;
@@ -74,14 +74,14 @@ mod tests {
 
     use super::*;
 
-    fn grid_with(rows: u16, cols: u16, bytes: &[u8]) -> Grid {
+    pub(crate) fn grid_with(rows: u16, cols: u16, bytes: &[u8]) -> Grid {
         let mut grid = Grid::new(rows, cols);
         felis_vt::Parser::new().advance(&mut grid, bytes);
         grid
     }
 
     /// `grid` as the daemon passes it on to a client.
-    fn mirrored(grid: &Grid) -> ShadowScreen {
+    pub(crate) fn mirrored(grid: &Grid) -> ShadowScreen {
         let screen = grid.screen();
         let rows = (0..screen.rows())
             .map(|row| {

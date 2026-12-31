@@ -364,6 +364,13 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         };
         let event = match event {
+            // Asked here rather than in the app, which is told the time only once its events are handled.
+            UserEvent::App(AppEvent::ColumnRequested(request)) => {
+                let Some(request) = request.unless_late(Instant::now()) else {
+                    return;
+                };
+                AppEvent::ColumnRequested(request)
+            }
             UserEvent::App(event) => event,
             // A page with a new frame asks for its own redraw.
             UserEvent::Servo => {

@@ -80,12 +80,18 @@ impl From<Option<OnPage>> for Outcome {
 }
 
 /// What took the press of a button, and hears of the pointer until that is let go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Holder {
     /// The page in this column.
     Page(PaneId),
-    /// The program in the terminal of this column.
-    Program(PaneId),
+    /// The program in a terminal.
+    Program {
+        /// Names the column.
+        pane: PaneId,
+        /// Where the cells were at the press.
+        // The program waits for the release even when the terminal is out of view by then and has no cells to go by.
+        grid: CellGrid,
+    },
     /// The selection made in the terminal of this column.
     Selection(PaneId),
 }
@@ -93,7 +99,7 @@ enum Holder {
 impl Holder {
     fn pane(self) -> PaneId {
         match self {
-            Self::Page(pane) | Self::Program(pane) | Self::Selection(pane) => pane,
+            Self::Page(pane) | Self::Program { pane, .. } | Self::Selection(pane) => pane,
         }
     }
 }
@@ -165,7 +171,7 @@ impl Pointer {
         self.at = at;
         let (held, pane) = match self.held.first() {
             Some((_, &Holder::Page(pane))) => return self.nearest(pane).into(),
-            Some((button, &Holder::Program(pane))) => (Some(button), pane),
+            Some((button, &Holder::Program { pane, .. })) => (Some(button), pane),
             Some((_, &Holder::Selection(pane))) => {
                 let Some(spot) = self.spot(pane) else {
                     return Outcome::Nothing;
@@ -187,9 +193,10 @@ impl Pointer {
                 }
             },
         };
-        let cell = self.spot(pane).map(|spot| (pane, spot.cell()));
-        if cell != self.told {
-            self.report(app, pane, MouseAction::Move { held }, modifiers);
+        if let Some(spot) = self.spot(pane)
+            && self.told != Some((pane, spot.cell()))
+        {
+            self.report(app, pane, MouseAction::Move { held }, modifiers, spot);
         }
         Outcome::Nothing
     }
@@ -198,7 +205,7 @@ impl Pointer {
     ///
     /// Over any other terminal the left button starts to select text, a double click selects a word and a triple click a row.
     /// On a row of the dashboard the left button selects the row, and a double click focuses the column the row stands for.
-    /// While another button is held, the press goes where the press of that one went.
+    /// While another button is held, the press goes where the press of that one went, or nowhere while a terminal it went to is out of view.
     pub fn press<T: Terminals, P: Pages, C: Clipboard>(
         &mut self,
         app: &mut StripApp<T, P, C>,
@@ -208,6 +215,12 @@ impl Pointer {
     ) -> Outcome {
         let pressed = MouseAction::Press(button);
         if let Some((_, &holder)) = self.held.first() {
+            // Not held either, as the program would then hear of the release alone.
+            if let Holder::Program { pane, .. } = holder
+                && self.spot(pane).is_none()
+            {
+                return Outcome::Nothing;
+            }
             self.held.press(button, holder);
             return self.tell(app, holder, pressed, modifiers);
         }
@@ -218,8 +231,9 @@ impl Pointer {
             &Shows::Terminal { pane, grid } => {
                 app.focus_pane(pane);
                 if app.program_has_pointer(pane, modifiers) {
-                    self.held.press(button, Holder::Program(pane));
-                    self.report(app, pane, pressed, modifiers);
+                    self.held.press(button, Holder::Program { pane, grid });
+                    let spot = Spot { at: self.at, grid };
+                    self.report(app, pane, pressed, modifiers, spot);
                 } else if button == PointerButton::Left {
                     self.held.press(button, Holder::Selection(pane));
                     let cell = grid.nearest_cell(self.at);
@@ -315,8 +329,9 @@ impl Pointer {
     ) -> Outcome {
         match holder {
             Holder::Page(pane) => self.nearest(pane).into(),
-            Holder::Program(pane) => {
-                self.report(app, pane, action, modifiers);
+            Holder::Program { pane, grid } => {
+                let spot = self.spot(pane).unwrap_or(Spot { at: self.at, grid });
+                self.report(app, pane, action, modifiers, spot);
                 Outcome::Nothing
             }
             Holder::Selection(pane) if action == MouseAction::Release(PointerButton::Left) => {
@@ -326,18 +341,17 @@ impl Pointer {
         }
     }
 
-    /// Tells the program in `pane` what the mouse did, unless the terminal is out of view.
+    /// Tells the program in `pane` what the mouse did at `spot`.
     fn report<T: Terminals, P: Pages, C: Clipboard>(
         &mut self,
         app: &mut StripApp<T, P, C>,
         pane: PaneId,
         action: MouseAction,
         modifiers: Modifiers,
+        spot: Spot,
     ) {
-        if let Some(spot) = self.spot(pane) {
-            self.told = Some((pane, spot.cell()));
-            app.report_mouse(pane, action, modifiers, spot);
-        }
+        self.told = Some((pane, spot.cell()));
+        app.report_mouse(pane, action, modifiers, spot);
     }
 
     /// Turns the wheel over the column under the pointer, which scrolls a terminal, and which a page is to hear of.
@@ -984,6 +998,54 @@ mod tests {
         assert!(matches!(rig.move_to(PAGE, 50.0), Outcome::Page(_)));
     }
 
+    /// Paints the strip without the terminal in `pane`, which is still open.
+    fn paint_without(rig: &mut Rig, pane: PaneId) {
+        rig.pointer.areas.retain(
+            |area| !matches!(area.shows, Shows::Terminal { pane: shown, .. } if shown == pane),
+        );
+        rig.pointer.forget_closed(|pane| rig.app.has_pane(pane));
+    }
+
+    #[test]
+    fn a_program_hears_of_the_release_it_waits_for_once_its_column_is_out_of_view() {
+        let mut rig = rig_of_mouse_programs();
+        let first = rig.terminals[0];
+        rig.press_at(FIRST, 50.0, Left);
+        paint_without(&mut rig, first);
+        rig.log.borrow_mut().calls.clear();
+        rig.move_to(103.0, 5.0);
+        assert_eq!(reported(&rig), []);
+        rig.release(Left);
+        assert_eq!(
+            reported(&rig),
+            [(first, MouseAction::Release(Left), (0, 0))]
+        );
+    }
+
+    #[test]
+    fn a_program_over_the_columns_hears_of_the_release_it_waits_for_once_it_is_put_away() {
+        let mut rig = rig_of_mouse_programs();
+        let pane = drop_down(&mut rig);
+        rig.press_at(FIRST, 30.0, Left);
+        rig.key("t", ALT);
+        paint_without(&mut rig, pane);
+        rig.log.borrow_mut().calls.clear();
+        rig.release(Left);
+        assert_eq!(reported(&rig), [(pane, MouseAction::Release(Left), (1, 8))]);
+    }
+
+    #[test]
+    fn a_program_out_of_view_hears_of_no_release_whose_press_it_did_not_see() {
+        let mut rig = rig_of_mouse_programs();
+        let first = rig.terminals[0];
+        rig.press_at(FIRST, 50.0, Left);
+        paint_without(&mut rig, first);
+        rig.log.borrow_mut().calls.clear();
+        assert_eq!(rig.press(Right), Outcome::Nothing);
+        rig.release(Right);
+        assert_eq!(reported(&rig), []);
+    }
+
     #[test]
     fn shift_keeps_presses_and_moves_from_the_program_except_the_release_it_waits_for() {
         let mut rig = rig_of_mouse_programs();
@@ -1252,6 +1314,16 @@ mod tests {
         lose_first(&mut rig);
         rig.app.focus_pane(rig.terminals[0]);
         assert!(!rig.app.drop_file("/tmp/a"));
+        assert_eq!(rig.calls(), []);
+    }
+
+    #[test]
+    fn a_file_whose_name_could_press_keys_is_not_typed() {
+        let mut rig = rig();
+        rig.app.focus_pane(rig.terminals[0]);
+        for path in ["/tmp/a\u{15}b\r", "/tmp/a\nb", "/tmp/\u{1b}[201~b"] {
+            assert!(!rig.app.drop_file(path), "{path:?}");
+        }
         assert_eq!(rig.calls(), []);
     }
 

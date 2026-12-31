@@ -28,6 +28,14 @@ pub fn places(directory: &Path) -> impl Iterator<Item = PathBuf> {
     (0..MOST).map(move |number| directory.join(format!("{number}.sock")))
 }
 
+/// Whether connecting to a place failed with `err` because no window listens there.
+pub fn nobody_listens(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
 /// The file of a window's socket, removed when this is dropped.
 pub struct SocketFile(PathBuf);
 
@@ -48,8 +56,9 @@ pub fn listen(directory: &Path) -> anyhow::Result<(UnixListener, SocketFile)> {
     // The directory itself is locked, because the daily cleaning of `/tmp` removes a lock file but no directory with a socket in it.
     let lock = File::open(directory)?;
     lock.lock()?;
-    let path = first_free(directory, |place| UnixStream::connect(place).is_ok())
-        .context("too many windows are open")?;
+    // A place counts as taken when it is merely out of reach, such as with too many files open, as a window may well listen there.
+    let taken = |place: &Path| !UnixStream::connect(place).is_err_and(|err| nobody_listens(&err));
+    let path = first_free(directory, taken).context("too many windows or files are open")?;
     match fs::remove_file(&path) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
         _ => {}
@@ -153,5 +162,27 @@ mod tests {
         assert_eq!(free(&["0.sock"]), Some(PathBuf::from("/run/1.sock")));
         assert_eq!(free(&["1.sock"]), Some(PathBuf::from("/run/0.sock")));
         assert_eq!(first_free(directory, |_| true), None);
+    }
+
+    #[test]
+    fn a_place_that_may_be_in_use_is_left_alone() {
+        let scratch = Scratch::new("unclear");
+        fs::create_dir(&scratch.0).unwrap();
+        // Connecting to a file fails with neither of the errors that say that nobody listens.
+        let unclear = scratch.0.join("0.sock");
+        fs::write(&unclear, "").unwrap();
+        let (_listener, socket) = listen(&scratch.0).unwrap();
+        assert_eq!(socket.0, scratch.0.join("1.sock"));
+        assert!(unclear.metadata().unwrap().is_file());
+    }
+
+    #[test]
+    fn a_socket_left_behind_is_replaced() {
+        let scratch = Scratch::new("stale");
+        fs::create_dir(&scratch.0).unwrap();
+        let stale = scratch.0.join("0.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+        let (_listener, socket) = listen(&scratch.0).unwrap();
+        assert_eq!(socket.0, stale);
     }
 }
