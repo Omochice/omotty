@@ -21,6 +21,9 @@ pub trait Page {
     /// Whether nothing of what the page loads is there yet, also when it is loaded again.
     fn waits_for_document(&self) -> bool;
 
+    /// How often the page began to load since it was opened, also when it was loaded again.
+    fn loads(&self) -> u64;
+
     /// Loads `url` in place of the page.
     fn load(&self, url: Url);
 
