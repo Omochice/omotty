@@ -66,13 +66,7 @@ impl Default for PageKeys {
         Self {
             typed: page_sequences(),
             // Held with Alt, as every other key belongs to the field while it has the focus.
-            pressed: Bindings::new(&[(
-                Chord {
-                    modifiers: ALT,
-                    key: "e",
-                },
-                PageCommand::EditField,
-            )]),
+            pressed: Bindings::new(&[(Chord::new(ALT, "e"), PageCommand::EditField)]),
         }
     }
 }

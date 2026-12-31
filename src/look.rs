@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use felis_client_core::EffectiveConfig;
-use felis_client_core::config::{Backdrop, FontConfig, FontStyleConfig};
+use felis_client_core::config::{Backdrop, ClipboardConfig, FontConfig, FontStyleConfig};
 use felis_render_core::palette::{Theme, ThemeConfig};
 use felis_shaping::{AxisSetting, FaceSpec, FontStack, ShapingError, StyleFaces};
 use omotty_core::domain::font_size::FontSize;
@@ -54,7 +54,7 @@ impl Look {
             blur: window
                 .blur
                 .unwrap_or(config.window.backdrop == Backdrop::Blur),
-            programs_copy: config.clipboard.osc_52.writes_to_system(),
+            programs_copy: programs_copy(&config.clipboard),
             lines_per_notch: config.mouse.clamped_scroll_multiplier(),
         }
     }
@@ -136,6 +136,10 @@ impl Look {
     }
 }
 
+fn programs_copy(clipboard: &ClipboardConfig) -> bool {
+    clipboard.use_os_clipboard && clipboard.osc_52.writes_to_system()
+}
+
 fn face_spec(style: &FontStyleConfig) -> FaceSpec {
     FaceSpec {
         family: style.family.clone(),
@@ -159,6 +163,8 @@ fn axis_settings(axes: &BTreeMap<String, f32>) -> Vec<AxisSetting> {
 
 #[cfg(test)]
 mod tests {
+    use felis_client_core::config::Osc52Policy;
+
     use super::*;
 
     #[test]
@@ -204,6 +210,21 @@ mod tests {
                 value: -10.0
             }]
         );
+    }
+
+    #[test]
+    fn programs_copy_only_where_both_clipboard_settings_allow_it() {
+        for (use_os_clipboard, osc_52, copies) in [
+            (true, Osc52Policy::System, true),
+            (false, Osc52Policy::System, false),
+            (true, Osc52Policy::Mirror, false),
+        ] {
+            let clipboard = ClipboardConfig {
+                use_os_clipboard,
+                osc_52,
+            };
+            assert_eq!(programs_copy(&clipboard), copies, "{clipboard:?}");
+        }
     }
 
     fn plain() -> Look {

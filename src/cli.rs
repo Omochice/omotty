@@ -124,24 +124,34 @@ fn tell(asked: Asked, terminal: bool, out: &mut impl Write) -> anyhow::Result<()
     }
 }
 
-/// Shows `address` next to the terminal when it is a web address and a window shows the terminal, and with the default application otherwise.
+/// Shows `address` next to the terminal when it is a web address and the window that shows the terminal takes it, and with the default application otherwise.
 ///
 /// # Errors
 /// Fails when it is shown in neither.
-// What omotty cannot show still opens somewhere, because a program told to use `BROWSER` hands it local files too, and may run after the window has closed.
+// What omotty cannot show still opens somewhere, because a program told to use `BROWSER` hands it local files too, may run after the window has closed, and may ask for more columns than it can have.
 pub fn browse(address: &OsString) -> anyhow::Result<ExitCode> {
     let page = address.to_str().filter(|text| web_address(text).is_some());
     if let Some(url) = page {
         let request = Request::OpenPage {
             url: url.to_owned(),
         };
-        match put(request) {
-            Ok(Asked::Done { .. }) => return Ok(ExitCode::SUCCESS),
-            Ok(Asked::Refused(reason)) => anyhow::bail!(reason),
-            Ok(Asked::NobodyThere) | Err(_) => {}
+        if is_shown(put(request)) {
+            return Ok(ExitCode::SUCCESS);
         }
     }
     default_browser::hand_over(address)
+}
+
+/// Whether the page is open next to the terminal, going by what became of asking for it.
+fn is_shown(asked: anyhow::Result<Asked>) -> bool {
+    match asked {
+        Ok(Asked::Done { .. }) => true,
+        Ok(Asked::Refused(reason)) => {
+            eprintln!("omotty: opening the page in the default browser: {reason}");
+            false
+        }
+        Ok(Asked::NobodyThere) | Err(_) => false,
+    }
 }
 
 fn put(request: Request) -> anyhow::Result<Asked> {
@@ -294,6 +304,19 @@ mod tests {
             (Asked::NobodyThere, true, false),
         ] {
             assert_eq!(said(asked, terminal), (succeeds, String::new()));
+        }
+    }
+
+    #[test]
+    fn a_page_the_window_does_not_show_is_left_to_the_default_browser() {
+        assert!(is_shown(Ok(Asked::Done { session: None })));
+        for asked in [
+            Ok(Asked::Refused("no".to_owned())),
+            Ok(Asked::NobodyThere),
+            Err(anyhow::anyhow!("it did not answer")),
+        ] {
+            let what = format!("{asked:?}");
+            assert!(!is_shown(asked), "{what}");
         }
     }
 

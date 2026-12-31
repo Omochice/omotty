@@ -214,7 +214,7 @@ mod tests {
     use crate::domain::page_keys::PageCommand;
     use crate::domain::scroll::Scroll;
     use crate::domain::sequences::Typed;
-    use crate::domain::strip_keys::{ALT, Chord};
+    use crate::domain::strip_keys::{ALT, ALT_SHIFT, CMD, Chord, Modifiers};
 
     #[test]
     fn the_default_home_is_an_address() {
@@ -222,10 +222,7 @@ mod tests {
     }
 
     fn alt(key: &str) -> Chord<'_> {
-        Chord {
-            modifiers: ALT,
-            key,
-        }
+        Chord::new(ALT, key)
     }
 
     #[test]
@@ -249,6 +246,58 @@ mod tests {
             keys.strip.action(alt("h")),
             Some(StripAction::Focus(Side::Left))
         );
+    }
+
+    #[test]
+    fn a_symbol_typed_with_shift_is_bound_with_or_without_naming_shift() {
+        // The key of the question mark on American keyboards.
+        let press = Chord {
+            shifted: Some("?"),
+            ..Chord::new(ALT_SHIFT, "/")
+        };
+        for written in ["alt+?", "alt+shift+?", "alt+shift+/"] {
+            let mut keys = Keys::default();
+            keys.set(KeyPlace::Strip, written, "find-column").unwrap();
+            assert_eq!(
+                keys.strip.action(press),
+                Some(StripAction::FindColumn),
+                "{written}"
+            );
+            assert_eq!(keys.strip.action(alt("/")), None, "{written}");
+        }
+    }
+
+    #[test]
+    fn a_chord_of_the_user_comes_before_one_bound_from_the_start_that_the_press_answers_to_as_well()
+    {
+        // On Japanese keyboards, where both presses make the text larger from the start.
+        for (written, key, typed) in [("cmd++", ";", "+"), ("cmd+shift+-", "-", "=")] {
+            let press = Chord {
+                shifted: Some(typed),
+                ..Chord::new(Modifiers { shift: true, ..CMD }, key)
+            };
+            let mut keys = Keys::default();
+            keys.set(KeyPlace::Strip, written, "close").unwrap();
+            assert_eq!(
+                keys.strip.action(press),
+                Some(StripAction::Close),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn unbinding_a_chord_gives_its_press_back_by_whichever_name_it_goes() {
+        // The key of the plus on American keyboards, which makes the text larger from the start by either name.
+        let press = Chord {
+            shifted: Some("+"),
+            ..Chord::new(Modifiers { shift: true, ..CMD }, "=")
+        };
+        for written in ["cmd+shift+=", "cmd++"] {
+            let mut keys = Keys::default();
+            keys.set(KeyPlace::Strip, written, UNBIND).unwrap();
+            assert_eq!(keys.strip.action(press), None, "{written}");
+        }
     }
 
     #[test]

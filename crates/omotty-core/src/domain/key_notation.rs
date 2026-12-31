@@ -45,6 +45,7 @@ impl WrittenChord {
     /// Reads a chord whose key goes by what it types without modifiers.
     ///
     /// A capital letter stands for the letter with Shift.
+    /// A symbol stands for itself, as the keyboard decides which of them take Shift.
     ///
     /// # Errors
     /// Fails when `text` names an unknown modifier or key.
@@ -97,10 +98,7 @@ impl WrittenChord {
 
     /// The chord that was read.
     pub fn chord(&self) -> Chord<'_> {
-        Chord {
-            modifiers: self.modifiers,
-            key: &self.key,
-        }
+        Chord::new(self.modifiers, &self.key)
     }
 }
 

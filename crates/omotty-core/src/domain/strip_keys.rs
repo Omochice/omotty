@@ -34,6 +34,19 @@ pub struct Chord<'a> {
     pub modifiers: Modifiers,
     /// The text the key types with modifiers left out, such as `"h"` for Alt-Shift-H, or its [`crate::domain::key_input::Key::name`].
     pub key: &'a str,
+    /// The text the key types with Shift alone, such as `"?"`, while Shift is held and where that text is known.
+    pub shifted: Option<&'a str>,
+}
+
+impl<'a> Chord<'a> {
+    /// The chord of `key` pressed with `modifiers`.
+    pub const fn new(modifiers: Modifiers, key: &'a str) -> Self {
+        Self {
+            modifiers,
+            key,
+            shifted: None,
+        }
+    }
 }
 
 /// A change to the column strip, or to all terminals in it, that a keystroke asks for.
@@ -134,7 +147,7 @@ name_actions!(StripAction {
 
 /// The chords bound to strip actions unless the user says otherwise.
 pub fn strip_bindings() -> Bindings<StripAction> {
-    let bound = |modifiers, key, action| (Chord { modifiers, key }, action);
+    let bound = |modifiers, key, action| (Chord::new(modifiers, key), action);
     Bindings::new(&[
         bound(ALT, "h", StripAction::Focus(Side::Left)),
         bound(ALT, "j", StripAction::Focus(Side::Down)),
@@ -214,7 +227,7 @@ mod tests {
     }
 
     fn keystroke(key: &str, modifiers: Modifiers) -> Chord<'_> {
-        Chord { modifiers, key }
+        Chord::new(modifiers, key)
     }
 
     const SIDES: [(&str, Side); 4] = [
