@@ -267,6 +267,8 @@ pub(super) const CMD: Modifiers = Modifiers {
     function: false,
 };
 
+pub(super) const CMD_SHIFT: Modifiers = Modifiers { shift: true, ..CMD };
+
 pub(super) fn typed(text: &str) -> KeyInput {
     KeyInput {
         key: Key::Character(text.to_owned()),
@@ -388,7 +390,7 @@ pub(super) fn hold_enter(app: &mut App) {
     press_named(app, &held(&stroke(enter())));
 }
 
-fn enter() -> KeyInput {
+pub(super) fn enter() -> KeyInput {
     KeyInput {
         key: Key::Enter,
         text: Some("\r".to_owned()),
@@ -532,6 +534,16 @@ pub(super) fn shown_sessions(app: &App) -> Vec<Option<u128>> {
         .items()
         .filter(|pane| pane.terminal_id().is_some());
     terminals.map(Pane::session).collect()
+}
+
+/// What the user is told over the focused terminal.
+pub(super) fn told(app: &App) -> Option<String> {
+    match app.strip().focused() {
+        Some(Pane::Terminal {
+            control, origin, ..
+        }) => origin.notice(control),
+        _ => None,
+    }
 }
 
 /// The panes in their columns, in strip order, without the dashboard.

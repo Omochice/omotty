@@ -13,8 +13,8 @@ pub enum SavedPane {
     Dashboard,
     /// A terminal.
     Terminal(SavedTerminal),
-    /// The page at an address.
-    Page(Url),
+    /// A page.
+    Page(SavedPage),
 }
 
 impl SavedPane {
@@ -46,6 +46,15 @@ impl SavedTerminal {
     }
 }
 
+/// What a page showed, as far as it takes to show it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedPage {
+    /// The address it was at.
+    pub url: Url,
+    /// Whether it had come through loading, which one that brought the window down had not.
+    pub settled: bool,
+}
+
 /// The strip of a window as it is kept.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SavedStrip {
@@ -55,8 +64,8 @@ pub struct SavedStrip {
     pub focused: usize,
     /// The terminal over the columns, in sight or not.
     pub drop_down: Option<SavedTerminal>,
-    /// The sessions of closed terminals that the window is about to end.
-    pub closing: Vec<u128>,
+    /// The closed terminals whose sessions the window is about to end.
+    pub closing: Vec<SavedTerminal>,
 }
 
 impl SavedStrip {
@@ -66,8 +75,8 @@ impl SavedStrip {
             SavedPane::Terminal(terminal) => Some(terminal.session),
             SavedPane::Dashboard | SavedPane::Page(_) => None,
         });
-        let over = self.drop_down.iter().map(|terminal| terminal.session);
-        shown.chain(over).chain(self.closing.iter().copied())
+        let others = self.drop_down.iter().chain(&self.closing);
+        shown.chain(others.map(|terminal| terminal.session))
     }
 }
 

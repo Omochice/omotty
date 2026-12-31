@@ -38,6 +38,8 @@ pub(crate) struct PageState {
     pub title: RefCell<Option<String>>,
     pub url: RefCell<Option<Url>>,
     pub editing: Cell<bool>,
+    /// Whether its document is not there yet.
+    pub waiting: Cell<bool>,
 }
 
 /// What the fake pages were asked to do, shared with the test that drives the app.
@@ -95,6 +97,10 @@ impl Page for FakePage {
 
     fn url(&self) -> Option<Url> {
         self.state.url.borrow().clone()
+    }
+
+    fn waits_for_document(&self) -> bool {
+        self.state.waiting.get()
     }
 
     fn load(&self, url: Url) {
@@ -191,6 +197,7 @@ impl Pages for FakePages {
             return Err(NoPage);
         }
         let (page, state) = FakePage::new(pane, Rc::clone(&self.0));
+        *state.url.borrow_mut() = Some(url.clone());
         let mut log = self.0.borrow_mut();
         log.opened.push((pane, url));
         log.states.push(state);

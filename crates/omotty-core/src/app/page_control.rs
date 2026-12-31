@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 
 use crate::domain::address::{self, is_web};
+use crate::domain::display_text;
 use crate::domain::geometry::Rect;
 use crate::domain::hints::{HintPicker, Pick};
 use crate::domain::key_input::Key;
@@ -13,7 +14,7 @@ use crate::domain::page_keys::{PageCommand, PageKeys};
 use crate::domain::sequences::{Typed, Typing};
 use crate::domain::strip_keys::Chord;
 use crate::port::default_browser::DefaultBrowser;
-use crate::port::pages::{ClickablesRequest, Page};
+use crate::port::pages::{ClickablesRequest, Page, Url};
 
 /// What a prompt over a page asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,18 +47,27 @@ pub enum Overlay {
     },
 }
 
-/// What a key press on a page leaves for the app to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a key press on a page, or what was typed over it, leaves for the app to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageAsks {
     /// Nothing, as the press was the page's own or is done with.
     Nothing,
     /// To have the text of the field that holds the focus edited.
     EditField,
+    /// To have a new page at the address take the place of this one, which is blank.
+    Replace(Url),
+}
+
+/// The address of a page with nothing on it.
+pub(super) fn blank() -> Url {
+    Url::parse("about:blank").expect("it is an address")
 }
 
 /// The keys of one page and whatever they have open over it.
 #[derive(Debug, Default)]
 pub struct PageControl {
+    /// The address the page goes by while it is blank, because the app ended while a page was loading there.
+    held_back: Option<Url>,
     typing: Typing,
     /// Keys whose press reached the page, so that only their release follows it there.
     forwarded: HashSet<KeyCode>,
@@ -69,6 +79,55 @@ pub struct PageControl {
 }
 
 impl PageControl {
+    /// The keys of a page that is blank until the user asks for `url`.
+    pub fn holding_back(url: Url) -> Self {
+        Self {
+            held_back: Some(url),
+            ..Self::default()
+        }
+    }
+
+    /// The address that is held back, if there is one.
+    pub fn held_back(&self) -> Option<&Url> {
+        self.held_back.as_ref()
+    }
+
+    /// Where `page` is, or the address held back.
+    pub fn address(&self, page: &impl Page) -> Option<Url> {
+        self.held_back().cloned().or_else(|| page.url())
+    }
+
+    /// What `page` is called, which is by its address while that is held back.
+    pub fn title(&self, page: &impl Page) -> Option<String> {
+        match self.held_back() {
+            Some(url) => Some(url.to_string()),
+            None => page.title(),
+        }
+    }
+
+    /// What to tell the user over the page: that it is held back.
+    pub fn notice(&self) -> Option<String> {
+        let url = display_text::line(self.held_back()?.as_str())?;
+        Some(format!(
+            "omotty ended while {url} was loading · Enter loads it"
+        ))
+    }
+
+    /// Asks for the address held back, if there is one.
+    fn ask_held_back(&self) -> Option<PageAsks> {
+        self.held_back.clone().map(PageAsks::Replace)
+    }
+
+    /// Goes to `url`, for which a blank `page` gives way to a new one.
+    // Not loaded in the blank page, which would stay the first entry of its history for the user to go back to.
+    fn load(&self, page: &impl Page, url: Url) -> PageAsks {
+        if self.held_back.is_some() {
+            return PageAsks::Replace(url);
+        }
+        page.load(url);
+        PageAsks::Nothing
+    }
+
     /// Runs the command a key completes, or hands the key to `page` when it belongs there.
     ///
     /// `chord` is the press read without the modifiers' effect on the key, or `None` when no chord names the key.
@@ -96,6 +155,11 @@ impl PageControl {
                 return PageAsks::Nothing;
             }
             Overlay::None => {}
+        }
+        if stroke.input.key == Key::Enter
+            && let Some(asks) = self.ask_held_back()
+        {
+            return asks;
         }
         let escape = stroke.input.key == Key::Escape;
         let command = chord.and_then(|chord| bound.pressed.action(chord));
@@ -160,18 +224,19 @@ impl PageControl {
     /// Acts on the prompt's text and closes it: loads the address or search typed, or finds the text on `page`.
     ///
     /// Text that names nothing to load, such as blanks, closes the prompt and loads nothing.
-    pub fn submit(&mut self, page: &impl Page) {
+    pub fn submit(&mut self, page: &impl Page) -> PageAsks {
         let Overlay::Prompt { purpose, text } = std::mem::take(&mut self.overlay) else {
-            return;
+            return PageAsks::Nothing;
         };
         match purpose {
             Purpose::Address => {
                 if let Some(url) = address::resolve(&text) {
-                    page.load(url);
+                    return self.load(page, url);
                 }
             }
             Purpose::Search => page.find(&text),
         }
+        PageAsks::Nothing
     }
 
     /// The text of the open prompt, for the UI to edit in place.
@@ -202,11 +267,14 @@ impl PageControl {
             PageCommand::Scroll(by) => page.scroll(by),
             PageCommand::Back => page.back(),
             PageCommand::Forward => page.forward(),
-            PageCommand::Reload => page.reload(),
+            PageCommand::Reload => match self.ask_held_back() {
+                Some(asks) => return asks,
+                None => page.reload(),
+            },
             PageCommand::OpenAddress => {
                 self.overlay = Overlay::Prompt {
                     purpose: Purpose::Address,
-                    text: page.url().map(String::from).unwrap_or_default(),
+                    text: self.address(page).map(String::from).unwrap_or_default(),
                 };
             }
             PageCommand::Search => {
@@ -225,7 +293,7 @@ impl PageControl {
             PageCommand::EditField => return PageAsks::EditField,
             PageCommand::OpenOutside => {
                 // A page can be at an address of its own choosing, and one off the web would open a local file or start whichever application claims it.
-                if let Some(url) = page.url().filter(is_web) {
+                if let Some(url) = self.address(page).filter(is_web) {
                     browser.open(&url);
                 }
             }
@@ -266,7 +334,6 @@ mod tests {
     use crate::domain::pane_id::PaneIds;
     use crate::domain::scroll::Scroll;
     use crate::domain::strip_keys::{ALT, Modifiers};
-    use crate::port::pages::Url;
 
     const CONTROL: Modifiers = Modifiers {
         control: true,

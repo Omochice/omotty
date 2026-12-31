@@ -12,11 +12,13 @@ mod pointing;
 mod requesting;
 #[cfg(test)]
 mod rig;
+mod settling;
 mod turning;
 
 use std::collections::HashMap;
 use std::fmt;
 
+use closing::Kept;
 use editing::{Edit, Written};
 use keeping::Keeper;
 use listening::Listener;
@@ -136,7 +138,7 @@ pub struct StripApp<T: Terminals, P: Pages, C: Clipboard> {
     /// The columns by the names of their panes, of which the dashboard has none.
     trail: FocusTrail<Option<PaneId>>,
     finder: Option<ColumnFinder>,
-    closed: ClosedColumns,
+    closed: ClosedColumns<Kept<T::Terminal, P::Page>>,
     /// The request for the text of a field that a page was sent last, from which the next is numbered.
     field_request: FieldRequest,
     /// The text of a page while the editor over the columns has it.
@@ -155,7 +157,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Reported directories are shortened against `here`, whose home directory is where a new shell starts unless a terminal has focus.
     /// What is copied out of a terminal goes on `clipboard`, and `desktop` is what the app reaches outside its window.
     ///
-    /// Hands back what the user is to be told of what did not come back.
+    /// Hands back what the user is to be told of what did not come back or cannot be kept.
     ///
     /// # Errors
     /// Fails when a terminal cannot be opened.
@@ -213,6 +215,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             app.open_new_terminal(app.new_shell_directory())?;
         }
         app.follow_focus();
+        // Not left to the first call from outside, as a page may bring the app down before that and has to be known by then as one that had not settled.
+        problems.extend(app.keep_columns().err());
         Ok((app, problems))
     }
 
@@ -279,9 +283,19 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     }
 
     /// Acts on the prompt open over the pane that has the keys and closes it; nothing happens when no prompt is open.
-    pub fn submit_prompt(&mut self) {
+    pub fn submit_prompt(&mut self)
+    where
+        P::Error: fmt::Display,
+    {
         match self.workspace.focused_mut() {
-            Some(Pane::Page { view, control, .. }) => control.submit(view.as_ref()),
+            Some(Pane::Page { view, control, .. }) => {
+                if let PageAsks::Replace(url) = control.submit(view.as_ref())
+                    && let Err(err) = self.replace_focused_page(url)
+                {
+                    self.notice
+                        .tell_soon(format!("the page could not be opened: {err:#}"));
+                }
+            }
             Some(Pane::Terminal { control, .. }) => {
                 if let Some(copying) = control.copying_mut() {
                     copying.submit_prompt();
@@ -339,8 +353,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.history_kept(pane, session, read);
                 Flow::Continue
             }
-            AppEvent::ProgramCopied { text } => {
-                self.copy_for_program(&text);
+            AppEvent::ProgramCopied { pane, text } => {
+                self.copy_for_program(pane, &text);
                 Flow::Continue
             }
             AppEvent::Status(StatusEvent::Changed {
@@ -569,8 +583,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         if let Some(url) = follow {
             self.open_page(url).map_err(KeyFailed::Page)?;
         }
-        if asks == PageAsks::EditField {
-            self.edit_field();
+        match asks {
+            PageAsks::Nothing => {}
+            PageAsks::EditField => self.edit_field(),
+            PageAsks::Replace(url) => {
+                // The page may stay when no other can be opened, and a key still held must not try that over and over.
+                self.pressed.remove(&stroke.code);
+                self.replace_focused_page(url).map_err(KeyFailed::Page)?;
+            }
         }
         if let Some(picked) = picked {
             self.focus_pane(picked);
@@ -666,7 +686,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             return;
         }
         self.font_size = font_size;
-        for pane in self.workspace.panes_mut() {
+        for pane in self.panes_going_on_mut() {
             if let Pane::Terminal { view, control, .. } = pane {
                 view.set_font_size(font_size);
                 // Left, as the picture copy mode points into went with the old size.
@@ -1005,7 +1025,6 @@ mod tests {
         )
         .unwrap_or_else(|_| panic!("the fake opens every terminal"));
         open_page(&mut app);
-        *page_states(&pages)[0].url.borrow_mut() = Some(home());
         press(&mut app, Modifiers::default(), "g");
         press(&mut app, Modifiers::default(), "x");
         assert_eq!(*shown.borrow(), vec![home()]);

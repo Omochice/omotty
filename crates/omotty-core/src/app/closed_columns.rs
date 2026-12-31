@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use crate::domain::pane_id::PaneId;
 use crate::domain::strip::{Share, Strip};
-use crate::port::strip_store::SavedPane;
 
 /// Where in the strip a column was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,9 +43,9 @@ impl Place {
 
 /// One closed column.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClosedColumn {
-    /// What it showed.
-    pub content: SavedPane,
+pub struct ClosedColumn<T> {
+    /// What is left of what it showed.
+    pub content: T,
     /// Where it was.
     pub place: Place,
 }
@@ -54,25 +53,40 @@ pub struct ClosedColumn {
 /// The closed columns that can be brought back, each until its time is up.
 ///
 /// The time is always handed in, as the app's rules read no clock.
-#[derive(Debug, Default)]
-pub struct ClosedColumns {
+#[derive(Debug)]
+pub struct ClosedColumns<T> {
     /// The latest last, each with when its time is up once it was told the time.
-    columns: Vec<(ClosedColumn, Option<Instant>)>,
+    columns: Vec<(ClosedColumn<T>, Option<Instant>)>,
 }
 
-impl ClosedColumns {
+// Not derived, which would ask for contents that have a default too.
+impl<T> Default for ClosedColumns<T> {
+    fn default() -> Self {
+        Self {
+            columns: Vec::new(),
+        }
+    }
+}
+
+impl<T> ClosedColumns<T> {
     /// Keeps `column`, whose time begins with the next [`Self::expire`].
-    pub fn keep(&mut self, column: ClosedColumn) {
+    pub fn keep(&mut self, column: ClosedColumn<T>) {
         self.columns.push((column, None));
     }
 
     /// The column closed last, which is kept no longer.
-    pub fn take_last(&mut self) -> Option<ClosedColumn> {
+    pub fn take_last(&mut self) -> Option<ClosedColumn<T>> {
         self.columns.pop().map(|(column, _)| column)
     }
 
+    /// What is left of the column closed last among those whose content is `wanted`, which is kept no longer.
+    pub fn take_where(&mut self, wanted: impl Fn(&T) -> bool) -> Option<T> {
+        let index = self.contents().rposition(wanted)?;
+        Some(self.columns.remove(index).0.content)
+    }
+
     /// Begins the time of the columns kept since the last call, which is up `after` from `now`, and hands out those whose time is up.
-    pub fn expire(&mut self, now: Instant, after: Duration) -> Vec<ClosedColumn> {
+    pub fn expire(&mut self, now: Instant, after: Duration) -> Vec<ClosedColumn<T>> {
         let mut over = Vec::new();
         for (column, until) in std::mem::take(&mut self.columns) {
             let until = until.unwrap_or(now + after);
@@ -90,14 +104,16 @@ impl ClosedColumns {
         self.columns.iter().filter_map(|&(_, until)| until).min()
     }
 
-    /// The sessions of the columns kept.
-    pub fn sessions(&self) -> impl Iterator<Item = u128> {
+    /// What is left of the columns kept.
+    pub fn contents(&self) -> impl DoubleEndedIterator<Item = &T> + ExactSizeIterator {
+        self.columns.iter().map(|(column, _)| &column.content)
+    }
+
+    /// What is left of the columns kept, for changing it in place.
+    pub fn contents_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.columns
-            .iter()
-            .filter_map(|(column, _)| match &column.content {
-                SavedPane::Terminal(terminal) => Some(terminal.session),
-                SavedPane::Page(_) | SavedPane::Dashboard => None,
-            })
+            .iter_mut()
+            .map(|(column, _)| &mut column.content)
     }
 }
 
@@ -106,17 +122,12 @@ mod tests {
     use super::*;
     use crate::domain::pane_id::PaneIds;
     use crate::domain::strip::Column;
-    use crate::port::strip_store::SavedTerminal;
 
     const SECOND: Duration = Duration::from_secs(1);
 
-    fn closed(session: u128) -> ClosedColumn {
+    fn closed(content: u8) -> ClosedColumn<u8> {
         ClosedColumn {
-            content: SavedPane::Terminal(SavedTerminal {
-                session,
-                command: None,
-                directory: None,
-            }),
+            content,
             place: Place {
                 index: 0,
                 before: None,
@@ -125,10 +136,10 @@ mod tests {
         }
     }
 
-    fn keeping(sessions: &[u128]) -> ClosedColumns {
+    fn keeping(contents: &[u8]) -> ClosedColumns<u8> {
         let mut columns = ClosedColumns::default();
-        for &session in sessions {
-            columns.keep(closed(session));
+        for &content in contents {
+            columns.keep(closed(content));
         }
         columns
     }
@@ -152,9 +163,22 @@ mod tests {
         assert_eq!(columns.expire(start + SECOND, 2 * SECOND), []);
         assert_eq!(columns.expire(start + 2 * SECOND, 2 * SECOND), [closed(1)]);
         assert_eq!(columns.until(), Some(start + 3 * SECOND));
-        assert_eq!(columns.sessions().collect::<Vec<_>>(), [2]);
+        assert_eq!(columns.contents().collect::<Vec<_>>(), [&2]);
         assert_eq!(columns.expire(start + 3 * SECOND, 2 * SECOND), [closed(2)]);
         assert_eq!(columns.until(), None);
+    }
+
+    #[test]
+    fn a_column_taken_from_among_the_others_leaves_them_their_time() {
+        let start = Instant::now();
+        let mut columns = keeping(&[1]);
+        columns.expire(start, SECOND);
+        columns.keep(closed(2));
+        columns.expire(start + SECOND / 2, SECOND);
+        assert_eq!(columns.take_where(|&content| content == 1), Some(1));
+        assert_eq!(columns.take_where(|&content| content == 1), None);
+        assert_eq!(columns.until(), Some(start + SECOND * 3 / 2));
+        assert_eq!(columns.contents().collect::<Vec<_>>(), [&2]);
     }
 
     /// A strip of `len` columns, each showing its name.

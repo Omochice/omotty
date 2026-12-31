@@ -177,7 +177,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use omotty_core::domain::strip::{Column, Share};
-    use omotty_core::port::strip_store::SavedPane;
+    use omotty_core::port::strip_store::{SavedPane, SavedTerminal};
 
     use super::*;
 
@@ -227,7 +227,7 @@ mod tests {
                 share: Share::Half,
             }],
             focused: 0,
-            closing: vec![session + 100],
+            closing: vec![SavedTerminal::of(session + 100)],
             ..SavedStrip::default()
         }
     }

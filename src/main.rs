@@ -208,7 +208,7 @@ impl App {
         for problem in &problems {
             eprintln!("omotty: {problem}");
         }
-        let (mut app, not_back) = StripApp::start(
+        let (mut app, start_problems) = StripApp::start(
             spawner,
             browser,
             SystemClipboard::default(),
@@ -224,14 +224,14 @@ impl App {
                 sessions,
             },
         )?;
-        for problem in &not_back {
+        for problem in &start_problems {
             eprintln!("omotty: {problem}");
         }
         // Said before the first frame, as the size a window opens with is not sure to come as an event ahead of it.
         app.window_resized(size.width, size.height);
         // Asked for as well as followed, because `WindowEvent::Focused` tells of changes only.
         app.set_window_focused(window.has_focus());
-        for problem in problems.iter().chain(&not_back) {
+        for problem in problems.iter().chain(&start_problems) {
             app.notice_mut().tell(problem, Instant::now());
         }
         status_feed::watch(self.runtime.handle(), self.events.clone());
@@ -271,6 +271,7 @@ impl App {
 
     fn shut_down(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(mut running) = self.running.take() {
+            running.app.settle_all_pages();
             // Nobody sees a notice any more.
             if let Err(err) = running.app.keep_columns() {
                 eprintln!("omotty: {err}");
@@ -381,7 +382,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.shut_down(event_loop);
     }
 
-    // The loop sleeps until something happens, so it has to be told when a notice is to go away, a held selection to scroll on, a closed column can no longer be brought back or a program waits no longer.
+    // The loop sleeps until something happens, so it has to be told when a notice is to go away, a held selection to scroll on, a closed column can no longer be brought back, a page has settled or a program waits no longer.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(running) = &mut self.running else {
             return;
@@ -393,6 +394,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         running.app.end_closed(now);
         running.app.answer_programs(now);
+        running.app.settle_pages(now);
         // Here rather than after each event that changes the columns, because a terminal learns its session and a page its address without one.
         if let Err(err) = running.app.keep_columns() {
             running.tell(&err);
@@ -401,6 +403,7 @@ impl ApplicationHandler<UserEvent> for App {
             running.app.notice().until(),
             running.app.closed_until(),
             running.app.programs_wait_until(),
+            running.app.pages_settle_at(),
             running.strip.until(),
         ];
         event_loop.set_control_flow(
