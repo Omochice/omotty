@@ -176,7 +176,7 @@ fn write(path: &Path, text: &str) -> io::Result<()> {
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
-    use omotty_core::domain::strip::{Column, Width};
+    use omotty_core::domain::strip::{Column, Share};
     use omotty_core::port::strip_store::SavedPane;
 
     use super::*;
@@ -224,7 +224,7 @@ mod tests {
         SavedStrip {
             columns: vec![Column {
                 item: SavedPane::attached_to(session),
-                width: Width::Half,
+                share: Share::Half,
             }],
             focused: 0,
             closing: vec![session + 100],

@@ -70,12 +70,12 @@ pub enum AppEvent {
         /// Whether the text is in the field, as far as the page tells.
         taken: bool,
     },
-    /// The page in column `opener` asks for a page beside it, as a link that names a new window does.
+    /// The page in column `opener` asks for a page next to it, as a link that names a new window does.
     PageRequested {
         /// The column of the page that asks.
         opener: PaneId,
     },
-    /// A program in some terminal asks for a column beside it.
+    /// A program in some terminal asks for a column next to it.
     ColumnRequested(ColumnRequest),
     /// The page in column `pane` closed itself, as a script calling `window.close` does, and shows nothing new from now on.
     PageClosed {

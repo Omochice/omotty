@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 
 use anyhow::Context as _;
-use omotty_core::domain::strip::{Column, Width};
+use omotty_core::domain::strip::{Column, Share};
 use omotty_core::port::pages::Url;
 use omotty_core::port::strip_store::{SavedPane, SavedStrip, SavedTerminal};
 use omotty_core::port::terminals::Command;
@@ -44,6 +44,8 @@ struct StripText {
 
 #[derive(Serialize, Deserialize)]
 struct ColumnText {
+    /// The share of the window the column takes, which is one of its height while the columns are stacked.
+    // Not named after the share, as the files there are could then not be read.
     width: WidthText,
     shows: PaneText,
 }
@@ -79,11 +81,11 @@ struct TerminalText {
 /// `strip` as text for [`strip`] to read.
 pub fn text(strip: &SavedStrip) -> String {
     let columns = strip.columns.iter().map(|column| ColumnText {
-        width: match column.width {
-            Width::OneThird => WidthText::OneThird,
-            Width::Half => WidthText::Half,
-            Width::TwoThirds => WidthText::TwoThirds,
-            Width::Full => WidthText::Full,
+        width: match column.share {
+            Share::OneThird => WidthText::OneThird,
+            Share::Half => WidthText::Half,
+            Share::TwoThirds => WidthText::TwoThirds,
+            Share::Full => WidthText::Full,
         },
         shows: match &column.item {
             SavedPane::Dashboard => PaneText::Dashboard,
@@ -146,11 +148,11 @@ pub fn strip(text: &str) -> anyhow::Result<SavedStrip> {
 
 fn column(written: ColumnText) -> anyhow::Result<Column<SavedPane>> {
     Ok(Column {
-        width: match written.width {
-            WidthText::OneThird => Width::OneThird,
-            WidthText::Half => Width::Half,
-            WidthText::TwoThirds => Width::TwoThirds,
-            WidthText::Full => Width::Full,
+        share: match written.width {
+            WidthText::OneThird => Share::OneThird,
+            WidthText::Half => Share::Half,
+            WidthText::TwoThirds => Share::TwoThirds,
+            WidthText::Full => Share::Full,
         },
         item: match written.shows {
             PaneText::Dashboard => SavedPane::Dashboard,
@@ -187,13 +189,13 @@ mod tests {
     use super::*;
 
     fn every_kind() -> SavedStrip {
-        let column = |width, item| Column { item, width };
+        let column = |share, item| Column { item, share };
         SavedStrip {
             columns: vec![
-                column(Width::OneThird, SavedPane::attached_to(7)),
-                column(Width::Half, SavedPane::Dashboard),
+                column(Share::OneThird, SavedPane::attached_to(7)),
+                column(Share::Half, SavedPane::Dashboard),
                 column(
-                    Width::TwoThirds,
+                    Share::TwoThirds,
                     SavedPane::Terminal(SavedTerminal {
                         session: u128::MAX,
                         command: Some(Command {
@@ -204,7 +206,7 @@ mod tests {
                     }),
                 ),
                 column(
-                    Width::Full,
+                    Share::Full,
                     SavedPane::Page(Url::parse("https://example.test/a?b#c").unwrap()),
                 ),
             ],

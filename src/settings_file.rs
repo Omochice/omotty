@@ -2,9 +2,14 @@
 //!
 //! Everything in it is optional.
 //! A key in it is added to those omotty has from the start or takes the place of one, and `unbind` gives one back.
+//! The keys of the strip come before all others, so one that it has, such as Alt with H, J, K or L, does something else elsewhere only once `[keys.strip]` gives it back.
 //!
 //! ```toml
 //! home = "https://example.com/"
+//!
+//! # "side-by-side" or "stacked", one below the other.
+//! # Without it the columns are stacked in a window that is clearly taller than wide.
+//! columns = "stacked"
 //!
 //! # How many seconds a closed column can be brought back.
 //! # A closed terminal goes on unseen for as long, and with 0 it ends at once.
@@ -44,7 +49,8 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
-use omotty_core::domain::settings::{KeyPlace, Keys, Settings};
+use omotty_core::domain::action_name::NamedAction as _;
+use omotty_core::domain::settings::{Columns, KeyPlace, Keys, Settings, UNBIND};
 use omotty_core::port::pages::Url;
 use toml::de::{DeTable, DeValue};
 
@@ -157,6 +163,7 @@ impl<'a> Reader<'a> {
         for entry in self.entries(document) {
             match entry.key {
                 "home" => self.home(&entry, &mut loaded.settings),
+                "columns" => self.columns(&entry, &mut loaded.settings),
                 "editor" => loaded.editor = self.editor(&entry),
                 "bring-back-within" => self.bring_back_within(&entry, &mut loaded.settings),
                 "keys" => {
@@ -198,6 +205,7 @@ impl<'a> Reader<'a> {
     }
 
     fn keys(&mut self, places: &DeTable<'_>, keys: &mut Keys) {
+        let mut elsewhere = Vec::new();
         for entry in self.entries(places) {
             let place = match entry.key {
                 "strip" => KeyPlace::Strip,
@@ -220,9 +228,25 @@ impl<'a> Reader<'a> {
                     );
                     continue;
                 };
-                if let Err(bad) = keys.set(place, binding.key, action) {
-                    self.report(binding.line, format!("\"{}\": {bad}", binding.key));
+                match keys.set(place, binding.key, action) {
+                    Err(bad) => self.report(binding.line, format!("\"{}\": {bad}", binding.key)),
+                    Ok(()) if place != KeyPlace::Strip && action != UNBIND => {
+                        elsewhere.push((binding.line, binding.key));
+                    }
+                    Ok(()) => {}
                 }
+            }
+        }
+        // Only now, as the table of the strip may come after the others.
+        for (line, key) in elsewhere {
+            if let Some(action) = keys.taken_by_strip(key) {
+                let action = action.name();
+                self.report(
+                    line,
+                    format!(
+                        "\"{key}\": the strip has this key first, for \"{action}\", unless [keys.strip] gives it back with \"{UNBIND}\""
+                    ),
+                );
             }
         }
     }
@@ -248,6 +272,17 @@ impl<'a> Reader<'a> {
             _ => self.report(
                 entry.line,
                 "home is not an address such as \"https://example.com/\"".to_owned(),
+            ),
+        }
+    }
+
+    fn columns(&mut self, entry: &Entry<'_>, settings: &mut Settings) {
+        match entry.value.as_str() {
+            Some("side-by-side") => settings.columns = Columns::SideBySide,
+            Some("stacked") => settings.columns = Columns::Stacked,
+            _ => self.report(
+                entry.line,
+                "columns is not \"side-by-side\" or \"stacked\"".to_owned(),
             ),
         }
     }
@@ -360,6 +395,30 @@ mod tests {
     }
 
     #[test]
+    fn the_columns_are_placed_as_the_file_says() {
+        for (written, columns) in [
+            ("side-by-side", Columns::SideBySide),
+            ("stacked", Columns::Stacked),
+        ] {
+            let loaded = parse(&format!("columns = \"{written}\""));
+            assert_eq!(loaded.settings.columns, columns);
+            assert_eq!(loaded.problems, Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn columns_placed_in_no_known_way_are_a_problem_and_follow_the_window() {
+        for written in ["\"diagonal\"", "2"] {
+            let loaded = parse(&format!("columns = {written}"));
+            assert_eq!(loaded.settings.columns, Columns::FollowWindow);
+            assert_eq!(
+                loaded.problems,
+                vec!["config.toml line 1: columns is not \"side-by-side\" or \"stacked\""]
+            );
+        }
+    }
+
+    #[test]
     fn an_unknown_setting_is_a_problem_and_the_rest_applies() {
         let loaded = parse("colour = \"red\"\nhome = \"https://example.test/\"");
         assert_eq!(loaded.settings.home.as_str(), "https://example.test/");
@@ -440,6 +499,47 @@ mod tests {
                 "config.toml line 8: there is no setting \"keys.menu\"",
             ]
         );
+    }
+
+    #[test]
+    fn a_key_the_strip_has_first_is_a_problem_wherever_else_it_is_bound() {
+        let loaded = parse(
+            r#"
+[keys.copy-mode]
+"alt+J" = "down"
+
+[keys.page]
+"alt+k" = "top"
+
+[keys.terminal]
+"alt+j" = "copy-mode"
+"alt+v" = "copy-mode"
+"alt+h" = "unbind"
+"#,
+        );
+        assert_eq!(
+            loaded.problems,
+            vec![
+                "config.toml line 3: \"alt+J\": the strip has this key first, for \"move-down\", unless [keys.strip] gives it back with \"unbind\"",
+                "config.toml line 6: \"alt+k\": the strip has this key first, for \"focus-up\", unless [keys.strip] gives it back with \"unbind\"",
+                "config.toml line 9: \"alt+j\": the strip has this key first, for \"focus-down\", unless [keys.strip] gives it back with \"unbind\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_taken_from_the_strip_can_be_bound_elsewhere_before_or_after() {
+        let strip = "[keys.strip]\n\"alt+j\" = \"unbind\"\n";
+        let terminal = "[keys.terminal]\n\"alt+j\" = \"scroll-down\"\n";
+        for text in [format!("{strip}{terminal}"), format!("{terminal}{strip}")] {
+            let mut keys = Keys::default();
+            keys.set(KeyPlace::Strip, "alt+j", "unbind").unwrap();
+            keys.set(KeyPlace::Terminal, "alt+j", "scroll-down")
+                .unwrap();
+            let loaded = parse(&text);
+            assert_eq!(loaded.settings.keys, keys);
+            assert_eq!(loaded.problems, Vec::<String>::new());
+        }
     }
 
     #[test]
