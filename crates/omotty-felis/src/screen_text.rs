@@ -80,8 +80,8 @@ pub(crate) mod tests {
         grid
     }
 
-    /// `grid` as the daemon passes it on to a client.
-    pub(crate) fn mirrored(grid: &Grid) -> ShadowScreen {
+    /// The rows of `grid` as the daemon passes them on to a client.
+    pub(crate) fn row_delta(grid: &Grid) -> GridMsg {
         let screen = grid.screen();
         let rows = (0..screen.rows())
             .map(|row| {
@@ -100,8 +100,14 @@ pub(crate) mod tests {
                 (row, RowPayload(encoded.unwrap()))
             })
             .collect();
+        GridMsg::RowDelta { rows }
+    }
+
+    /// The screen of a client that `grid` was passed on to.
+    pub(crate) fn mirrored(grid: &Grid) -> ShadowScreen {
+        let screen = grid.screen();
         let mut mirror = ShadowScreen::new(screen.rows(), screen.cols());
-        mirror.apply(&GridMsg::RowDelta { rows }).unwrap();
+        mirror.apply(&row_delta(grid)).unwrap();
         mirror
     }
 

@@ -98,7 +98,10 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         };
         **view = self.terminals.open(*id, start, self.font_size)?;
         **control = TerminalControl::default();
-        *origin = opened;
+        let replaced = std::mem::replace(origin, opened);
+        if let Some(session) = replaced.unread {
+            self.terminals.destroy(session);
+        }
         Ok(())
     }
 

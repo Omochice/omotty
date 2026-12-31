@@ -7,6 +7,7 @@ pub mod daemon;
 mod dial;
 mod feed;
 pub mod history;
+pub mod kept;
 pub mod key_event;
 mod link;
 pub mod marked_links;

@@ -159,6 +159,10 @@ impl TerminalControl {
                     LinkHints::over(&screen, terminal.marked_links()).map(Reading::Links);
                 Pressed::Links
             }
+            Some(TerminalAction::Scroll(scroll)) => {
+                terminal.scroll(scroll);
+                Pressed::Scrolled
+            }
             _ if self.lost.is_some() => {
                 if stroke.input.key == Key::Enter {
                     Pressed::Reopen
@@ -174,10 +178,6 @@ impl TerminalControl {
                         .map_err(|PasteTooLong| TerminalKeyFailed::PasteTooLong)?;
                 }
                 Pressed::Pasted
-            }
-            Some(TerminalAction::Scroll(scroll)) => {
-                terminal.scroll(scroll);
-                Pressed::Scrolled
             }
             Some(TerminalAction::JumpToPrompt(jump)) => {
                 terminal.jump_to_prompt(jump);
@@ -224,6 +224,13 @@ impl TerminalControl {
         }
     }
 
+    /// Has copy mode go on over what `terminal` kept of its session, unless it has everything the terminal showed already.
+    pub fn history_kept(&mut self, terminal: &mut impl Terminal) {
+        if self.copy_mode().is_some_and(|mode| !mode.is_whole()) {
+            terminal.read_history();
+        }
+    }
+
     /// Notes that the terminal lost its session, whose last screen it goes on showing.
     pub fn lose(&mut self, lost: Lost) {
         self.lost = Some(lost);
@@ -235,7 +242,7 @@ impl TerminalControl {
     }
 
     /// What to tell the user over the terminal: what became of a search in it, or once nothing is read any more that it lost its session.
-    // The loss waits although it is the graver of the two, because it would cover the last rows of a screen that cannot be scrolled out from under it, and the keys it names do something else meanwhile.
+    // The loss waits although it is the graver of the two, because it would cover the last rows of the text being read, and the keys it names do something else meanwhile.
     pub fn notice(&self) -> Option<String> {
         match &self.reading {
             Some(Reading::CopyMode(copying)) => return copying.notice().map(str::to_owned),
@@ -349,6 +356,12 @@ mod tests {
         fn take_history(&mut self) -> Option<History> {
             self.history.take()
         }
+
+        fn keep_screen(&mut self) {}
+
+        fn keep_history(&mut self) {}
+
+        fn take_up_history(&mut self) {}
 
         fn set_font_size(&mut self, _: FontSize) {}
     }
@@ -846,11 +859,42 @@ mod tests {
             rig.press(Some(TerminalAction::Paste), &typed("v", CMD)),
             Ok(Pressed::Nowhere)
         );
-        let up = Some(TerminalAction::Scroll(Scroll::StepUp));
-        assert_eq!(rig.press(up, &typed("y", ALT)), Ok(Pressed::Nowhere));
+        let prompt = Some(TerminalAction::JumpToPrompt(PromptJump::Previous));
+        assert_eq!(rig.press(prompt, &typed("p", ALT)), Ok(Pressed::Nowhere));
         assert_eq!(rig.press(None, &enter_key()), Ok(Pressed::Reopen));
         assert!(rig.terminal.keys.borrow().is_empty());
         assert!(rig.terminal.pasted.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_terminal_without_its_session_still_scrolls() {
+        let mut rig = rig(two_rows());
+        rig.control.lose(lost(false));
+        let up = Some(TerminalAction::Scroll(Scroll::StepUp));
+        assert_eq!(rig.press(up, &typed("y", ALT)), Ok(Pressed::Scrolled));
+        assert_eq!(*rig.terminal.scrolled.borrow(), [Scroll::StepUp]);
+    }
+
+    #[test]
+    fn copy_mode_goes_on_over_the_history_kept_when_the_command_ended_under_it() {
+        let mut rig = rig(two_rows());
+        rig.enter();
+        rig.control.history_kept(&mut rig.terminal);
+        assert_eq!(rig.terminal.reads.get(), 2);
+        rig.terminal.history = Some(History {
+            text: two_rows(),
+            below: 0,
+        });
+        rig.control.history_read(&mut rig.terminal);
+        rig.control.history_kept(&mut rig.terminal);
+        assert_eq!(rig.terminal.reads.get(), 2);
+    }
+
+    #[test]
+    fn a_history_kept_is_not_read_for_a_copy_mode_that_is_off() {
+        let mut rig = rig(two_rows());
+        rig.control.history_kept(&mut rig.terminal);
+        assert_eq!(rig.terminal.reads.get(), 0);
     }
 
     #[test]

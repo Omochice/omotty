@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use egui::{Color32, Rect};
+use felis_grid::Grid;
 use omotty_core::app::terminal_control::Reading;
 use omotty_core::domain::cell_grid::CellGrid;
 use omotty_core::domain::font_size::FontSize;
@@ -14,6 +17,7 @@ use omotty_core::port::terminals::{
 };
 use omotty_felis::daemon::Daemon;
 use omotty_felis::history::History as Rows;
+use omotty_felis::kept::Kept;
 use omotty_felis::key_event::AltKey;
 use omotty_felis::marked_links::marked_links;
 use omotty_felis::screen_text::screen_text;
@@ -35,11 +39,13 @@ pub struct TerminalPane {
     marked: Vec<Link>,
     /// What a copy mode moves over, once it goes past the snapshot.
     frozen: Option<Frozen>,
+    /// The first of the rows in the picture, while that is of what the terminal kept rather than of the shadow screen.
+    pictured: Option<usize>,
 }
 
 /// The history a copy mode moves over, and which part of it the picture shows.
 struct Frozen {
-    rows: Rows,
+    rows: Arc<Rows>,
     /// The first of the rows in the picture, or `None` while the picture is still that of the snapshot.
     pictured: Option<usize>,
 }
@@ -84,6 +90,7 @@ impl Terminals for TerminalSpawner {
             held: ScreenText::default(),
             marked: Vec::new(),
             frozen: None,
+            pictured: None,
         })
     }
 
@@ -107,6 +114,10 @@ impl Terminal for TerminalPane {
     }
 
     fn modes(&self) -> Modes {
+        // What the program made of the terminal went with it.
+        if self.session.kept().is_some() {
+            return Modes::default();
+        }
         let shadow = self.session.shadow();
         Modes {
             alternate_screen: shadow.alt_screen(),
@@ -116,7 +127,10 @@ impl Terminal for TerminalPane {
 
     // Not asked of the intent to scroll, which goes on saying so after the bottom was reached line by line.
     fn scrolled_back(&self) -> bool {
-        self.session.shadow().viewport() != 0
+        match self.session.kept() {
+            Some(kept) => kept.below() != 0,
+            None => self.session.shadow().viewport() != 0,
+        }
     }
 
     fn press_pager_key(&self, key: PagerKey, times: u32) {
@@ -149,6 +163,13 @@ impl Terminal for TerminalPane {
         self.thaw();
         // One still being read for an earlier copy mode may lack what was printed since, and copy mode would go back to what it showed.
         self.session.forget_history();
+        if let Some(kept) = self.kept_apart() {
+            self.held = kept.screen_text();
+            self.marked = Vec::new();
+            self.picture_kept();
+            return self.held.clone();
+        }
+        self.forget_kept();
         let shadow = self.session.shadow();
         let text = screen_text(shadow.screen());
         self.marked = marked_links(&shadow);
@@ -169,11 +190,14 @@ impl Terminal for TerminalPane {
 
     fn take_history(&mut self) -> Option<History> {
         let (text, rows) = self.session.take_history()?;
-        let shadow = self.session.shadow();
-        let fits = rows.cols() == shadow.screen().cols()
-            && rows.len() >= usize::from(shadow.screen().rows());
-        let below = usize::try_from(shadow.viewport()).unwrap_or(usize::MAX);
-        drop(shadow);
+        let (height, cols, below) = if let Some(kept) = self.session.kept() {
+            (kept.height(), kept.rows().cols(), kept.below())
+        } else {
+            let shadow = self.session.shadow();
+            let below = usize::try_from(shadow.viewport()).unwrap_or(usize::MAX);
+            (shadow.screen().rows(), shadow.screen().cols(), below)
+        };
+        let fits = rows.cols() == cols && rows.len() >= usize::from(height);
         fits.then(|| {
             self.frozen = Some(Frozen {
                 rows,
@@ -186,6 +210,20 @@ impl Terminal for TerminalPane {
     // The grid follows when the terminal is next fitted, as it does after the window was resized.
     fn set_font_size(&mut self, font_size: FontSize) {
         self.picture.set_font_size(font_size);
+        self.pictured = None;
+    }
+
+    fn keep_screen(&mut self) {
+        self.session.keep_screen();
+    }
+
+    fn keep_history(&mut self) {
+        self.session.keep_history();
+    }
+
+    fn take_up_history(&mut self) {
+        self.session.take_up_history();
+        self.forget_kept();
     }
 }
 
@@ -207,8 +245,13 @@ impl TerminalPane {
             Some(Reading::Links(_)) => {}
             None => {
                 self.thaw();
-                self.picture
-                    .rebuild(self.session.shadow(), || self.session.images(), focused);
+                if self.kept_apart().is_some() {
+                    self.picture_kept();
+                } else {
+                    self.forget_kept();
+                    self.picture
+                        .rebuild(self.session.shadow(), || self.session.images(), focused);
+                }
             }
         }
         self.picture.draw(painter, rect, pixels_per_point);
@@ -237,27 +280,61 @@ impl TerminalPane {
         if frozen.pictured == Some(top) {
             return;
         }
-        let shadow = self.session.shadow();
-        let height = shadow.screen().rows();
-        let reverse_video = shadow.reverse_video();
-        drop(shadow);
+        let height = match self.session.kept() {
+            Some(kept) => kept.height(),
+            None => self.session.shadow().screen().rows(),
+        };
         let grid = frozen.rows.screen(top, height);
         let first = frozen.pictured.replace(top).is_none();
         // The picture of the snapshot is kept for as long as it shows the same rows, because the history comes without the images.
         if first && same_text(&screen_text(grid.screen()), &self.held) {
             return;
         }
+        let total = frozen.rows.len();
+        self.show_rows(&grid, top, total);
+    }
+
+    /// Shows `grid` in the picture, which has the rows from `top` on out of `total`.
+    fn show_rows(&mut self, grid: &Grid, top: usize, total: usize) {
         let rows = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
-        let below = frozen.rows.len().saturating_sub(top + usize::from(height));
+        let below = total.saturating_sub(top + usize::from(grid.rows()));
+        let reverse_video = self.session.shadow().reverse_video();
         self.picture.show_cells_only(
             grid.screen(),
             View {
                 below: rows(below),
-                total: rows(frozen.rows.len()),
+                total: rows(total),
                 reverse_video,
                 cursor_visible: false,
             },
         );
+    }
+
+    /// What the terminal kept, unless what is in view of it is the last screen, which the shadow screen has with its images.
+    fn kept_apart(&self) -> Option<&Kept> {
+        let kept = self.session.kept()?;
+        (!kept.shows_last_screen()).then_some(kept)
+    }
+
+    /// Has the picture show what is in view of what the terminal kept.
+    fn picture_kept(&mut self) {
+        let Some(kept) = self.session.kept() else {
+            return;
+        };
+        let top = kept.top();
+        if self.pictured == Some(top) {
+            return;
+        }
+        let (grid, total) = (kept.screen(), kept.rows().len());
+        self.show_rows(&grid, top, total);
+        self.pictured = Some(top);
+    }
+
+    /// Has what the terminal kept be drawn anew, and the shadow screen in full if that comes first.
+    fn forget_kept(&mut self) {
+        if self.pictured.take().is_some() {
+            self.picture.forget_walk();
+        }
     }
 
     /// Lets go of the history a copy mode moved over.
@@ -266,6 +343,7 @@ impl TerminalPane {
             && frozen.pictured.is_some()
         {
             self.picture.forget_walk();
+            self.pictured = None;
         }
     }
 
@@ -283,6 +361,7 @@ impl TerminalPane {
         let changed = self.grid != Some(grid);
         if changed {
             self.grid = Some(grid);
+            self.forget_kept();
             self.session
                 .resize(grid.0, grid.1, size_px.x as u32, size_px.y as u32);
         }

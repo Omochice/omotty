@@ -224,6 +224,11 @@ impl CopyMode {
             .min_by_key(|from| from.abs_diff(expected))
     }
 
+    /// Whether the text is everything the terminal showed rather than its screen alone.
+    pub fn is_whole(&self) -> bool {
+        self.whole
+    }
+
     /// The first row of the text on screen.
     pub fn top(&self) -> usize {
         self.top
