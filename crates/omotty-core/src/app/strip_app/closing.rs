@@ -61,6 +61,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Closes the column at `index`, whose content ended by itself, leaving the focus where it is when another column has it.
     pub(super) fn close_column(&mut self, index: usize) -> Flow {
+        self.answer_what_is_known();
         if let Some(closed) = self.workspace.strip_mut().close(index) {
             self.release(closed);
         }
@@ -82,6 +83,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Closes the column at `index` so that it can be brought back for as long as the settings say.
     fn close_for_a_while(&mut self, index: usize) {
         let place = Place::of(index, self.workspace.strip(), Pane::id);
+        self.answer_what_is_known();
         let Some(pane) = self.workspace.strip_mut().close(index) else {
             return;
         };

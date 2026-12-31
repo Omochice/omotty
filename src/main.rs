@@ -329,7 +329,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.shut_down(event_loop);
     }
 
-    // The loop sleeps until something happens, so it has to be told when a notice is to go away, a held selection to scroll on or a closed column can no longer be brought back.
+    // The loop sleeps until something happens, so it has to be told when a notice is to go away, a held selection to scroll on, a closed column can no longer be brought back or a program waits no longer.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(running) = &mut self.running else {
             return;
@@ -340,6 +340,7 @@ impl ApplicationHandler<UserEvent> for App {
             running.window.request_redraw();
         }
         running.app.end_closed(now);
+        running.app.answer_programs(now);
         // Here rather than after each event that changes the columns, because a terminal learns its session and a page its address without one.
         if let Err(err) = running.app.keep_columns() {
             running.tell(&err);
@@ -347,6 +348,7 @@ impl ApplicationHandler<UserEvent> for App {
         let wake = [
             running.app.notice().until(),
             running.app.closed_until(),
+            running.app.programs_wait_until(),
             running.strip.until(),
         ];
         event_loop.set_control_flow(
