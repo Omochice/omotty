@@ -70,7 +70,7 @@ impl Copying {
         Ok(After::Stay)
     }
 
-    /// Copies the text selected, after which the user is done with copy mode, or does nothing where none is.
+    /// Copies the text selected, after which the user is done with copy mode, or does nothing where nothing but blanks is.
     ///
     /// While text is typed to look for, copying is about that text and so left to the UI.
     ///
@@ -80,9 +80,9 @@ impl Copying {
         if self.prompt.is_some() {
             return Ok(After::Stay);
         }
-        // Blanks alone come out as no text, and copying that would only throw away what the clipboard holds.
-        let text = self.mode.selected_text().filter(|text| !text.is_empty());
-        let Some(text) = text else {
+        // Vim yanks blanks and empty rows as well, but into a register of many, while copying them here would only throw away what the one clipboard holds.
+        let text = self.mode.selected_text();
+        let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
             return Ok(After::Stay);
         };
         clipboard.copy(&text)?;
