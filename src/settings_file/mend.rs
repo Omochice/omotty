@@ -96,7 +96,8 @@ fn entry_length(lines: &[String]) -> usize {
             .any(|(start, end)| lines[0].contains(start) && line.contains(end))
     };
     (1..=lines.len())
-        .filter(|&length| may_end(&lines[length - 1]))
+        // A bracket may stand in a text or a comment, so an entry that can be read by itself ends whatever it holds.
+        .filter(|&length| length == 1 || may_end(&lines[length - 1]))
         .find(|&length| first_mistake(&lines[..length].concat(), &HashSet::new()).is_none())
         .unwrap_or(1)
 }

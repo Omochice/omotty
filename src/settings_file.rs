@@ -768,6 +768,21 @@ mod tests {
     }
 
     #[test]
+    fn a_bracket_that_opens_no_value_leaves_the_table_after_an_unreadable_header_alone() {
+        for line in [
+            "\"ctrl+[\" = \"copy-mode\"",
+            "ignored = \"{\"",
+            "ignored = 1 # [",
+            "# [",
+        ] {
+            let loaded = parse(&format!("[keys.]\n{line}\n[window] # {{}}\nblur = true"));
+            assert_eq!(loaded.settings, Settings::default(), "{line}");
+            assert_eq!(loaded.window.blur, Some(true), "{line}");
+            assert_eq!(loaded.problems.len(), 1, "{line}: {:?}", loaded.problems);
+        }
+    }
+
+    #[test]
     fn a_file_with_nothing_but_mistakes_is_given_up_on() {
         let loaded = parse(&"no settings\n".repeat(1000));
         assert_eq!(loaded.settings, Settings::default());
