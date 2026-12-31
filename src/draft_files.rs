@@ -45,10 +45,14 @@ impl DraftFiles {
         let path = directory.join("field.txt");
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
-        options
+        let written = options
             .open(&path)
-            .and_then(|mut file| file.write_all(text.as_bytes()))
-            .with_context(|| format!("write {}", path.display()))?;
+            .and_then(|mut file| file.write_all(text.as_bytes()));
+        if written.is_err() {
+            // Not left to the caller, who gets no draft to discard.
+            let _ = fs::remove_dir_all(&directory);
+        }
+        written.with_context(|| format!("write {}", path.display()))?;
         Ok(path)
     }
 }
@@ -188,6 +192,35 @@ mod tests {
         let path = one.path.clone();
         files.discard(one);
         assert_ne!(files.begin("other").unwrap().path, path);
+    }
+
+    #[test]
+    fn a_draft_that_cannot_be_written_leaves_nothing_behind() {
+        // The file is the only part of the path that goes over this limit, as nothing else makes only the write fail.
+        const PATH_MAX: usize = if cfg!(target_os = "macos") {
+            1024
+        } else {
+            4096
+        };
+        let mut scratch = Scratch::new("unwritten");
+        fs::create_dir_all(&scratch.0).unwrap();
+        // Without the links in it, whose targets would count as well.
+        scratch.0 = scratch.0.canonicalize().unwrap();
+        let mut files = scratch.files("vim");
+        let begun = files.begin("old").unwrap();
+        let directory = begun.path.parent().unwrap().file_name().unwrap().len();
+        files.discard(begun);
+        let mut drafts = scratch.0.clone();
+        let length = PATH_MAX - directory - 5;
+        while drafts.as_os_str().len() < length {
+            let missing = length - drafts.as_os_str().len() - 1;
+            let part = if missing > 200 { 100 } else { missing };
+            drafts.push("d".repeat(part));
+        }
+        files.directory = Some(drafts.clone());
+        let problem = files.begin("old").unwrap_err();
+        assert!(problem.contains("field.txt"), "{problem}");
+        assert_eq!(fs::read_dir(&drafts).unwrap().count(), 0);
     }
 
     #[test]
