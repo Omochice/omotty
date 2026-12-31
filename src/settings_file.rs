@@ -737,6 +737,37 @@ mod tests {
     }
 
     #[test]
+    fn a_line_of_a_value_that_looks_like_a_header_ends_nothing() {
+        for value in [
+            "\"\"\"\n[window]\nblur = true\n\"\"\"",
+            "'''\n[window]\nblur = true\n'''",
+            "[\n[1],\n[2],\n]",
+        ] {
+            let loaded = parse(&format!(
+                "[keys.terminal]\n[keys.]\nignored = {value}\n\"alt+v\" = \"copy-mode\"\n[window]\nopacity = 0.5"
+            ));
+            assert_eq!(loaded.settings, Settings::default(), "{value}");
+            let window = WindowSettings {
+                opacity: Some(0.5),
+                blur: None,
+            };
+            assert_eq!(loaded.window, window, "{value}");
+            assert_eq!(loaded.problems.len(), 1, "{value}: {:?}", loaded.problems);
+        }
+    }
+
+    #[test]
+    fn a_value_left_open_under_a_header_that_cannot_be_made_out_leaves_the_next_table_alone() {
+        for value in ["\"\"\"0.9", "'''0.9", "[0.9", "{a = 1"] {
+            let loaded = parse(&format!(
+                "[keys.]\nignored = {value}\n[window]\nblur = true"
+            ));
+            assert_eq!(loaded.window.blur, Some(true), "{value}");
+            assert_eq!(loaded.problems.len(), 1, "{value}: {:?}", loaded.problems);
+        }
+    }
+
+    #[test]
     fn a_file_with_nothing_but_mistakes_is_given_up_on() {
         let loaded = parse(&"no settings\n".repeat(1000));
         assert_eq!(loaded.settings, Settings::default());
