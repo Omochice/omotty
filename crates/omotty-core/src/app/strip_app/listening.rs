@@ -1,6 +1,7 @@
 //! Who the keys go to.
 
 use super::StripApp;
+use crate::app::column_finder::ColumnFinder;
 use crate::app::page_control::Overlay;
 use crate::app::pane::Pane;
 use crate::app::terminal_control::{Reading, TerminalControl};
@@ -42,13 +43,16 @@ pub(super) enum Over {
 impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Whether the press `stroke`, whose chord is `chord`, is to be typed into the prompt that is open, if one is.
     ///
-    /// A chord of the strip is not, unless a column is looked for, and neither is the press that opens the prompt or a key held on from one that went elsewhere.
+    /// A chord of the strip is not, unless a column is looked for, and neither is what follows an Enter that the finder has yet to act on, the press that opens the prompt or a key held on from one that went elsewhere.
     /// To be asked before [`Self::key`] is handed the press.
     pub fn may_be_typed(&self, chord: Option<Chord<'_>>, stroke: &KeyStroke) -> bool {
         // An input method keeps the presses it makes use of to itself, such as the first ones of Backspace, which then edits on.
         let edits_on = !self.pressed.contains_key(&stroke.code)
             && !matches!(stroke.input.key, Key::Enter | Key::Escape);
+        // An Escape after the Enter would take the focus from the text before what was typed ahead of both is in it.
+        let submitted = self.finder.as_ref().is_some_and(ColumnFinder::is_submitted);
         self.takes_text()
+            && !submitted
             && self.strip_action(chord).is_none()
             && (edits_on || !self.is_left_over(chord, stroke))
     }
@@ -225,6 +229,20 @@ mod tests {
         }
         press(&mut app, ALT, "g");
         assert!(typed_as(&app, ALT, "h")[0]);
+    }
+
+    #[test]
+    fn nothing_is_typed_into_the_finder_between_enter_and_the_next_frame() {
+        let (mut app, _log) = app_with(&[1, 2]);
+        press(&mut app, ALT, "g");
+        press(&mut app, CMD, "enter");
+        assert!(typed_as(&app, PLAIN, "a")[0]);
+        press_enter(&mut app);
+        for key in ["a", "escape"] {
+            assert_eq!(typed_as(&app, PLAIN, key), [false; 2], "{key}");
+        }
+        app.finder_mut().unwrap().narrow(String::new());
+        assert!(typed_as(&app, PLAIN, "a")[0]);
     }
 
     #[test]

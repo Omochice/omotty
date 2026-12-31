@@ -57,6 +57,11 @@ impl Pattern {
                 let end = line[last..].chars().next().map_or(0, char::len_utf8) + last;
                 found.push(window[0].0..end);
                 from += wanted;
+                // What is left of a letter that stands for several, such as `ß`, would match a second time.
+                from += characters[from..]
+                    .iter()
+                    .take_while(|(byte, _)| *byte == last)
+                    .count();
             } else {
                 from += 1;
             }
@@ -124,15 +129,25 @@ impl Pattern {
     }
 }
 
-/// The characters of `text` and the byte each comes from, all of them small unless `exact`.
+/// The characters of `text` and the byte each comes from, without a difference between small letters and capitals unless `exact`.
 fn read(text: &str, exact: bool) -> impl Iterator<Item = (usize, char)> + '_ {
     text.char_indices().flat_map(move |(byte, character)| {
         let kept = exact.then_some(character);
-        let lowered = (!exact).then(|| character.to_lowercase());
+        let folded = (!exact).then(|| folded(character));
         kept.into_iter()
-            .chain(lowered.into_iter().flatten())
+            .chain(folded.into_iter().flatten())
             .map(move |character| (byte, character))
     })
+}
+
+/// What `character` has in common with every other form of the same letter.
+// Not the small letter alone, as `ς` and `σ` are both small and share only their capital.
+// The small letter comes first all the same, because the capital `ẞ` has none but itself while that of `ß` is `SS`.
+fn folded(character: char) -> impl Iterator<Item = char> {
+    character
+        .to_lowercase()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
 }
 
 #[cfg(test)]
@@ -184,6 +199,58 @@ mod tests {
     fn characters_of_several_bytes_and_those_that_grow_when_lowered_are_matched_whole() {
         assert_eq!(found("字", "漢字x字"), ["字", "字"]);
         assert_eq!(found("i\u{307}", "xİy"), ["İ"]);
+    }
+
+    #[test]
+    fn letters_with_several_small_or_capital_forms_match_in_all_of_them() {
+        for (text, line, matched) in [
+            ("ς", "Σσς", vec!["Σ", "σ", "ς"]),
+            ("σ", "Σσς", vec!["Σ", "σ", "ς"]),
+            // The micro sign and the Greek letter.
+            ("\u{b5}s", "3\u{b5}s 3\u{3bc}s", vec!["\u{b5}s", "\u{3bc}s"]),
+            (
+                "\u{3bc}s",
+                "3\u{b5}s 3\u{3bc}s",
+                vec!["\u{b5}s", "\u{3bc}s"],
+            ),
+            ("ß", "ßẞ SS", vec!["ß", "ẞ", "SS"]),
+            ("strasse", "Straße STRASSE", vec!["Straße", "STRASSE"]),
+            ("ŉ", "xŉ", vec!["ŉ"]),
+        ] {
+            assert_eq!(found(text, line), matched, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_letter_that_stands_for_several_is_matched_once_and_whole() {
+        for (text, line, matched) in [
+            ("s", "aßs", vec!["ß", "s"]),
+            ("sa", "ßa", vec!["ßa"]),
+            ("as", "aßs", vec!["aß"]),
+            ("n", "ŉn", vec!["ŉ", "n"]),
+        ] {
+            assert_eq!(found(text, line), matched, "{text}");
+        }
+        let shown = screen(4, &[hard("aßb"), hard("字ß")]);
+        let span = |row, first, last| RowSpan { row, first, last };
+        assert_eq!(
+            pattern("s").matches(&shown, 0..2),
+            [span(0, 1, 1), span(1, 2, 2)]
+        );
+    }
+
+    #[test]
+    fn a_capital_looks_for_no_other_form() {
+        assert_eq!(found("Σ", "Σσς"), ["Σ"]);
+        assert_eq!(found("\u{39c}s", "\u{39c}s \u{3bc}s \u{b5}s"), ["\u{39c}s"]);
+        assert_eq!(found("SS", "SS ss ß"), ["SS"]);
+    }
+
+    #[test]
+    fn letters_without_a_capital_match_only_themselves() {
+        assert_eq!(found("か", "かカが"), ["か"]);
+        assert_eq!(found("ー", "ー一-"), ["ー"]);
+        assert_eq!(found("1", "1１①"), ["1"]);
     }
 
     #[test]

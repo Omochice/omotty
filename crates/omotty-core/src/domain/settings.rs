@@ -13,7 +13,7 @@ use crate::domain::font_size::FontSize;
 use crate::domain::key_notation::{BadKeys, WrittenChord, typed_sequence};
 use crate::domain::page_keys::PageKeys;
 use crate::domain::sequences::Sequences;
-use crate::domain::strip_keys::{StripAction, strip_bindings};
+use crate::domain::strip_keys::{Chord, Modifiers, StripAction, strip_bindings};
 use crate::domain::terminal_keys::{TerminalAction, terminal_bindings};
 
 /// Long enough to notice what was closed, and short enough that a program the user meant to end does not go on for long.
@@ -169,7 +169,12 @@ impl Keys {
 }
 
 fn pressed(keys: &str) -> Result<WrittenChord, BadBinding> {
-    WrittenChord::pressed(keys).map_err(BadBinding::Keys)
+    let written = WrittenChord::pressed(keys).map_err(BadBinding::Keys)?;
+    // Refused on the strip and on terminals as well, whose keys are looked up before copy mode or a page sees the press.
+    if written.chord() == Chord::new(Modifiers::default(), "escape") {
+        return Err(BadBinding::Keys(BadKeys::Escape));
+    }
+    Ok(written)
 }
 
 fn set_chord<A: NamedAction>(
@@ -214,7 +219,7 @@ mod tests {
     use crate::domain::page_keys::PageCommand;
     use crate::domain::scroll::Scroll;
     use crate::domain::sequences::Typed;
-    use crate::domain::strip_keys::{ALT, ALT_SHIFT, CMD, Chord, Modifiers};
+    use crate::domain::strip_keys::{ALT, ALT_SHIFT, CMD};
 
     #[test]
     fn the_default_home_is_an_address() {
@@ -356,6 +361,38 @@ mod tests {
         }
         keys.set(KeyPlace::Strip, "alt+j", UNBIND).unwrap();
         assert_eq!(keys.taken_by_strip("alt+j"), None);
+    }
+
+    #[test]
+    fn escape_alone_cannot_be_taken_from_copy_mode_and_the_fields_of_pages() {
+        let mut keys = Keys::default();
+        for (place, action) in [
+            (KeyPlace::Strip, "focus-right"),
+            (KeyPlace::Terminal, "copy"),
+            (KeyPlace::Page, "top"),
+            (KeyPlace::CopyMode, "copy"),
+        ] {
+            let refused = keys.set(place, "escape", action);
+            assert_eq!(refused, Err(BadBinding::Keys(BadKeys::Escape)), "{place:?}");
+        }
+        assert_eq!(keys, Keys::default());
+    }
+
+    #[test]
+    fn escape_held_with_a_modifier_can_be_bound_on_the_strip_and_on_a_terminal() {
+        let mut keys = Keys::default();
+        keys.set(KeyPlace::Strip, "alt+escape", "close").unwrap();
+        keys.set(KeyPlace::Terminal, "shift+escape", "copy-mode")
+            .unwrap();
+        assert_eq!(keys.strip.action(alt("escape")), Some(StripAction::Close));
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            keys.terminal.action(Chord::new(shift, "escape")),
+            Some(TerminalAction::CopyMode)
+        );
     }
 
     #[test]

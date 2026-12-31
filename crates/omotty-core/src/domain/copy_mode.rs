@@ -110,6 +110,15 @@ enum Outcome {
     Awaited(Direction),
 }
 
+/// Where a search found nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Miss {
+    /// In everything the terminal showed.
+    Everywhere,
+    /// On the screen, from the cursor in this direction, while the rest of what the terminal showed is not there to be searched.
+    OnScreen(Direction),
+}
+
 /// What Vim tells words apart by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
@@ -332,11 +341,13 @@ impl CopyMode {
         }
     }
 
-    /// Whether the last search found nothing and the cursor has not been moved since.
-    pub fn misses(&self) -> bool {
-        self.search
-            .as_ref()
-            .is_some_and(|search| search.outcome != Outcome::Settled)
+    /// Where the last search found nothing, or `None` when it found something or the cursor has been moved since.
+    pub fn miss(&self) -> Option<Miss> {
+        match self.search.as_ref()?.outcome {
+            Outcome::Settled => None,
+            Outcome::Missing => Some(Miss::Everywhere),
+            Outcome::Awaited(direction) => Some(Miss::OnScreen(direction)),
+        }
     }
 
     /// The cells on screen that match the last search, row by row from the top.
@@ -954,9 +965,9 @@ mod tests {
         let mut mode = turns();
         mode.search(pattern("c"), Direction::Up);
         assert_eq!((mode.top(), place(&mode)), (7, at(2, 0)));
-        assert!(mode.misses());
+        assert_eq!(mode.miss(), Some(Miss::Everywhere));
         mode.search(pattern("b"), Direction::Up);
-        assert!(!mode.misses());
+        assert_eq!(mode.miss(), None);
     }
 
     #[test]
@@ -964,7 +975,7 @@ mod tests {
         let mut mode = mode_at(screen(2, &[hard("8"), hard("9")]), at(1, 0));
         mode.search(pattern("3"), Direction::Up);
         mode.go(Up);
-        assert!(!mode.misses());
+        assert_eq!(mode.miss(), None);
         mode.widen(numbered(10), 0);
         assert_eq!((mode.top(), place(&mode)), (8, at(0, 0)));
     }
@@ -974,13 +985,13 @@ mod tests {
         let mut mode = mode_at(screen(2, &[hard("8"), hard("9")]), at(0, 0));
         mode.search(pattern("9"), Direction::Up);
         assert_eq!(place(&mode), at(0, 0));
-        assert!(mode.misses());
+        assert_eq!(mode.miss(), Some(Miss::OnScreen(Direction::Up)));
         let mut history = numbered(8);
         history.rows[5] = screen(2, &[hard("9")]).rows[0].clone();
         history.rows.extend(screen(2, &[hard("8"), hard("9")]).rows);
         mode.widen(history, 0);
         assert_eq!((mode.top(), place(&mode)), (4, at(1, 0)));
-        assert!(!mode.misses());
+        assert_eq!(mode.miss(), None);
     }
 
     #[test]

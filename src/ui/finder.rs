@@ -130,6 +130,9 @@ fn paint_matches(finder: &ColumnFinder, ui: &Ui, area: Rect, bar: Rect) {
 #[cfg(test)]
 mod tests {
     use egui::{Event, RawInput};
+    use omotty_core::app::column_finder::Candidate;
+    use omotty_core::domain::pane_id::PaneIds;
+    use omotty_core::domain::strip_keys::Chord;
 
     use super::*;
 
@@ -213,6 +216,36 @@ mod tests {
             after(vec![vec![text("a"), text("b"), key(Key::Enter)]]),
             ("ab".to_owned(), Some(PromptAction::Submit))
         );
+    }
+
+    #[test]
+    fn a_letter_an_arrow_and_enter_in_one_frame_pick_the_second_match() {
+        let mut ids = PaneIds::default();
+        let candidates: Vec<Candidate> = (1..)
+            .zip(["zoo", "far", "fig"])
+            .map(|(number, name)| Candidate {
+                pane: ids.allocate(),
+                number,
+                name: name.to_owned(),
+            })
+            .collect();
+        let fig = candidates[2].pane;
+        let mut finder = ColumnFinder::over(candidates);
+        let mut view = FinderView::default();
+        let ctx = egui::Context::default();
+        let mut frame = |finder: &mut ColumnFinder, events| {
+            let mut action = None;
+            let mut output = ctx.run_ui(input(events), |ui| action = view.show(finder, ui));
+            output.textures_delta.clear();
+            action
+        };
+        frame(&mut finder, Vec::new());
+        for name in ["f", "down", "enter"] {
+            finder.key(Chord::new(Default::default(), name));
+        }
+        let events = vec![text("f"), key(Key::ArrowDown), key(Key::Enter)];
+        assert_eq!(frame(&mut finder, events), Some(PromptAction::Submit));
+        assert_eq!(finder.picked(), Some(fig));
     }
 
     #[test]
