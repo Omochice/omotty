@@ -26,6 +26,7 @@ pub mod page_keys;
 pub mod pane_id;
 pub mod parked_sessions;
 pub mod pointer;
+pub mod program_notification;
 pub mod program_status;
 pub mod row_selection;
 pub mod screen_text;

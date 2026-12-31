@@ -1,6 +1,7 @@
 //! The words a terminal calls the user with.
 
 use crate::domain::display_text::line;
+use crate::domain::program_notification::ProgramNotification;
 use crate::domain::program_status::{Kind, State, Summary};
 use crate::port::notifier::Notification;
 
@@ -11,16 +12,24 @@ pub fn notification(status: &Summary, directory: Option<&str>) -> Notification {
         .as_deref()
         .and_then(line)
         .unwrap_or_else(|| "A terminal".to_owned());
-    let parts = [directory, status.title.as_deref(), status.msg.as_deref()];
     Notification {
         title: format!("{program} {}", what_happened(status)),
-        body: parts
-            .into_iter()
-            .flatten()
-            .filter_map(line)
-            .collect::<Vec<_>>()
-            .join("\n"),
+        body: body([directory, status.title.as_deref(), status.msg.as_deref()]),
     }
+}
+
+/// Passes on what a program `said` in a terminal whose shell is in `directory`.
+pub fn passed_on(said: &ProgramNotification, directory: Option<&str>) -> Notification {
+    Notification {
+        title: said.title().unwrap_or("A terminal has news").to_owned(),
+        body: body([directory, said.body()]),
+    }
+}
+
+/// Those of `parts` that can be read, each on a line of its own.
+fn body<const N: usize>(parts: [Option<&str>; N]) -> String {
+    let lines: Vec<_> = parts.into_iter().flatten().filter_map(line).collect();
+    lines.join("\n")
 }
 
 fn what_happened(status: &Summary) -> &'static str {
@@ -98,6 +107,30 @@ mod tests {
             "~/src\ndeploy\npush to main?"
         );
         assert_eq!(notification(&blocked(), None).body, "");
+    }
+
+    #[test]
+    fn what_a_program_says_is_passed_on_with_where_it_is() {
+        let said = ProgramNotification::read(Some("make"), "build done").unwrap();
+        assert_eq!(
+            passed_on(&said, Some("~/src")),
+            Notification {
+                title: "make".to_owned(),
+                body: "~/src\nbuild done".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn what_a_program_says_without_a_title_is_said_by_a_terminal() {
+        let said = ProgramNotification::read(None, "build done").unwrap();
+        assert_eq!(
+            passed_on(&said, None),
+            Notification {
+                title: "A terminal has news".to_owned(),
+                body: "build done".to_owned(),
+            }
+        );
     }
 
     #[test]

@@ -29,7 +29,7 @@ use omotty_core::domain::settings::Settings;
 use omotty_core::port::desktop::Desktop;
 use omotty_core::port::event::AppEvent;
 use omotty_felis::daemon::Daemon;
-use omotty_felis::{cwd_feed, status_feed};
+use omotty_felis::{cwd_feed, notification_feed, status_feed};
 use omotty_servo::Browser;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -223,6 +223,7 @@ impl App {
         }
         status_feed::watch(self.runtime.handle(), self.events.clone());
         cwd_feed::watch(self.runtime.handle(), self.events.clone());
+        notification_feed::watch(self.runtime.handle(), self.events.clone());
         // The window is of use without it, so its absence is no reason to refuse to start.
         let socket = self
             .listen()

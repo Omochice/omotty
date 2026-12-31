@@ -330,8 +330,12 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
                 self.copy_for_program(&text);
                 Flow::Continue
             }
-            AppEvent::Status(StatusEvent::Changed { session, records }) => {
-                self.status_changed(session, records);
+            AppEvent::Status(StatusEvent::Changed {
+                session,
+                records,
+                at,
+            }) => {
+                self.status_changed(session, records, at);
                 Flow::Continue
             }
             AppEvent::Status(StatusEvent::Unavailable(reason)) => {
@@ -341,6 +345,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             AppEvent::Status(StatusEvent::Available { held }) => {
                 self.dashboard.set_unavailable(None);
                 self.workspace.hold_statuses(held);
+                Flow::Continue
+            }
+            AppEvent::ProgramNotified {
+                session,
+                title,
+                body,
+                at,
+            } => {
+                self.program_notified(session, title.as_deref(), &body, at);
                 Flow::Continue
             }
             AppEvent::Cwd(change) => {

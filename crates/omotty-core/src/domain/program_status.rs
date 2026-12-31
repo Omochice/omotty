@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 /// One OSC 7501 record a program set in a session, with the fields the status is read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
@@ -26,6 +28,8 @@ pub enum StatusEvent {
         session: u128,
         /// Every record the session holds now.
         records: Vec<Record>,
+        /// When the daemon told of it.
+        at: Instant,
     },
     /// No status arrives until [`Self::Available`]; the payload explains why.
     Unavailable(String),
