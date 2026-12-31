@@ -93,6 +93,8 @@ fn make_private(directory: &Path, uid: u32) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     /// A path of its own under the temporary directory, removed with everything in it at the end of the test.
@@ -183,7 +185,13 @@ mod tests {
         let stale = scratch.0.join("0.sock");
         drop(UnixListener::bind(&stale).unwrap());
         // A program that another test is just starting holds the socket as well, until it runs.
-        while !UnixStream::connect(&stale).is_err_and(|err| nobody_listens(&err)) {
+        let give_up = Instant::now() + Duration::from_secs(10);
+        loop {
+            match UnixStream::connect(&stale) {
+                Ok(_) => assert!(Instant::now() < give_up, "somebody still listens"),
+                Err(err) if nobody_listens(&err) => break,
+                Err(err) => panic!("nobody can tell whether somebody listens: {err}"),
+            }
             std::thread::yield_now();
         }
         let (_listener, socket) = listen(&scratch.0).unwrap();

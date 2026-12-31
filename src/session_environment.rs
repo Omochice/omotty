@@ -29,8 +29,11 @@ fn browser(chosen: Option<&OsStr>, omotty: Option<&Path>) -> Option<(String, Str
 }
 
 /// Whether `browser` is a copy of omotty, which another window left in the environment this one was started from.
+///
+/// A list of browsers, which has colons between them, is not, as omotty never leaves one.
 fn is_omotty(browser: &OsStr) -> bool {
-    Path::new(browser).file_name() == Some(OsStr::new(OMOTTY))
+    let is_list = browser.as_encoded_bytes().contains(&b':');
+    !is_list && Path::new(browser).file_name() == Some(OsStr::new(OMOTTY))
 }
 
 #[cfg(test)]
@@ -52,6 +55,7 @@ mod tests {
     fn a_browser_the_user_chose_is_left_alone() {
         assert_eq!(browser_for(Some("firefox")), None);
         assert_eq!(browser_for(Some("/bin/omotty-picker")), None);
+        assert_eq!(browser_for(Some("firefox:/old/bin/omotty")), None);
     }
 
     #[test]

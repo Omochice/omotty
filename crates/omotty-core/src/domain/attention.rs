@@ -102,12 +102,14 @@ impl Attention {
             self.see(session);
             return None;
         }
-        let unseen = self.unseen.entry(session).or_default();
         let ends_or_waits = |news: &Summary| !matches!(news.state, State::Working | State::Idle);
         let Some(news) = news.filter(ends_or_waits) else {
-            unseen.go_on();
+            if let Some(unseen) = self.unseen.get_mut(&session) {
+                unseen.go_on();
+            }
             return None;
         };
+        let unseen = self.unseen.entry(session).or_default();
         // Unless something waits on the user, it does not interrupt what they do in the window, where the dashboard lists it.
         let worth_it = (news.state == State::Blocked || gaze == Gaze::Away)
             && unseen.status.is_none_or(|last| last < news.state);
@@ -213,6 +215,14 @@ mod tests {
         for state in [State::Working, State::Idle] {
             assert!(!last_calls(&mut Attention::default(), &[state], Gaze::Away));
         }
+    }
+
+    #[test]
+    fn a_program_that_never_called_leaves_nothing_to_remember() {
+        let mut attention = Attention::default();
+        last_calls(&mut attention, &[State::Working, State::Idle], Gaze::Away);
+        attention.calls(SESSION, None, Gaze::Away, Instant::now());
+        assert!(attention.unseen.is_empty());
     }
 
     #[test]

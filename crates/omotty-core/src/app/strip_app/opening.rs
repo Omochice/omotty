@@ -79,6 +79,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Gives the focused terminal a session `in_place` of the one it lost, in the same directory.
     pub(super) fn reopen_focused(&mut self, in_place: InPlace) -> Result<(), T::Error> {
+        self.answer_what_is_known();
         let cwd = self.new_shell_directory();
         let Some(Pane::Terminal {
             id,

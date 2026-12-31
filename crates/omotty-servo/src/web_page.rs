@@ -71,6 +71,8 @@ pub struct WebPage {
 #[derive(Clone, Default)]
 pub(crate) struct Shared {
     pub frame_ready: Rc<Cell<bool>>,
+    /// How often the page began to load.
+    pub loads: Rc<Cell<u64>>,
     pub title: Rc<RefCell<Option<String>>>,
     /// The address the page is on its way to, or was last, once it was sent to one.
     pub sent_to: Rc<RefCell<Option<Url>>>,
@@ -88,6 +90,12 @@ pub(crate) struct Shared {
     pub field_just_read: Rc<Cell<bool>>,
     /// The page this one asks for, until the app opens it; dropping it tells the page that none opened.
     pub requested: Rc<Cell<Option<CreateNewWebViewRequest>>>,
+}
+
+impl Shared {
+    fn count_load(&self) {
+        self.loads.set(self.loads.get() + 1);
+    }
 }
 
 /// What is to happen to the field of a page that holds the focus.
@@ -317,6 +325,10 @@ impl Page for WebPage {
         self.webview.load_status() == LoadStatus::Started
     }
 
+    fn loads(&self) -> u64 {
+        self.shared.loads.get()
+    }
+
     fn load(&self, url: Url) {
         self.webview.load(url);
     }
@@ -330,6 +342,8 @@ impl Page for WebPage {
     }
 
     fn reload(&self) {
+        // Servo tells the delegate of the loads a page begins, but not of this one.
+        self.shared.count_load();
         self.webview.reload();
     }
 
@@ -534,6 +548,7 @@ impl WebViewDelegate for Delegate {
         match status {
             // Servo hides no control of a document that is gone, so an input method shown for the old document would otherwise be remembered forever.
             LoadStatus::Started => {
+                self.shared.count_load();
                 self.shared.editing.set(None);
                 self.shared.editable_focus.released();
                 for action in self.shared.after_input.forget_events() {

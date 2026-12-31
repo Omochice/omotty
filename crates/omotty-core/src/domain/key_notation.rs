@@ -53,7 +53,12 @@ impl WrittenChord {
         let mut chord = Self::read(text)?;
         if chord.key.chars().all(char::is_uppercase) {
             chord.modifiers.shift = true;
-            chord.key = chord.key.to_lowercase();
+            // The first character alone, as Unicode has `İ` become an `i` with a dot over it, while the key that types it is that of a plain `i`.
+            chord.key = chord
+                .key
+                .chars()
+                .filter_map(|capital| capital.to_lowercase().next())
+                .collect();
         }
         Ok(chord)
     }
@@ -155,6 +160,7 @@ mod tests {
     fn a_capital_letter_is_the_letter_with_shift() {
         assert_eq!(pressed("alt+H"), (ALT_SHIFT, "h".to_owned()));
         assert_eq!(pressed("alt+Ж"), (ALT_SHIFT, "ж".to_owned()));
+        assert_eq!(pressed("alt+İ"), (ALT_SHIFT, "i".to_owned()));
     }
 
     #[test]

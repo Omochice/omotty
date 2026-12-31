@@ -40,6 +40,8 @@ pub(crate) struct PageState {
     pub editing: Cell<bool>,
     /// Whether its document is not there yet.
     pub waiting: Cell<bool>,
+    /// How often it began to load.
+    pub loads: Cell<u64>,
 }
 
 /// What the fake pages were asked to do, shared with the test that drives the app.
@@ -101,6 +103,10 @@ impl Page for FakePage {
 
     fn waits_for_document(&self) -> bool {
         self.state.waiting.get()
+    }
+
+    fn loads(&self) -> u64 {
+        self.state.loads.get()
     }
 
     fn load(&self, url: Url) {

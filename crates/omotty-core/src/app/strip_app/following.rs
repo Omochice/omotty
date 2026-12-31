@@ -144,7 +144,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             });
             return Flow::Continue;
         }
-        // Closed as the user would close it, because the daemon keeps a session whose shell has exited, listed as exited, until it is destroyed.
+        // Closed as the user would close it, because the daemon lists a session whose shell has exited for some seconds more unless it is destroyed.
         let index = self.workspace.strip().items().position(ended);
         match index {
             Some(index) => self.close_column(index),

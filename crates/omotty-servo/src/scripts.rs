@@ -272,7 +272,7 @@ pub const SETTLE_FIELD: &str = concat!(
 })()"#
 );
 
-/// Puts the text it is called with in the field [`READ_FIELD`] kept under the name, which gains the focus when the last argument says so, and answers whether the field holds it now, or `"changed"` when the field holds another text than the one that was read.
+/// Puts the text it is called with in the field [`READ_FIELD`] kept under the name, which gains the focus when the last argument says so, and answers whether the field holds it now, or `"changed"` when the field holds neither the text that was read nor this one.
 // Another document can have a field of its own there, and must learn neither the name nor the text from being asked for it.
 // So the name is compared before the text is used, and this stays an arrow function: from within a property that is read here, a page can look up the arguments of a `function`.
 const WRITE_FIELD: &str = concat!(
@@ -284,10 +284,16 @@ const WRITE_FIELD: &str = concat!(
     on_page!(),
     r#";
   if (!onPage(field)) return false;
-  // Asked once more, as a page may as well bring back at the focus what it had taken out of the field when the editor took it.
-  if (!kept.unchanged && "#,
+  const textOf = "#,
     text_of!(),
-    r#"(field) !== kept.text) return "changed";
+    r#";
+  // A field of one line drops the breaks it is given, which would join the words around them.
+  const value = field.localName === "input" ? text.replace(/\r\n|[\r\n]/g, " ") : text.replace(/\r\n?/g, "\n");
+  if (!kept.unchanged) {
+    // Asked once more, as a page may as well bring back at the focus what it had taken out of the field when the editor took it.
+    const held = textOf(field);
+    if (held !== kept.text && held !== value) return "changed";
+  }
   if (focus) {
     // Focused before the text goes in rather than after, because a page may empty or replace a field that gains the focus.
     field.focus();
@@ -298,10 +304,16 @@ const WRITE_FIELD: &str = concat!(
   if (field.localName === "input" || field.localName === "textarea") {
     const { prototype } = field.localName === "input" ? view.HTMLInputElement : view.HTMLTextAreaElement;
     const before = field.value;
-    // A field of one line drops the breaks it is given, which would join the words around them.
-    const value = field.localName === "input" ? text.replace(/\r\n|[\r\n]/g, " ") : text;
     // Assigning to the field itself could go through a property that a framework put there to track the value, which would then take the event for no change.
-    Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, value);
+    const set = (value) => Object.getOwnPropertyDescriptor(prototype, "value").set.call(field, value);
+    set(value);
+    // The page may have made the field one for numbers, dates or colors meanwhile, which drops a text that is none of those, along with what it held.
+    // One for addresses only takes spaces out of the text.
+    const bare = (text) => text.replace(/\s+/g, "");
+    if (bare(field.value) !== bare(value)) {
+      set(before);
+      return false;
+    }
     // Compared after the field has made a text of its own kind of it, as one for an address drops the spaces around it.
     if (field.value === before) return true;
     field.dispatchEvent(new view.InputEvent("input", { bubbles: true, composed: true, inputType }));
@@ -310,9 +322,7 @@ const WRITE_FIELD: &str = concat!(
     // A field that the page replaced at the event holds the text as well, but not where the user or the page would find it.
     return field.value !== before && onPage(field);
   }
-  if ("#,
-    text_of!(),
-    r#"(field) === text.replace(/\r\n?/g, "\n")) return true;
+  if (textOf(field) === value) return true;
   const selection = view.getSelection();
   const elsewhere = !focus && selection.rangeCount > 0 ? selection.getRangeAt(0).cloneRange() : null;
   const leaveSelection = () => {

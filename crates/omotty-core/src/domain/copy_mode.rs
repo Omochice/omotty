@@ -634,7 +634,7 @@ fn class(cell: Option<&TextCell>) -> Class {
     };
     match first {
         '\u{3040}'..='\u{309f}' => Class::Hiragana,
-        '\u{30a0}'..='\u{30ff}' => Class::Katakana,
+        '\u{30a0}'..='\u{30ff}' | '\u{ff66}'..='\u{ff9f}' => Class::Katakana,
         // Not among the punctuation, where Vim has the first of these, as `々` and `〇` stand within words such as `佐々木`.
         '\u{3005}'..='\u{3007}'
         | '\u{3021}'..='\u{3029}'
@@ -744,6 +744,15 @@ mod tests {
         assert_eq!(
             trail(&text, starts[0], WordEnd, 3),
             [at(0, 2), at(0, 10), at(0, 12)]
+        );
+    }
+
+    #[test]
+    fn katakana_of_either_width_make_one_word() {
+        let text = screen(20, &[hard("カﾀｶﾅﾃﾞｰﾀ､ｶﾅ･ｶﾅabﾊﾟ")]);
+        assert_eq!(
+            trail(&text, at(0, 0), NextWord, 6),
+            [9, 10, 12, 13, 15, 17].map(|col| at(0, col))
         );
     }
 

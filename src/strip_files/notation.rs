@@ -10,7 +10,8 @@
 //!   ],
 //!   "focused": 1,
 //!   "drop-down": { "session": "0190…" },
-//!   "closing": [{ "session": "0190…" }]
+//!   "closing": ["0190…"],
+//!   "closed": [{ "session": "0190…", "directory": "/src" }]
 //! }
 //! ```
 
@@ -39,7 +40,12 @@ struct StripText {
     /// Missing in the files of a version of omotty without one.
     #[serde(default, rename = "drop-down", skip_serializing_if = "Option::is_none")]
     drop_down: Option<TerminalText>,
-    closing: Vec<ClosingText>,
+    /// The sessions of the closed terminals, which are about to end.
+    closing: Vec<String>,
+    /// What else is known of those terminals, of which the files of an older version of omotty say nothing.
+    // Beside the sessions rather than in place of them, so that such a version can still read the files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    closed: Vec<TerminalText>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,15 +88,6 @@ struct TerminalText {
     directory: Option<PathBuf>,
 }
 
-/// A closed terminal whose session is about to end.
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum ClosingText {
-    Terminal(TerminalText),
-    /// Its session alone, as in the files of a version of omotty that kept no more of it.
-    Session(String),
-}
-
 /// `strip` as text for [`strip`] to read.
 pub fn text(strip: &SavedStrip) -> String {
     let columns = strip.columns.iter().map(|column| ColumnText {
@@ -115,8 +112,9 @@ pub fn text(strip: &SavedStrip) -> String {
         closing: strip
             .closing
             .iter()
-            .map(|terminal| ClosingText::Terminal(terminal_text(terminal)))
+            .map(|terminal| session_text(terminal.session))
             .collect(),
+        closed: strip.closing.iter().map(terminal_text).collect(),
     };
     serde_json::to_string_pretty(&written).expect("it holds nothing but text and numbers")
 }
@@ -148,6 +146,13 @@ pub fn strip(text: &str) -> anyhow::Result<SavedStrip> {
     let Versioned { version } = serde_json::from_str(text)?;
     anyhow::ensure!(version == VERSION, "it is of version {version}");
     let written: StripText = serde_json::from_str(text)?;
+    let known = written.closed.into_iter().map(terminal);
+    let known: Vec<SavedTerminal> = known.collect::<anyhow::Result<_>>()?;
+    let closing = |id: String| {
+        let session = session(&id)?;
+        let known = known.iter().find(|known| known.session == session);
+        Ok(known.map_or_else(|| SavedTerminal::of(session), SavedTerminal::clone))
+    };
     Ok(SavedStrip {
         columns: written
             .columns
@@ -159,10 +164,7 @@ pub fn strip(text: &str) -> anyhow::Result<SavedStrip> {
         closing: written
             .closing
             .into_iter()
-            .map(|written| match written {
-                ClosingText::Terminal(written) => terminal(written),
-                ClosingText::Session(id) => session(&id).map(SavedTerminal::of),
-            })
+            .map(closing)
             .collect::<anyhow::Result<_>>()?,
     })
 }
@@ -287,6 +289,17 @@ mod tests {
             strip(written).unwrap().closing,
             [SavedTerminal::of(10), SavedTerminal::of(11)]
         );
+    }
+
+    #[test]
+    fn an_older_omotty_still_reads_the_sessions_of_the_closed_terminals() {
+        /// What such a version reads of them.
+        #[derive(Deserialize)]
+        struct Older {
+            closing: Vec<String>,
+        }
+        let read: Older = serde_json::from_str(&text(&every_kind())).unwrap();
+        assert_eq!(read.closing, [session_text(1)]);
     }
 
     #[test]

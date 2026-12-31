@@ -147,9 +147,11 @@ impl CopyKeys {
             key => key.name(),
         };
         typing.cancel();
-        let bound = |key: &str| self.pressed.action(Chord::new(modifiers, key));
+        let by_chord = chord.map(shifted);
         // Not by the chord alone, as only the text a key types tells of the symbols on it.
-        key.and_then(bound).or_else(|| bound(&shifted(chord?)))
+        let names = [key, by_chord.as_deref()].into_iter().flatten();
+        self.pressed
+            .action_of_first(names.map(|name| Chord::new(modifiers, name)))
     }
 }
 
@@ -241,6 +243,16 @@ mod tests {
             let command = keys.command(&mut Typing::default(), &typed(types, modifiers), chord);
             assert_eq!(command, Some(CopyCommand::Go(motion)), "{key} {types}");
         }
+    }
+
+    #[test]
+    fn a_key_unbound_by_what_it_types_with_option_asks_for_nothing_by_its_other_name() {
+        let mut keys = CopyKeys::default();
+        let w = Chord::new(ALT, "w");
+        keys.pressed.bind(w, CopyCommand::Go(Motion::NextWord));
+        keys.pressed.unbind(Chord::new(ALT, "∑"));
+        let command = keys.command(&mut Typing::default(), &typed("∑", ALT), Some(w));
+        assert_eq!(command, None);
     }
 
     #[test]

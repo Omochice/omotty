@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use super::StripApp;
 use crate::app::pane::Pane;
-use crate::app::settling::Settling;
+use crate::app::settling::{Settling, Stay};
 use crate::port::clipboard::Clipboard;
 use crate::port::pages::{Page, Pages};
 use crate::port::terminals::Terminals;
@@ -18,8 +18,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.settle_each(|settling, page| {
             if page.waits_for_document() {
                 *settling = Settling::Nowhere;
-            } else if let Some(url) = page.url() {
-                settling.follow(url, now);
+            } else if let Some(stay) = stay(page) {
+                settling.follow(stay, now);
             }
         });
     }
@@ -27,8 +27,8 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     /// Counts every page as settled that is loaded or on its way, as an app that ends in good order was not brought down by any.
     pub fn settle_all_pages(&mut self) {
         self.settle_each(|settling, page| {
-            if let Some(url) = page.url() {
-                *settling = Settling::Settled(url);
+            if let Some(stay) = stay(page) {
+                *settling = Settling::Settled(stay);
             }
         });
     }
@@ -58,6 +58,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
             }
         }
     }
+}
+
+/// Where `page` is or on its way to, once it has an address.
+fn stay(page: &impl Page) -> Option<Stay> {
+    page.url().map(|url| Stay {
+        url,
+        loads: page.loads(),
+    })
 }
 
 #[cfg(test)]
@@ -115,6 +123,24 @@ mod tests {
         app.settle_pages(start + MINUTE);
         assert_eq!(app.pages_settle_at(), None);
         page.waiting.set(false);
+        app.settle_pages(start + MINUTE);
+        assert_eq!(app.pages_settle_at(), Some(start + MINUTE + TEN_SECONDS));
+    }
+
+    #[test]
+    fn a_page_loaded_again_between_two_looks_at_it_has_to_settle_anew() {
+        let (mut app, _log, pages) = app_with_pages(&[]);
+        open_page(&mut app);
+        let page = page_states(&pages).remove(0);
+        let start = Instant::now();
+        app.settle_pages(start);
+        page.loads.set(1);
+        let halfway = start + TEN_SECONDS / 2;
+        app.settle_pages(halfway);
+        assert_eq!(app.pages_settle_at(), Some(halfway + TEN_SECONDS));
+        app.settle_pages(halfway + TEN_SECONDS);
+        assert_eq!(app.pages_settle_at(), None);
+        page.loads.set(2);
         app.settle_pages(start + MINUTE);
         assert_eq!(app.pages_settle_at(), Some(start + MINUTE + TEN_SECONDS));
     }

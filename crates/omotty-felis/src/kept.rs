@@ -7,7 +7,7 @@ use felis_grid::{Grid, ScreenBuffer};
 use omotty_core::domain::screen_text::ScreenText;
 use omotty_core::domain::scroll::{Distance, Scroll};
 
-use crate::history::History;
+use crate::history::{History, RowEnd};
 
 /// The rows a session showed as far as they were kept, and which of them are in view.
 ///
@@ -89,15 +89,15 @@ impl Kept {
     pub(crate) fn resize(&mut self, height: u16, cols: u16) {
         let below = self.below.get();
         // At the bottom it stays there, whatever becomes of the empty rows that end it.
-        let last = (below > 0).then(|| self.rows.place_of(self.rows.len() - 1 - below));
+        let mut last = (below > 0).then(|| self.rows.len() - 1 - below);
         self.height = height;
         if cols != self.rows.cols() {
-            self.rows = Arc::new(self.source.laid_out(cols));
+            let rows = self.source.laid_out(cols);
+            last = last.map(|last| self.rows.row_in(&rows, last, RowEnd::Last));
+            self.rows = Arc::new(rows);
         }
         self.fill();
-        self.put_below(last.map_or(0, |last| {
-            (self.rows.len() - 1).saturating_sub(self.rows.row_at(last))
-        }));
+        self.put_below(last.map_or(0, |last| (self.rows.len() - 1).saturating_sub(last)));
     }
 
     /// Ends the rows with as many empty ones as the pane has room for under the text, as far as the last screen had them.
@@ -107,7 +107,7 @@ impl Kept {
         let as_before = self.last.map_or(0, |last| {
             let empty = self.source.len() - self.source.written();
             let screen_from = self.source.len() - usize::from(last.height);
-            let screen_from = self.rows.row_at(self.source.place_of(screen_from));
+            let screen_from = self.source.row_in(&self.rows, screen_from, RowEnd::First);
             (screen_from + height).min(written + empty)
         });
         let len = as_before.max(written).max(height);
@@ -115,8 +115,9 @@ impl Kept {
     }
 
     fn under_last_screen(&self, last: LastScreen) -> usize {
-        let last = self.source.place_of(self.source.len() - 1 - last.under);
-        (self.rows.len() - 1).saturating_sub(self.rows.row_at(last))
+        let last = self.source.len() - 1 - last.under;
+        let last = self.source.row_in(&self.rows, last, RowEnd::Last);
+        (self.rows.len() - 1).saturating_sub(last)
     }
 
     fn put_below(&self, below: usize) {
@@ -342,6 +343,47 @@ mod tests {
         assert_eq!(shown(&kept), ["d", "e"]);
         kept.resize(4, 9);
         assert_eq!(shown(&kept), ["b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn another_width_leaves_the_text_at_the_bottom_of_the_view_there() {
+        let rows = [("abcd", false), ("efgh", true), ("ijkl", true)];
+        let mut kept = kept(1, 4, b"ijkl");
+        kept.take_up(Arc::new(history(4, &rows)), 0);
+        kept.scroll_lines(1);
+        for (cols, text) in [
+            (8, "abcdefgh"),
+            (2, "gh"),
+            (4, "efgh"),
+            (99, "abcdefghijkl"),
+        ] {
+            kept.resize(1, cols);
+            assert_eq!(shown(&kept), [text], "{cols}");
+        }
+    }
+
+    #[test]
+    fn another_width_leaves_wide_text_at_the_bottom_of_the_view_there() {
+        let red = |text: &str| format!("\x1b[41m{text}\x1b[0m");
+        let rows = [red("あい "), red("うえ "), red("お")];
+        let rows = [(&*rows[0], false), (&*rows[1], true), (&*rows[2], true)];
+        let mut kept = kept(1, 5, "お".as_bytes());
+        kept.take_up(Arc::new(history(5, &rows)), 0);
+        kept.scroll_lines(1);
+        for (cols, text) in [(9, "あいうえ"), (3, "え"), (7, "えお")] {
+            kept.resize(1, cols);
+            assert_eq!(shown(&kept), [text], "{cols}");
+        }
+    }
+
+    #[test]
+    fn the_history_leaves_in_view_what_a_narrower_pane_shows_of_the_last_screen() {
+        let mut kept = kept(2, 8, b"abcdefgh\r\nijklmnop");
+        kept.resize(2, 4);
+        assert_eq!(shown(&kept), ["ijkl", "mnop"]);
+        let rows = [("0", false), ("abcdefgh", false), ("ijklmnop", false)];
+        kept.take_up(Arc::new(history(8, &rows)), 0);
+        assert_eq!(shown(&kept), ["ijkl", "mnop"]);
     }
 
     #[test]

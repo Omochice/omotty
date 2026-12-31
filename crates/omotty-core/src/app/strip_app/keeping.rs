@@ -154,14 +154,15 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
     fn saved_strip(&self) -> SavedStrip {
         let strip = self.workspace.strip();
         let mut columns = Vec::new();
-        let mut focused = 0;
+        let mut focused = None;
         for (index, column) in strip.columns().iter().enumerate() {
             columns.extend(self.unopened_at(index));
             let Some(item) = self.saved(&column.item) else {
                 continue;
             };
-            if index <= strip.focused_index() {
-                focused = columns.len();
+            // The first one after it when none up to the focused column is kept, rather than whatever comes first, which may be a page that could not be opened.
+            if index <= strip.focused_index() || focused.is_none() {
+                focused = Some(columns.len());
             }
             columns.push(Column {
                 item,
@@ -172,7 +173,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         let over = self.workspace.drop_down().held(Slot::Shell);
         SavedStrip {
             columns,
-            focused,
+            focused: focused.unwrap_or(0),
             drop_down: over.and_then(|pane| self.saved_terminal(pane)),
             closing: self.saved_closed_terminals(),
         }
@@ -936,6 +937,38 @@ mod tests {
         let kept = last_kept(&store);
         assert_eq!(kept.columns[kept.focused].item, SavedPane::attached_to(1));
         assert_eq!(kept.columns.len(), 3);
+    }
+
+    #[test]
+    fn a_page_that_cannot_come_back_does_not_take_the_focus_from_a_column_that_is_not_kept() {
+        let half = |item| Column {
+            item,
+            share: Share::Half,
+        };
+        let store = store_with_pages(&[("https://a.test/", true)]);
+        let Start::Run { cwd, command } = run_make() else {
+            panic!("it runs a command");
+        };
+        let command = SavedPane::Terminal(SavedTerminal {
+            session: 1,
+            command: Some(command),
+            directory: Some(cwd),
+        });
+        let page = store.borrow().recalled.strips[0].columns[1].clone();
+        store.borrow_mut().recalled.strips = vec![SavedStrip {
+            columns: vec![page, half(command), half(SavedPane::Dashboard)],
+            focused: 1,
+            ..SavedStrip::default()
+        }];
+        let pages: Shared<PageLog> = Rc::default();
+        pages.borrow_mut().refuse_next_open = true;
+        let (mut app, log, _) = app_that_recalls(&store, &[1], &pages);
+        let (pane, _) = log.borrow().opened[0];
+        end_session(&mut app, pane, SessionEnd::Exited { failed: false });
+        app.keep_columns().unwrap();
+        let kept = last_kept(&store);
+        assert_eq!(kept.columns.len(), 2);
+        assert_eq!(kept.columns[kept.focused].item, SavedPane::Dashboard);
     }
 
     #[test]

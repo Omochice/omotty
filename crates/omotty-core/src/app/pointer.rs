@@ -122,11 +122,31 @@ impl OnTerminal {
     }
 }
 
+/// The column of a page the pointer is on, or was when a button went down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ColumnOfPage {
+    /// Names the column.
+    pane: PaneId,
+    /// Where the page itself was then.
+    // It waits for the release as a program does, also when it is out of view by then.
+    page: Rect,
+}
+
+impl ColumnOfPage {
+    /// The point of the page nearest to the pointer at `at` of the window.
+    fn nearest(self, at: Point) -> OnPage {
+        OnPage {
+            pane: self.pane,
+            at: nearest_on_page(self.page, at),
+        }
+    }
+}
+
 /// What a press is on.
 #[derive(Debug, Clone, Copy)]
 enum Target {
     Terminal(OnTerminal),
-    Page(PaneId),
+    Page(ColumnOfPage),
     /// The row of the dashboard that stands for a column.
     Row {
         /// Names the column.
@@ -152,8 +172,8 @@ impl Target {
 /// What took the press of a button, and hears of the pointer until that is let go.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Holder {
-    /// The page in this column.
-    Page(PaneId),
+    /// The page in a column.
+    Page(ColumnOfPage),
     /// The program in a terminal.
     Program(OnTerminal),
     /// The selection made in a terminal.
@@ -163,7 +183,7 @@ enum Holder {
 impl Holder {
     fn pane(self) -> PaneId {
         match self {
-            Self::Page(pane) => pane,
+            Self::Page(on) => on.pane,
             Self::Program(on) | Self::Selection(on) => on.pane,
         }
     }
@@ -231,7 +251,9 @@ impl Pointer {
     ) -> Outcome {
         self.at = at;
         let (held, on) = match self.held.first() {
-            Some((_, &Holder::Page(pane))) => return self.nearest(pane).into(),
+            Some((_, &Holder::Page(on))) => {
+                return self.page(on.pane).map(|on| on.nearest(self.at)).into();
+            }
             Some((button, &Holder::Program(on))) => (Some(button), on),
             Some((_, &Holder::Selection(on))) => {
                 let Some(spot) = self.spot(on) else {
@@ -267,7 +289,7 @@ impl Pointer {
     /// Over any other terminal the left button starts to select text, a double click selects a word and a triple click a row.
     /// On a row of the dashboard the left button selects the row, and a double click focuses the column the row stands for.
     /// A click that goes on from the one before is on what that one was on, wherever the strip has carried it since.
-    /// While another button is held, the press goes where the press of that one went, or nowhere while a terminal it went to is out of view.
+    /// While another button is held, the press goes where the press of that one went, or nowhere while the page or the program it went to is out of view.
     pub fn press<T: Terminals, P: Pages, C: Clipboard>(
         &mut self,
         app: &mut StripApp<T, P, C>,
@@ -277,10 +299,13 @@ impl Pointer {
     ) -> Outcome {
         let pressed = MouseAction::Press(button);
         if let Some((_, &holder)) = self.held.first() {
-            // Not held either, as the program would then hear of the release alone.
-            if let Holder::Program(on) = holder
-                && self.spot(on).is_none()
-            {
+            let is_in_view = match holder {
+                Holder::Page(on) => self.page(on.pane).is_some(),
+                Holder::Program(on) => self.grid(on.pane).is_some(),
+                Holder::Selection(_) => true,
+            };
+            // Not held either, as the page or the program would then hear of the release alone.
+            if !is_in_view {
                 return Outcome::Nothing;
             }
             self.held.press(button, holder);
@@ -289,13 +314,14 @@ impl Pointer {
         let goes_on = (button == PointerButton::Left)
             .then(|| self.clicked_before(now))
             .flatten();
-        let Some((on, count)) = goes_on.or_else(|| Some((self.target()?, 1))) else {
+        let first = || Some((self.target()?, self.at, 1));
+        let Some((on, first_at, count)) = goes_on.or_else(first) else {
             return Outcome::Nothing;
         };
         if button == PointerButton::Left {
             self.clicks.note(Click {
                 on,
-                at: self.at,
+                at: first_at,
                 reach: on.click_reach(),
                 when: now,
                 count,
@@ -304,23 +330,23 @@ impl Pointer {
         match on {
             Target::Terminal(on) => {
                 app.focus_pane(on.pane);
-                let spot = on.spot(self.at);
                 if app.program_has_pointer(on.pane, modifiers) {
                     self.held.press(button, Holder::Program(on));
-                    self.report(app, on.pane, pressed, modifiers, spot);
+                    self.report(app, on.pane, pressed, modifiers, on.spot(self.at));
                 } else if button == PointerButton::Left {
                     self.held.press(button, Holder::Selection(on));
                     let press = SelectStep::Press {
-                        spot,
+                        // Where the first of the clicks was, as the pointer may have slipped onto another row since.
+                        spot: on.spot(first_at),
                         clicks: count,
                     };
                     select(app, on.pane, press);
                 }
             }
-            Target::Page(pane) => {
-                app.focus_pane(pane);
+            Target::Page(on) => {
+                app.focus_pane(on.pane);
                 if let Some(on_page) = self.under() {
-                    self.held.press(button, Holder::Page(pane));
+                    self.held.press(button, Holder::Page(on));
                     return Outcome::Page(on_page);
                 }
             }
@@ -339,8 +365,8 @@ impl Pointer {
         Outcome::Strip
     }
 
-    /// What a click made now is on because it goes on from the one before, and how many there are in a row with it.
-    fn clicked_before(&self, now: Instant) -> Option<(Target, u32)> {
+    /// What a click made now is on because it goes on from the one before, where the first of them was, and how many there are in a row with it.
+    fn clicked_before(&self, now: Instant) -> Option<(Target, Point, u32)> {
         if self.is_on_prompt() {
             return None;
         }
@@ -350,15 +376,14 @@ impl Pointer {
                 Target::Terminal(on.carried_to(self.grid(on.pane)?)?)
             }
             Target::Row { pane, rect } => {
-                let row = self.row(pane);
+                let row = self.row(pane)?;
                 // While the row is where it was, a pointer beside it is on another one, however near.
-                let carried_off = row != Some(rect) && last.is_near(self.at);
-                let is_on_it = row.is_some_and(|row| row.contains(self.at));
-                (is_on_it || carried_off).then_some(last.on)?
+                let carried_off = row != rect && last.is_near(self.at);
+                (row.contains(self.at) || carried_off).then_some(last.on)?
             }
             _ => return None,
         };
-        Some((on, last.count + 1))
+        Some((on, last.at, last.count + 1))
     }
 
     /// Scrolls the terminal text is being selected in, as long as the pointer is held above or below its cells, by as many rows as it is away from them.
@@ -416,7 +441,7 @@ impl Pointer {
         modifiers: Modifiers,
     ) -> Outcome {
         match holder {
-            Holder::Page(pane) => self.nearest(pane).into(),
+            Holder::Page(on) => Outcome::Page(self.page(on.pane).unwrap_or(on).nearest(self.at)),
             Holder::Program(on) => {
                 let spot = self.spot(on).unwrap_or(on.spot(self.at));
                 self.report(app, on.pane, action, modifiers, spot);
@@ -485,7 +510,7 @@ impl Pointer {
     fn target(&self) -> Option<Target> {
         Some(match &self.area()?.shows {
             &Shows::Terminal { pane, grid } => Target::Terminal(OnTerminal::new(pane, grid)),
-            &Shows::Page { pane, .. } => Target::Page(pane),
+            &Shows::Page { pane, page } => Target::Page(ColumnOfPage { pane, page }),
             Shows::Dashboard { rows } => rows.iter().find(|(_, row)| row.contains(self.at)).map_or(
                 Target::Dashboard,
                 |&(pane, rect)| Target::Row { pane, rect },
@@ -529,13 +554,10 @@ impl Pointer {
         })
     }
 
-    /// The point of the page in `pane` nearest to the pointer, or nothing while the page is out of view.
-    fn nearest(&self, pane: PaneId) -> Option<OnPage> {
+    /// The page in `pane` where it is now, or nothing while that is out of view.
+    fn page(&self, pane: PaneId) -> Option<ColumnOfPage> {
         self.areas.iter().find_map(|area| match area.shows {
-            Shows::Page { pane: id, page, .. } if id == pane => Some(OnPage {
-                pane,
-                at: nearest_on_page(page, self.at),
-            }),
+            Shows::Page { pane: id, page } if id == pane => Some(ColumnOfPage { pane, page }),
             _ => None,
         })
     }
@@ -1157,11 +1179,12 @@ mod tests {
         assert!(matches!(rig.move_to(PAGE, 50.0), Outcome::Page(_)));
     }
 
-    /// Paints the strip without the terminal in `pane`, which is still open.
+    /// Paints the strip without the terminal or the page in `pane`, which is still open.
     fn paint_without(rig: &mut Rig, pane: PaneId) {
-        rig.pointer.areas.retain(
-            |area| !matches!(area.shows, Shows::Terminal { pane: shown, .. } if shown == pane),
-        );
+        rig.pointer.areas.retain(|area| match area.shows {
+            Shows::Terminal { pane: shown, .. } | Shows::Page { pane: shown, .. } => shown != pane,
+            Shows::Dashboard { .. } => true,
+        });
         rig.pointer.forget_closed(|pane| rig.app.has_pane(pane));
     }
 
@@ -1368,6 +1391,30 @@ mod tests {
     }
 
     #[test]
+    fn a_double_and_a_triple_click_that_slip_onto_the_next_row_stay_on_the_first() {
+        let mut rig = rig_of_text();
+        rig.click_at(151.0, 21.0);
+        for selected in ["two", "one two"] {
+            rig.click_at(151.0, 23.0);
+            assert_eq!(selected_text(&rig).as_deref(), Some(selected));
+        }
+    }
+
+    #[test]
+    fn a_program_hears_where_the_second_click_of_two_is() {
+        let mut rig = rig_of_mouse_programs();
+        rig.press_at(FIRST, 21.0, Left);
+        rig.release(Left);
+        rig.press_at(FIRST, 23.0, Left);
+        let presses: Vec<_> = reported(&rig)
+            .into_iter()
+            .filter(|(_, action, _)| *action == MouseAction::Press(Left))
+            .map(|(_, _, cell)| cell)
+            .collect();
+        assert_eq!(presses, [(0, 4), (1, 4)]);
+    }
+
+    #[test]
     fn clicks_on_two_rows_of_the_dashboard_are_no_double_click_however_near_they_are() {
         let mut rig = rig();
         rig.click_at(DASHBOARD, 42.0);
@@ -1456,6 +1503,23 @@ mod tests {
         rig.click_at(FIRST, 10.0);
         assert_eq!(rig.focused(), 2);
         assert!(rig.copy_mode(1).is_none());
+    }
+
+    #[test]
+    fn a_click_goes_on_from_none_on_a_row_of_the_dashboard_that_is_gone_by_now() {
+        let mut rig = rig();
+        let first = rig.terminals[0];
+        rig.click_at(DASHBOARD, 50.0);
+        for area in &mut rig.pointer.areas {
+            if let Shows::Dashboard { rows } = &mut area.shows {
+                *rows = vec![(first, rect(0.0, 40.0, 100.0, 20.0))];
+            }
+        }
+        rig.click_at(DASHBOARD, 50.0);
+        assert_eq!(rig.selected(), Some(first));
+        assert_eq!(rig.focused(), 0);
+        rig.click_at(DASHBOARD, 50.0);
+        assert_eq!(rig.focused(), 1);
     }
 
     #[test]
@@ -1607,22 +1671,35 @@ mod tests {
 
     #[test]
     fn a_file_dropped_without_a_terminal_to_take_it_goes_nowhere() {
-        let mut rig = rig();
-        assert!(!rig.app.drop_file("/tmp/a"));
-        lose_first(&mut rig);
-        rig.app.focus_pane(rig.terminals[0]);
-        assert!(!rig.app.drop_file("/tmp/a"));
-        assert_eq!(rig.calls(), []);
+        for path in ["/tmp/a", "/tmp/a\nb"] {
+            let mut rig = rig();
+            assert!(!rig.app.drop_file(path));
+            lose_first(&mut rig);
+            rig.app.focus_pane(rig.terminals[0]);
+            assert!(!rig.app.drop_file(path));
+            assert_eq!(rig.calls(), []);
+            assert_eq!(told(&mut rig), None);
+        }
+    }
+
+    /// What the user is told over the window.
+    fn told(rig: &mut Rig) -> Option<String> {
+        rig.app.notice_mut().keep_up(rig.now);
+        rig.app.notice().text().map(str::to_owned)
     }
 
     #[test]
-    fn a_file_whose_name_could_press_keys_is_not_typed() {
-        let mut rig = rig();
-        rig.app.focus_pane(rig.terminals[0]);
+    fn a_file_whose_name_could_press_keys_is_not_typed_and_the_user_told() {
         for path in ["/tmp/a\u{15}b\r", "/tmp/a\nb", "/tmp/\u{1b}[201~b"] {
+            let mut rig = rig();
+            rig.app.focus_pane(rig.terminals[0]);
             assert!(!rig.app.drop_file(path), "{path:?}");
+            assert_eq!(rig.calls(), []);
+            assert_eq!(
+                told(&mut rig).as_deref(),
+                Some("the path of a dropped file holds control characters, so it was not typed")
+            );
         }
-        assert_eq!(rig.calls(), []);
     }
 
     #[test]
@@ -1701,6 +1778,28 @@ mod tests {
 
     fn prompt() -> Option<Rect> {
         Some(rect(140.0, 150.0, 320.0, 30.0))
+    }
+
+    #[test]
+    fn a_page_hears_of_the_release_it_waits_for_once_its_column_is_out_of_view() {
+        let mut rig = rig();
+        let page = rig.page;
+        rig.press_at(PAGE, 50.0, Left);
+        paint_without(&mut rig, page);
+        assert_eq!(rig.move_to(200.0, 60.0), Outcome::Nothing);
+        let at = point(0.0, 58.0);
+        assert_eq!(rig.release(Left), Outcome::Page(OnPage { pane: page, at }));
+        assert!(!rig.pointer.is_held());
+    }
+
+    #[test]
+    fn a_page_out_of_view_hears_of_no_release_whose_press_it_did_not_see() {
+        let mut rig = rig();
+        let page = rig.page;
+        rig.press_at(PAGE, 50.0, Left);
+        paint_without(&mut rig, page);
+        assert_eq!(rig.press(Right), Outcome::Nothing);
+        assert_eq!(rig.release(Right), Outcome::Nothing);
     }
 
     #[test]

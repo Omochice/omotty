@@ -76,6 +76,20 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         self.follow_focus();
     }
 
+    /// `request` as long as the program still waits for the answer `now`, and otherwise nothing, once the program was told why.
+    ///
+    /// To be asked right before [`Self::handle`] is handed the request, as that is not told the time.
+    pub fn unless_late(&self, request: ColumnRequest, now: Instant) -> Option<ColumnRequest> {
+        // A program in a terminal of another window goes on to that one once it hears that the terminal is not here, but not after a refusal.
+        let is_here = self.index_of_asker(request.asker).is_some();
+        if is_here && request.until <= now {
+            let reason = "the window was busy for too long".to_owned();
+            request.reply.send(Answer::Failed(reason));
+            return None;
+        }
+        Some(request)
+    }
+
     /// Opens the column a program asks for, and answers it unless that has to wait for [`Self::answer_programs`].
     pub(super) fn column_requested(&mut self, request: ColumnRequest)
     where
@@ -113,6 +127,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
 
     /// Answers the programs whose terminals have started, failed to or gone.
     // Before a column closes too, as a terminal that started since the last event would count as one that never did once it is gone.
+    // And before another session takes the place of one that was lost, as the program would be told of that one.
     pub(super) fn answer_what_is_known(&mut self) {
         for waiting in std::mem::take(&mut self.waiting) {
             match self.start_of(waiting.pane) {
@@ -157,14 +172,7 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         T::Error: fmt::Display,
         P::Error: fmt::Display,
     {
-        // After the column under it, as the terminal over the columns has no place among them.
-        let under = || self.workspace.strip().focused_index();
-        let index = self
-            .index_of_session(asker)
-            .or_else(|| self.drops_down(asker).then(under));
-        let Some(index) = index else {
-            return Err(Answer::NotHere);
-        };
+        let index = self.index_of_asker(asker).ok_or(Answer::NotHere)?;
         let strip = self.workspace.strip();
         self.requested
             .retain(|pane| strip.items().any(|item| item.id() == Some(*pane)));
@@ -207,6 +215,14 @@ impl<T: Terminals, P: Pages, C: Clipboard> StripApp<T, P, C> {
         }
     }
 
+    /// Where the terminal showing `asker` is in the strip, or nothing when this window does not show it.
+    fn index_of_asker(&self, asker: u128) -> Option<usize> {
+        // That of the column under it, as the terminal over the columns has no place among them.
+        let under = || self.workspace.strip().focused_index();
+        self.index_of_session(asker)
+            .or_else(|| self.drops_down(asker).then(under))
+    }
+
     /// Where the terminal showing `session` is in the strip.
     fn index_of_session(&self, session: u128) -> Option<usize> {
         self.workspace
@@ -228,12 +244,12 @@ mod tests {
     use crate::app::strip_app::rig::{
         ALT, App, CMD, CMD_SHIFT, Log, MINUTE, Shared, app_with_clipboard, app_with_pages,
         app_with_two_terminals, ask, ask_until, end_session, focused_hints_open, home, last_start,
-        lost, open_hints, open_page, pane_ids, press, run_make,
+        lost, open_hints, open_page, pane_ids, press, press_enter, request, run_make,
     };
     use crate::domain::pane_id::PaneId;
     use crate::domain::strip_keys::Modifiers;
     use crate::domain::working_dir::CwdChange;
-    use crate::port::column_request::{Answer, Wanted};
+    use crate::port::column_request::{Answer, ColumnRequest, Wanted};
     use crate::port::event::AppEvent;
     use crate::port::terminals::{SessionEnd, Start, Terminal};
 
@@ -486,6 +502,18 @@ mod tests {
     }
 
     #[test]
+    fn a_program_is_not_told_of_what_the_user_starts_in_place_of_its_terminal() {
+        let (mut app, log, until, answered) = app_with_a_program_waiting();
+        let (pane, _) = log.borrow().opened[2];
+        press(&mut app, ALT, "l");
+        end_session(&mut app, pane, lost(false));
+        press_enter(&mut app);
+        log.borrow().sessions[3].set(Some(7));
+        app.answer_programs(until);
+        assert_eq!(answered.try_recv(), Ok(Answer::Failed("why".to_owned())));
+    }
+
+    #[test]
     fn a_program_is_told_when_the_user_closes_its_terminal_before_it_started() {
         let (mut app, _log, until, answered) = app_with_a_program_waiting();
         press(&mut app, ALT, "l");
@@ -539,6 +567,43 @@ mod tests {
         let answer = ask(&mut app, 6, Wanted::Page(home()));
         assert_eq!(answer, Some(Answer::NotHere));
         assert_eq!(app.strip().len(), 3);
+    }
+
+    /// What becomes of the request of a program in the terminal showing `asker` that waits no longer, and what the program hears.
+    fn late(app: &App, asker: u128) -> (Option<ColumnRequest>, Result<Answer, TryRecvError>) {
+        let now = Instant::now();
+        let (request, answered) = request(asker, Wanted::Page(home()), now);
+        (app.unless_late(request, now), answered.try_recv())
+    }
+
+    #[test]
+    fn a_program_that_waits_no_longer_is_told_so_and_asks_for_nothing() {
+        let (mut app, log, _pages) = app_with_two_terminals();
+        press(&mut app, ALT, "t");
+        log.borrow().sessions[2].set(Some(6));
+        for asker in [5, 6] {
+            let (request, answer) = late(&app, asker);
+            assert!(request.is_none(), "{asker}");
+            assert!(matches!(answer, Ok(Answer::Failed(_))), "{asker}");
+        }
+    }
+
+    #[test]
+    fn a_program_in_no_terminal_of_the_window_is_not_told_that_it_came_too_late() {
+        let (app, _log, _pages) = app_with_two_terminals();
+        let (request, answer) = late(&app, 6);
+        assert!(request.is_some());
+        assert_eq!(answer, Err(TryRecvError::Empty));
+    }
+
+    #[test]
+    fn a_program_that_still_waits_gets_no_answer_before_there_is_one() {
+        let (app, _log, _pages) = app_with_two_terminals();
+        let now = Instant::now();
+        let (request, answered) = request(5, Wanted::Page(home()), now + MINUTE);
+        let request = app.unless_late(request, now);
+        assert!(request.is_some());
+        assert_eq!(answered.try_recv(), Err(TryRecvError::Empty));
     }
 
     #[test]

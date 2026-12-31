@@ -4,6 +4,7 @@ mod dropping;
 mod pointing;
 mod selecting;
 
+pub use dropping::Dropped;
 pub use pointing::{Spot, Wheel};
 pub use selecting::SelectStep;
 

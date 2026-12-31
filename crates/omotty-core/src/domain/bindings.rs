@@ -44,9 +44,19 @@ impl<A: Copy> Bindings<A> {
     /// Of several bindings it answers to, the one made last counts.
     // Going by the text first or by the key first would each let a chord bound from the start hide one the user chose.
     pub fn action(&self, chord: Chord<'_>) -> Option<A> {
-        self.bound
-            .iter()
-            .rfind(|(modifiers, key, _)| answers_to(chord, *modifiers, key))
+        self.action_of_first([chord])
+    }
+
+    /// What the first of `chords` asks for that was ever bound or unbound, where all of them are names of one press.
+    pub fn action_of_first<'a>(&self, chords: impl IntoIterator<Item = Chord<'a>>) -> Option<A> {
+        let entry = |chord| {
+            self.bound
+                .iter()
+                .rfind(|(modifiers, key, _)| answers_to(chord, *modifiers, key))
+        };
+        chords
+            .into_iter()
+            .find_map(entry)
             .and_then(|&(_, _, action)| action)
     }
 
