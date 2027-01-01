@@ -1882,9 +1882,9 @@ dependencies = [
 
 [[package]]
 name = "felis-vt"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b644c1ad5c350900ef7eb5b4942c162b8be7b8958e24768f418c4e5db7c63839"
+checksum = "5ae917c2ae5614b71729cae8e21e2e689f210137e640a0d80ef48762cd2f0a53"
 
 [[package]]
 name = "fft-convolver"
