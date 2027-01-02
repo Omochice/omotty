@@ -130,10 +130,20 @@ impl Look {
         self.lines_per_notch
     }
 
+    /// Whether terminals show light text on a dark background before any program changes their colors.
+    pub fn dark(&self) -> bool {
+        luminance(self.theme.bg) < luminance(self.theme.fg)
+    }
+
     /// The colors before any program changes them.
     pub fn theme(&self) -> Theme {
         self.theme
     }
+}
+
+/// How bright `color`, given as linear red, green, blue and opacity, looks.
+fn luminance([r, g, b, _]: [f32; 4]) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 fn programs_copy(clipboard: &ClipboardConfig) -> bool {
@@ -250,6 +260,27 @@ mod tests {
             ..plain()
         };
         assert_eq!(look.font_size(), Some(FontSize::new(16.0)));
+    }
+
+    #[test]
+    fn a_background_darker_than_the_text_on_it_is_dark() {
+        for (foreground, background, dark) in [
+            ("#e5e5e5", "#0d0d12", true),
+            ("#839496", "#002b36", true),
+            ("#657b83", "#fdf6e3", false),
+            ("#ffff00", "#0000ff", true),
+        ] {
+            let look = Look {
+                theme: Theme::from_config(&ThemeConfig {
+                    fg: Some(foreground.to_owned()),
+                    bg: Some(background.to_owned()),
+                    ..ThemeConfig::default()
+                }),
+                ..plain()
+            };
+            assert_eq!(look.dark(), dark, "{foreground} on {background}");
+        }
+        assert!(plain().dark());
     }
 
     #[test]

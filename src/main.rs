@@ -32,7 +32,7 @@ use omotty_core::port::desktop::Desktop;
 use omotty_core::port::event::AppEvent;
 use omotty_felis::daemon::Daemon;
 use omotty_felis::{cwd_feed, notification_feed, status_feed};
-use omotty_servo::Browser;
+use omotty_servo::{Browser, Theme};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{KeyEvent, WindowEvent};
@@ -157,6 +157,11 @@ impl App {
         let opacity = look.opacity();
         let lines_per_notch = look.lines_per_notch();
         let option_as_alt = look.option_as_alt();
+        let page_theme = if look.dark() {
+            Theme::Dark
+        } else {
+            Theme::Light
+        };
         let egui = egui_context::new(look.family());
         let egui_input = egui_winit::State::new(
             egui.clone(),
@@ -196,6 +201,7 @@ impl App {
             self.events.clone(),
             Arc::new(move || sink.wake_servo()),
             page_directory,
+            page_theme,
         );
         // Before the app starts, as it opens the pages of earlier windows at once.
         let size = window.inner_size();

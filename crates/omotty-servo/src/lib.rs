@@ -15,4 +15,5 @@ mod user_content;
 mod web_page;
 
 pub use browser::Browser;
+pub use servo::Theme;
 pub use web_page::{Button, WebPage, Wheel};
