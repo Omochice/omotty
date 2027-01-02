@@ -165,12 +165,21 @@
           src = ./.;
           package = pkgs.prek;
           hooks = {
+            actionlint.enable = true;
             clippy = {
               enable = true;
               # Through the rust shell rather than the hook's own cargo, because checking the workspace runs the build scripts of Servo's dependencies, which need the SpiderMonkey archive and bindgen's environment that only the shell sets.
               entry = "nix develop .#rust --command cargo clippy --workspace --all-targets -- -D warnings";
               files = "\\.rs$|Cargo\\.(toml|lock)$";
               stages = [ "pre-push" ];
+            };
+            ghalint = {
+              enable = true;
+              package = pkgs.ghalint;
+              entry = "${pkgs.lib.getExe pkgs.ghalint} run";
+              files = "^\\.github/workflows/";
+              types = [ "yaml" ];
+              pass_filenames = false;
             };
             # Claude Code sets CLAUDECODE; humans are covered by the pre-push hook
             gitleaks-commit = {
@@ -202,6 +211,10 @@
               enable = true;
               packageOverrides.treefmt = treefmt.config.build.wrapper;
               stages = [ "pre-push" ];
+            };
+            zizmor = {
+              enable = true;
+              files = "^\\.github/(actions|workflows)/";
             };
           };
         };
@@ -253,23 +266,6 @@
         };
         checks = {
           # keep-sorted start
-          actions =
-            pkgs.runCommand "check-actions"
-              {
-                buildInputs = with pkgs; [
-                  actionlint
-                  ghalint
-                  zizmor
-                ];
-                src = self;
-              }
-              ''
-                cd $src
-                actionlint -config-file .github/actionlint.yaml .github/**/*.{yaml,yml}
-                ghalint run
-                zizmor .github/workflows .github/actions
-                touch $out
-              '';
           formatting = treefmt.config.build.check self;
           pre-commit = pre-commit-check;
           # keep-sorted end
