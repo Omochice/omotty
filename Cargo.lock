@@ -1772,8 +1772,8 @@ dependencies = [
  "bitflags 2.13.4",
  "directories",
  "felis-grid",
- "felis-protocol",
- "felis-transport",
+ "felis-protocol 0.3.0",
+ "felis-transport 0.3.0",
  "rustix 1.1.7",
  "serde",
  "serde_ignored",
@@ -1791,7 +1791,7 @@ checksum = "666c41787b265f97eeed491324cbb5aa02823ad08c7b07c4f8070e0a03d2b267"
 dependencies = [
  "bitflags 2.13.4",
  "bytes",
- "felis-protocol",
+ "felis-protocol 0.3.0",
  "felis-vt",
  "foldhash 0.2.0",
  "libc",
@@ -1819,13 +1819,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "felis-protocol"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "355fd81a9571518ca6734351bb5c79a38233cc6579c7275209c953df9a30a573"
+dependencies = [
+ "bitflags 2.13.4",
+ "bytes",
+ "prost",
+ "prost-types",
+ "serde",
+ "thiserror 2.0.31",
+]
+
+[[package]]
 name = "felis-render-core"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f05c10671716333421bba8fc6c80ce57971c1ee911b24032b0b5a9c86a104507"
 dependencies = [
  "felis-grid",
- "felis-protocol",
+ "felis-protocol 0.3.0",
  "felis-shaping",
  "foldhash 0.2.0",
  "tracing",
@@ -1859,7 +1873,7 @@ checksum = "0699e76c538aac4a2b0c0a8e0064b4a15a3abf5568f043faee06ddd12e9f2b2f"
 dependencies = [
  "bytes",
  "directories",
- "felis-protocol",
+ "felis-protocol 0.3.0",
  "libc",
  "rustix 1.1.7",
  "thiserror 2.0.31",
@@ -1867,6 +1881,24 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "felis-transport"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3557fe2e4d72c3e5b6b7f2784d184bf143dd78468b40d3b5106a4456e1a741bd"
+dependencies = [
+ "bytes",
+ "directories",
+ "felis-protocol 0.4.0",
+ "libc",
+ "rustix 1.1.7",
+ "thiserror 2.0.31",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4633,7 +4665,7 @@ dependencies = [
  "egui-winit",
  "felis-client-core",
  "felis-grid",
- "felis-protocol",
+ "felis-protocol 0.3.0",
  "felis-render-core",
  "felis-shaping",
  "fontdb",
@@ -4667,8 +4699,8 @@ dependencies = [
  "anyhow",
  "felis-client-core",
  "felis-grid",
- "felis-protocol",
- "felis-transport",
+ "felis-protocol 0.3.0",
+ "felis-transport 0.4.0",
  "felis-vt",
  "omotty-core",
  "tokio",
