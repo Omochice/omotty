@@ -29,6 +29,16 @@
       groupName: "egui",
     },
     {
+      description: "Group the crates of felis, because omotty does not compile while they depend on different versions of each other",
+      matchManagers: [
+        "cargo",
+      ],
+      matchPackageNames: [
+        "felis-*",
+      ],
+      groupName: "felis",
+    },
+    {
       description: "Leave the crates whose types cross the API of Servo at the versions Servo depends on",
       matchManagers: [
         "cargo",
