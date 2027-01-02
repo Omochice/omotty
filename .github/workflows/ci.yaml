@@ -13,7 +13,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      app: ${{ steps.filter.outputs.app }}
+    steps:
+      - id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            app:
+              # keep-sorted start
+              - .github/actions/setup-nix/**
+              - Cargo.lock
+              - Cargo.toml
+              - _sources/**
+              - crates/**
+              - flake.lock
+              - flake.nix
+              - src/**
+              # keep-sorted end
+
   build:
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.app == 'true'
     runs-on: macos-latest
     timeout-minutes: 180
     permissions:
@@ -72,6 +99,7 @@ jobs:
     needs:
       # keep-sorted start
       - build
+      - changes
       - check
       - coverage
       # keep-sorted end
