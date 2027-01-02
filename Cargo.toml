@@ -4,7 +4,7 @@ arboard = { version = "3.7.0", default-features = false }
 egui = { version = "0.38", default-features = false, features = ["bytemuck", "default_fonts"] }
 egui-wgpu = { version = "0.38", default-features = false }
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard"] }
-felis-client-core = "0.4.0"
+felis-client-core = "0.5.0"
 felis-grid = "0.4.0"
 felis-protocol = "0.3.0"
 felis-render-core = "0.4.0"
