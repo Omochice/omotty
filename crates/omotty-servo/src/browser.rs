@@ -10,7 +10,8 @@ use omotty_core::domain::pane_id::PaneId;
 use omotty_core::port::event_sink::EventSink;
 use omotty_core::port::pages::{Pages, Url};
 use servo::{
-    Opts, Preferences, RenderingContext, Servo, ServoBuilder, UserContentManager, WebViewBuilder,
+    Opts, Preferences, RenderingContext, Servo, ServoBuilder, Theme, UserContentManager,
+    WebViewBuilder,
 };
 
 use crate::context::PageContext;
@@ -26,6 +27,7 @@ pub struct Browser {
     scale_factor: f64,
     /// Where the pages keep what they remember between starts, if anywhere.
     directory: Option<PathBuf>,
+    theme: Theme,
     // Started on demand, because Servo is slow to start and many windows never show a page.
     engine: Option<Engine>,
 }
@@ -65,10 +67,12 @@ impl Browser {
     ///
     /// Pages keep their cookies and storage in `directory`, which must exist and be writable, and with `None` forget them when the browser is dropped.
     /// The cookies are written there only as the browser is dropped.
+    /// Pages that come in light and dark show themselves in `theme`.
     pub fn new(
         events: Arc<dyn EventSink>,
         waker: Arc<dyn Fn() + Send + Sync>,
         directory: Option<PathBuf>,
+        theme: Theme,
     ) -> Self {
         Self {
             events,
@@ -76,6 +80,7 @@ impl Browser {
             new_page: PhysicalSize::new(1, 1),
             scale_factor: 1.0,
             directory,
+            theme,
             engine: None,
         }
     }
@@ -105,6 +110,7 @@ impl Browser {
             .hidpi_scale_factor(euclid::Scale::new(self.scale_factor as f32))
             .delegate(Rc::new(delegate))
             .build();
+        webview.notify_theme_change(self.theme);
         let size = context.size();
         WebPage::new(
             pane,
